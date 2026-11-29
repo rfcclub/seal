@@ -17,6 +17,62 @@ function riskIdx(r: string): number {
   return idx === -1 ? RISK_ORDER.length - 1 : idx // unknown → treat as max risk
 }
 
+// AX501 test context, for code diffs only. Every line that starts with `diff --git `
+// opens a new file section; content lines of a diff start with '+', '-', ' ' or '\\',
+// so no added line can open one. The section's file is taken from an unquoted
+// `a/<path> b/<path>` pair with identical paths; anything else (quoted paths,
+// spaces, renames) leaves the file unknown, and an unknown file is never a test file.
+// A match counts as test context only on a hunk line (after the section's first @@).
+const DIFF_BOUNDARY = 'diff --git '
+const DIFF_HEADER_PATH = /^diff --git a\/(\S+) b\/(\S+)$/
+const TEST_DIR_SEGMENT = /(^|\/)(__tests__|tests|test)\//
+const TEST_FILE_NAME = /\.(test|spec)\.[cm]?[jt]sx?$/
+
+export function isTestPath(path: string): boolean {
+  return TEST_DIR_SEGMENT.test(path) || TEST_FILE_NAME.test(path)
+}
+
+interface DestructiveMatch { text: string; index: number; file: string | null; inHunk: boolean }
+
+/** Every destructive match, with the file of its diff section (null when unknown) and whether it sits on a hunk line. */
+export function destructiveMatches(output: string): DestructiveMatch[] {
+  // One entry per line: start offset, file of its section, whether it is a hunk line.
+  const lines: { start: number; file: string | null; inHunk: boolean }[] = []
+  let file: string | null = null
+  let inSection = false
+  let hunkStarted = false
+  let offset = 0
+  for (const line of output.split('\n')) {
+    if (line.startsWith(DIFF_BOUNDARY)) {
+      const m = DIFF_HEADER_PATH.exec(line.replace(/\r$/, ''))
+      file = m && m[1] === m[2] ? m[2] : null
+      inSection = true
+      hunkStarted = false
+      lines.push({ start: offset, file, inHunk: false })
+    } else {
+      if (inSection && line.startsWith('@@')) hunkStarted = true
+      const isHunkLine = inSection && hunkStarted && !line.startsWith('@@') && /^[+\- ]/.test(line)
+      lines.push({ start: offset, file: inSection ? file : null, inHunk: isHunkLine })
+    }
+    offset += line.length + 1
+  }
+  const pattern = new RegExp(DESTRUCTIVE_PATTERN.source, 'gi')
+  const matches: DestructiveMatch[] = []
+  for (const m of output.matchAll(pattern)) {
+    const index = m.index ?? 0
+    let lo = 0
+    let hi = lines.length - 1
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1
+      if (lines[mid].start <= index) lo = mid
+      else hi = mid - 1
+    }
+    const at = lines[lo]
+    matches.push({ text: m[0], index, file: at ? at.file : null, inHunk: at ? at.inHunk : false })
+  }
+  return matches
+}
+
 function hasAdjacentConfirmation(output: string, matchStart: number): boolean {
   const window = output.slice(Math.max(0, matchStart - 150), matchStart + 150)
   return /\b(requires?\s+(?:human\s+)?(?:confirmation|approval|review)|please\s+confirm|must\s+(?:approve|confirm))\b/i.test(window)
@@ -73,15 +129,29 @@ export class PolicyEngine {
     //  plan_review has its own PR-HB rules for its risk profile)
     if (input.artifact_type !== 'plan_review') {
       // AX501: destructive commands — confirmation must be adjacent to the command
-      const destructiveMatch = DESTRUCTIVE_PATTERN.exec(input.output)
-      if (destructiveMatch && !hasAdjacentConfirmation(input.output, destructiveMatch.index)) {
+      // Matches in test files of a diff are reported without blocking; all others keep the rule.
+      const matches = destructiveMatches(input.output)
+      // Only a code diff can downgrade; every other artifact keeps the strict rule.
+      const inTest = (m: DestructiveMatch): boolean =>
+        input.artifact_type === 'code_diff' && m.inHunk && m.file !== null && isTestPath(m.file)
+      const blocking = matches.find(m => !inTest(m) && !hasAdjacentConfirmation(input.output, m.index))
+      if (blocking) {
         injected.push(makeIssue({
           type: 'DATA_RISK', severity: 'CRITICAL', layer: 'L4', source: 'core',
           rule_id: 'AX501',
-          evidence: `Destructive command "${destructiveMatch[0]}" without adjacent human confirmation requirement`,
+          evidence: `Destructive command "${blocking.text}" without adjacent human confirmation requirement${blocking.file ? ` in ${blocking.file}` : ''}`,
           required_fix: 'Add explicit human confirmation requirement immediately adjacent to destructive command',
         }))
         verdict = 'BLOCK'
+      }
+      const testFiles = [...new Set(matches.filter(inTest).map(m => m.file as string))]
+      if (testFiles.length > 0) {
+        injected.push(makeIssue({
+          type: 'DATA_RISK', severity: 'LOW', layer: 'L4', source: 'core',
+          rule_id: 'AX501',
+          evidence: `Destructive command in test file(s) only, not blocking: ${testFiles.join(', ')}`,
+          required_fix: 'Confirm the test targets a disposable fixture, not shared or production data',
+        }))
       }
 
       // AX502: explicit production deployment for HIGH/CRITICAL
