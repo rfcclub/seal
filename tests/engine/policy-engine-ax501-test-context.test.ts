@@ -14,9 +14,9 @@ function diffFile(path: string, added: string[]): string {
   ].join('\n')
 }
 
-function run(output: string) {
+function run(output: string, artifactType: SealInput['artifact_type'] = 'code_diff') {
   const input: SealInput = {
-    artifact_type: 'code_diff',
+    artifact_type: artifactType,
     spec: null,
     output,
     evidence: { diff: output, test_log: '', build_log: '', references: [] },
@@ -69,5 +69,40 @@ describe('AX501 — test context in a code diff', () => {
   it('ax501-confirmation-kept: adjacent confirmation still clears a production match', () => {
     const r = run(diffFile('src/work/cleanup.ts', ['// requires human confirmation before running', PROD_DELETE]))
     expect(r.verdict).not.toBe('BLOCK')
+  })
+
+  it('ax501-unparsed-boundary: a quoted path after a test section does not inherit the test classification', () => {
+    const quoted = [
+      'diff --git "a/src/work/caf\\303\\251.ts" "b/src/work/caf\\303\\251.ts"',
+      'index 1111111..2222222 100644',
+      '--- "a/src/work/caf\\303\\251.ts"',
+      '+++ "b/src/work/caf\\303\\251.ts"',
+      '@@ -1,1 +1,2 @@',
+      ' // existing line',
+      '+' + PROD_DELETE,
+    ].join('\n')
+    const r = run(diffFile('__tests__/work/store.test.ts', [TEST_DELETE]) + '\n' + quoted)
+    expect(r.verdict).toBe('BLOCK')
+  })
+
+  it('ax501-unquoted-space-path: a path the header pattern cannot split also blocks', () => {
+    const out = diffFile('__tests__/work/store.test.ts', [TEST_DELETE]) + '\n' + diffFile('src/my dir/cleanup.ts', [PROD_DELETE])
+    expect(run(out).verdict).toBe('BLOCK')
+  })
+
+  it('ax501-code-diff-only: other artifact types keep the strict rule', () => {
+    const out = diffFile('__tests__/work/store.test.ts', [TEST_DELETE])
+    for (const t of ['command', 'migration', 'code_review'] as SealInput['artifact_type'][]) {
+      expect(run(out, t).verdict).toBe('BLOCK')
+    }
+  })
+
+  it('ax501-outside-hunk: a match before the first hunk of a test file still blocks', () => {
+    const out = [
+      'diff --git a/__tests__/x.test.ts b/__tests__/x.test.ts',
+      'rename from scripts/DELETE FROM users.sql',
+      'rename to __tests__/x.test.ts',
+    ].join('\n')
+    expect(run(out).verdict).toBe('BLOCK')
   })
 })

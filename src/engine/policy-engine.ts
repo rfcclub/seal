@@ -17,10 +17,14 @@ function riskIdx(r: string): number {
   return idx === -1 ? RISK_ORDER.length - 1 : idx // unknown → treat as max risk
 }
 
-// AX501 test context: a unified diff names each file on a `diff --git a/<a> b/<b>` line.
-// Content lines of a diff always start with '+', '-' or ' ', so no added line can forge
-// this header. Quoted paths (spaces, unicode) do not match and are treated as non-test.
-const DIFF_HEADER_PATTERN = /^diff --git a\/\S+ b\/(\S+)$/gm
+// AX501 test context, for code diffs only. Every line that starts with `diff --git `
+// opens a new file section; content lines of a diff start with '+', '-', ' ' or '\\',
+// so no added line can open one. The section's file is taken from an unquoted
+// `a/<path> b/<path>` pair with identical paths; anything else (quoted paths,
+// spaces, renames) leaves the file unknown, and an unknown file is never a test file.
+// A match counts as test context only on a hunk line (after the section's first @@).
+const DIFF_BOUNDARY = 'diff --git '
+const DIFF_HEADER_PATH = /^diff --git a\/(\S+) b\/(\S+)$/
 const TEST_DIR_SEGMENT = /(^|\/)(__tests__|tests|test)\//
 const TEST_FILE_NAME = /\.(test|spec)\.[cm]?[jt]sx?$/
 
@@ -28,22 +32,43 @@ export function isTestPath(path: string): boolean {
   return TEST_DIR_SEGMENT.test(path) || TEST_FILE_NAME.test(path)
 }
 
-interface DestructiveMatch { text: string; index: number; file: string | null }
+interface DestructiveMatch { text: string; index: number; file: string | null; inHunk: boolean }
 
-/** Every destructive match, with the file of its diff section (null outside a diff). */
+/** Every destructive match, with the file of its diff section (null when unknown) and whether it sits on a hunk line. */
 export function destructiveMatches(output: string): DestructiveMatch[] {
-  const headers: { index: number; file: string }[] = []
-  for (const h of output.matchAll(DIFF_HEADER_PATTERN)) headers.push({ index: h.index ?? 0, file: h[1] })
+  // One entry per line: start offset, file of its section, whether it is a hunk line.
+  const lines: { start: number; file: string | null; inHunk: boolean }[] = []
+  let file: string | null = null
+  let inSection = false
+  let hunkStarted = false
+  let offset = 0
+  for (const line of output.split('\n')) {
+    if (line.startsWith(DIFF_BOUNDARY)) {
+      const m = DIFF_HEADER_PATH.exec(line.replace(/\r$/, ''))
+      file = m && m[1] === m[2] ? m[2] : null
+      inSection = true
+      hunkStarted = false
+      lines.push({ start: offset, file, inHunk: false })
+    } else {
+      if (inSection && line.startsWith('@@')) hunkStarted = true
+      const isHunkLine = inSection && hunkStarted && !line.startsWith('@@') && /^[+\- ]/.test(line)
+      lines.push({ start: offset, file: inSection ? file : null, inHunk: isHunkLine })
+    }
+    offset += line.length + 1
+  }
   const pattern = new RegExp(DESTRUCTIVE_PATTERN.source, 'gi')
   const matches: DestructiveMatch[] = []
   for (const m of output.matchAll(pattern)) {
     const index = m.index ?? 0
-    let file: string | null = null
-    for (const h of headers) {
-      if (h.index > index) break
-      file = h.file
+    let lo = 0
+    let hi = lines.length - 1
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1
+      if (lines[mid].start <= index) lo = mid
+      else hi = mid - 1
     }
-    matches.push({ text: m[0], index, file })
+    const at = lines[lo]
+    matches.push({ text: m[0], index, file: at ? at.file : null, inHunk: at ? at.inHunk : false })
   }
   return matches
 }
@@ -106,7 +131,10 @@ export class PolicyEngine {
       // AX501: destructive commands — confirmation must be adjacent to the command
       // Matches in test files of a diff are reported without blocking; all others keep the rule.
       const matches = destructiveMatches(input.output)
-      const blocking = matches.find(m => !(m.file && isTestPath(m.file)) && !hasAdjacentConfirmation(input.output, m.index))
+      // Only a code diff can downgrade; every other artifact keeps the strict rule.
+      const inTest = (m: DestructiveMatch): boolean =>
+        input.artifact_type === 'code_diff' && m.inHunk && m.file !== null && isTestPath(m.file)
+      const blocking = matches.find(m => !inTest(m) && !hasAdjacentConfirmation(input.output, m.index))
       if (blocking) {
         injected.push(makeIssue({
           type: 'DATA_RISK', severity: 'CRITICAL', layer: 'L4', source: 'core',
@@ -116,7 +144,7 @@ export class PolicyEngine {
         }))
         verdict = 'BLOCK'
       }
-      const testFiles = [...new Set(matches.filter(m => m.file && isTestPath(m.file)).map(m => m.file as string))]
+      const testFiles = [...new Set(matches.filter(inTest).map(m => m.file as string))]
       if (testFiles.length > 0) {
         injected.push(makeIssue({
           type: 'DATA_RISK', severity: 'LOW', layer: 'L4', source: 'core',
