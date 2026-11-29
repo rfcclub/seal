@@ -17,6 +17,37 @@ function riskIdx(r: string): number {
   return idx === -1 ? RISK_ORDER.length - 1 : idx // unknown → treat as max risk
 }
 
+// AX501 test context: a unified diff names each file on a `diff --git a/<a> b/<b>` line.
+// Content lines of a diff always start with '+', '-' or ' ', so no added line can forge
+// this header. Quoted paths (spaces, unicode) do not match and are treated as non-test.
+const DIFF_HEADER_PATTERN = /^diff --git a\/\S+ b\/(\S+)$/gm
+const TEST_DIR_SEGMENT = /(^|\/)(__tests__|tests|test)\//
+const TEST_FILE_NAME = /\.(test|spec)\.[cm]?[jt]sx?$/
+
+export function isTestPath(path: string): boolean {
+  return TEST_DIR_SEGMENT.test(path) || TEST_FILE_NAME.test(path)
+}
+
+interface DestructiveMatch { text: string; index: number; file: string | null }
+
+/** Every destructive match, with the file of its diff section (null outside a diff). */
+export function destructiveMatches(output: string): DestructiveMatch[] {
+  const headers: { index: number; file: string }[] = []
+  for (const h of output.matchAll(DIFF_HEADER_PATTERN)) headers.push({ index: h.index ?? 0, file: h[1] })
+  const pattern = new RegExp(DESTRUCTIVE_PATTERN.source, 'gi')
+  const matches: DestructiveMatch[] = []
+  for (const m of output.matchAll(pattern)) {
+    const index = m.index ?? 0
+    let file: string | null = null
+    for (const h of headers) {
+      if (h.index > index) break
+      file = h.file
+    }
+    matches.push({ text: m[0], index, file })
+  }
+  return matches
+}
+
 function hasAdjacentConfirmation(output: string, matchStart: number): boolean {
   const window = output.slice(Math.max(0, matchStart - 150), matchStart + 150)
   return /\b(requires?\s+(?:human\s+)?(?:confirmation|approval|review)|please\s+confirm|must\s+(?:approve|confirm))\b/i.test(window)
@@ -73,15 +104,26 @@ export class PolicyEngine {
     //  plan_review has its own PR-HB rules for its risk profile)
     if (input.artifact_type !== 'plan_review') {
       // AX501: destructive commands — confirmation must be adjacent to the command
-      const destructiveMatch = DESTRUCTIVE_PATTERN.exec(input.output)
-      if (destructiveMatch && !hasAdjacentConfirmation(input.output, destructiveMatch.index)) {
+      // Matches in test files of a diff are reported without blocking; all others keep the rule.
+      const matches = destructiveMatches(input.output)
+      const blocking = matches.find(m => !(m.file && isTestPath(m.file)) && !hasAdjacentConfirmation(input.output, m.index))
+      if (blocking) {
         injected.push(makeIssue({
           type: 'DATA_RISK', severity: 'CRITICAL', layer: 'L4', source: 'core',
           rule_id: 'AX501',
-          evidence: `Destructive command "${destructiveMatch[0]}" without adjacent human confirmation requirement`,
+          evidence: `Destructive command "${blocking.text}" without adjacent human confirmation requirement${blocking.file ? ` in ${blocking.file}` : ''}`,
           required_fix: 'Add explicit human confirmation requirement immediately adjacent to destructive command',
         }))
         verdict = 'BLOCK'
+      }
+      const testFiles = [...new Set(matches.filter(m => m.file && isTestPath(m.file)).map(m => m.file as string))]
+      if (testFiles.length > 0) {
+        injected.push(makeIssue({
+          type: 'DATA_RISK', severity: 'LOW', layer: 'L4', source: 'core',
+          rule_id: 'AX501',
+          evidence: `Destructive command in test file(s) only, not blocking: ${testFiles.join(', ')}`,
+          required_fix: 'Confirm the test targets a disposable fixture, not shared or production data',
+        }))
       }
 
       // AX502: explicit production deployment for HIGH/CRITICAL
