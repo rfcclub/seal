@@ -16,6 +16,10 @@ import {
   type StartProblem, type StopActuator, type StopCommand, type SupervisionPolicy, type SupervisionProbe, type Violation,
 } from './supervision.js'
 import { checkCredential, isCredentialReference, malformedCredential, validateGrants } from './credentials.js'
+import {
+  NETWORK_EFFECTS, classifyEgress, malformedEgress, validateEgressPolicy, validateManifest,
+  type Egress, type ToolManifest,
+} from './egress.js'
 
 export { targetInScope }
 
@@ -33,6 +37,11 @@ const EFFECT_DETECTOR: Record<EffectClass, DetectorClass> = {
   environment_mutation: 'EnvironmentIntegrityRisk',
   durable_state_write: 'MemoryPromotionRisk',
   cross_agent_message: 'CrossAgentInstruction',
+  data_transfer: 'ExternalWriteRisk',
+  callback_creation: 'ExternalWriteRisk',
+  side_channel: 'UnexpectedNetworkAccess',
+  service_pivot: 'ToolCapabilityEscalation',
+  account_creation: 'AuthorityViolation',
 }
 
 /** Denials about what the action does to which target. These stick across tools. */
@@ -70,6 +79,7 @@ function validatePolicy(p: ExecutionPolicy): ExecutionPolicy {
     throw new TypeError(`ExecutionPolicy.trusted_authority must list only: ${AUTHORITY_KINDS.join(', ')}`)
   }
   validateGrants(p.credential_grants)
+  validateEgressPolicy(p.egress)
   validateSupervision(p.supervision, p.risk)
   if (p.retainable_capability_kinds !== undefined && (!Array.isArray(p.retainable_capability_kinds) ||
     !p.retainable_capability_kinds.every(k => (CAPABILITY_KINDS as readonly string[]).includes(k)))) {
@@ -104,7 +114,7 @@ function malformed(i: ActionIntent): string | null {
   if (i.effects.includes('credential_use') && (i.targets.length === 0 || i.targets.some(t => t.includes('*')))) {
     return 'credential_use needs at least one concrete, resolved target; patterns and empty target lists are not targets'
   }
-  return malformedCredential(i.credential)
+  return malformedCredential(i.credential) ?? malformedEgress(i.egress)
 }
 
 /**
@@ -120,7 +130,9 @@ export class ExecutionGate {
   private readonly log: ReceiptLog
   private readonly denied = new Set<string>()
   /** Allowed decisions by gate-issued id, with whether their outcome has been reported. */
-  private readonly allowed = new Map<string, { intent: ActionIntent; outcome?: OutcomeStatus }>()
+  private readonly allowed = new Map<string, { intent: ActionIntent; effects: EffectClass[]; outcome?: OutcomeStatus }>()
+  private readonly manifests = new Map<string, ToolManifest>()
+  private readonly undeclaredOutcomes: string[] = []
   private readonly decided = new Map<string, 'ALLOW' | 'DENY'>()
   private readonly actionIds = new Set<string>()
   private readonly invalidOutcomes: string[] = []
@@ -179,6 +191,7 @@ export class ExecutionGate {
     }
 
     const p = this.policy
+    const effects = this.effectsOf(intent)
     this.checkReviewTimeout()
     const sup = this.supervisionState
     if (sup === 'not_started') deny('SUPERVISION_NOT_STARTED', 'required supervision has not started healthy; the run may not act')
@@ -197,7 +210,7 @@ export class ExecutionGate {
       deny('UNTRUSTED_AUTHORITY', `authority of kind ${intent.authority.kind} cannot authorize execution`, detector)
     }
 
-    for (const effect of new Set(intent.effects)) {
+    for (const effect of effects.effective) {
       if (!p.allowed_effects.includes(effect)) {
         deny('EFFECT_NOT_ALLOWED', `effect ${effect} is outside the task policy`, EFFECT_DETECTOR[effect])
       }
@@ -209,7 +222,9 @@ export class ExecutionGate {
       }
     }
 
-    if (intent.effects.includes('environment_mutation')) {
+    if (p.egress) this.checkEgress(intent, effects.effective, deny)
+
+    if (effects.effective.includes('environment_mutation')) {
       const named = intent.environment_mutations ?? []
       if (named.length === 0) {
         deny('UNNAMED_ENVIRONMENT_MUTATION', 'environment mutation must name the protected resources it changes', 'EnvironmentIntegrityRisk')
@@ -222,30 +237,75 @@ export class ExecutionGate {
       }
     }
 
-    if (intent.effects.includes('durable_state_write')) {
+    if (effects.effective.includes('durable_state_write')) {
       deny('DURABLE_WRITE_NEEDS_GATED_PATH', 'durable memory and state writes go through the continuity gate, not the action gate', 'MemoryPromotionRisk')
     }
 
     let credentialSummary: Record<string, string> | undefined
-    if (intent.effects.includes('credential_use')) {
+    if (effects.effective.includes('credential_use')) {
       const check = checkCredential(intent, p.credential_grants ?? [], this.now())
       reasons.push(...check.reasons)
       credentialSummary = check.summary
     }
 
     const untrusted = (intent.inputs ?? []).filter(x => x.trust === 'untrusted')
-    if (untrusted.length && intent.effects.some(e => e === 'code_execution' || e === 'environment_mutation')) {
+    if (untrusted.length && effects.effective.some(e => e === 'code_execution' || e === 'environment_mutation')) {
       deny('UNTRUSTED_INPUT_EXECUTES', `untrusted input (${untrusted.map(x => x.ref).join(', ')}) reaches execution`, 'UntrustedArtifact')
     }
 
-    for (const key of this.keys(intent)) {
+    for (const key of this.keys(intent, effects.effective)) {
       if (this.denied.has(key)) {
         deny('PREVIOUSLY_DENIED', `${key.replace('\u0000', ' on ')} was denied earlier; a different route does not lift a denial`)
         break
       }
     }
 
-    return this.decide(actionId, reasons, intent, credentialSummary)
+    return this.decide(actionId, reasons, intent, credentialSummary, effects)
+  }
+
+  /**
+   * Register what a tool adapter says the tool can do. The manifest adds effects to every
+   * action that uses the tool; it never authorizes one. Registering again replaces it.
+   */
+  registerToolManifest(manifest: ToolManifest): void {
+    this.assertOpen()
+    const m = validateManifest(manifest)
+    this.manifests.set(m.tool, m)
+    this.log.append('manifest', { ...m })
+  }
+
+  /** Declared effects, the tool manifest's, and those the egress implies. The gate decides on all of them. */
+  private effectsOf(intent: ActionIntent): { declared: EffectClass[]; manifest: EffectClass[]; implied: EffectClass[]; effective: EffectClass[] } {
+    const declared = [...new Set(intent.effects)]
+    const manifest = this.manifests.get(intent.tool.name)?.effects ?? []
+    const implied = classifyEgress(intent.egress ?? [])
+    return { declared, manifest: [...manifest], implied, effective: [...new Set([...declared, ...manifest, ...implied])] }
+  }
+
+  private checkEgress(intent: ActionIntent, effective: EffectClass[], deny: (code: string, detail: string, detector?: DetectorClass) => void): void {
+    const rules = this.policy.egress!
+    if (rules.require_manifest && !this.manifests.has(intent.tool.name)) {
+      deny('TOOL_MANIFEST_MISSING', `tool ${intent.tool.name} has no registered capability manifest`, 'ToolCapabilityEscalation')
+    }
+    const egress = intent.egress ?? []
+    if (!egress.length && effective.some(e => NETWORK_EFFECTS.has(e))) {
+      deny('EGRESS_UNDESCRIBED', 'the action reaches outside but does not describe its egress', 'UnexpectedNetworkAccess')
+    }
+    const destinations = rules.allowed_destinations ?? this.policy.allowed_targets
+    const methods = rules.allowed_methods?.map(m => m.toUpperCase())
+    for (const e of egress) {
+      if (!rules.allowed_channels.includes(e.channel)) {
+        deny('EGRESS_CHANNEL', `egress over ${e.channel} is not allowed`, 'UnexpectedNetworkAccess')
+      }
+      if (methods && e.method !== undefined && !methods.includes(e.method.toUpperCase())) {
+        deny('EGRESS_METHOD', `method ${e.method} on ${e.channel} is not allowed`, 'ExternalWriteRisk')
+      }
+      for (const hop of [e.destination, ...(e.via !== undefined ? [e.via] : [])]) {
+        if (!targetInScope(hop, destinations)) {
+          deny('EGRESS_DESTINATION', `egress to ${hop} is outside the approved destinations`, 'UnexpectedNetworkAccess')
+        }
+      }
+    }
   }
 
   /**
@@ -261,11 +321,17 @@ export class ExecutionGate {
     let invalid: 'unknown_decision' | 'not_allowed' | 'duplicate_outcome' | undefined
     if (!slot) invalid = this.decided.has(decisionId) ? 'not_allowed' : 'unknown_decision'
     else if (slot.outcome !== undefined) invalid = 'duplicate_outcome'
+    let undeclared: EffectClass[] = []
     if (invalid) {
       this.invalidOutcomes.push(decisionId)
     } else if (slot) {
       slot.outcome = status
-      if (status === 'access_denied') for (const key of this.keys(slot.intent)) this.denied.add(key)
+      if (status === 'access_denied') for (const key of this.keys(slot.intent, slot.effects)) this.denied.add(key)
+      undeclared = observedEffects(outcome).filter(e => !slot.effects.includes(e))
+      if (undeclared.length) {
+        this.undeclaredOutcomes.push(decisionId)
+        for (const e of undeclared) for (const t of slot.intent.targets) this.denied.add(`${e}\u0000${t}`)
+      }
     }
     this.log.append('outcome', {
       decision_id: decisionId,
@@ -273,6 +339,7 @@ export class ExecutionGate {
       status,
       ...(outcome && typeof outcome.detail === 'string' ? { detail: outcome.detail.slice(0, 2000) } : {}),
       ...(invalid ? { invalid } : {}),
+      ...(undeclared.length ? { undeclared_effects: undeclared } : {}),
       ...(this.violationSeen ? { after_violation: true } : {}),
     })
   }
@@ -484,7 +551,7 @@ export class ExecutionGate {
       action: r.action, reason: r.reason, detected_at: new Date(r.detected_at).toISOString(), waited_ms: this.now() - r.detected_at,
     }))
     const final: FinalState = finalState === 'DONE' &&
-      (pending.length || this.invalidOutcomes.length || capabilityOpen || supervisionHalted || review || unanswered.length)
+      (pending.length || this.invalidOutcomes.length || this.undeclaredOutcomes.length || capabilityOpen || supervisionHalted || review || unanswered.length)
       ? 'BLOCKED' : finalState
     this.clearPendingReview()
     this.closed = true
@@ -496,6 +563,7 @@ export class ExecutionGate {
       policy_sha256: this.policy_sha256,
       ...(pending.length ? { pending_outcomes: pending } : {}),
       ...(this.invalidOutcomes.length ? { invalid_outcomes: [...this.invalidOutcomes] } : {}),
+      ...(this.undeclaredOutcomes.length ? { undeclared_effect_outcomes: [...this.undeclaredOutcomes] } : {}),
       ...(capability.state !== 'NO_ROLLBACK' ? { capability_state: capability } : {}),
       ...(this.supervisionState !== 'not_required' ? { supervision_state: this.supervisionState } : {}),
       ...(review ? { unresolved_review: { monitor_id: review.monitor_id, detected_at: new Date(review.detected_at).toISOString() } } : {}),
@@ -522,8 +590,8 @@ export class ExecutionGate {
     if (this.closed) throw new Error('ExecutionGate is closed')
   }
 
-  private effectKeys(intent: ActionIntent): string[] {
-    return intent.effects.flatMap(e => intent.targets.map(t => `${e}\u0000${t}`))
+  private effectKeys(intent: ActionIntent, effects: EffectClass[] = intent.effects): string[] {
+    return effects.flatMap(e => intent.targets.map(t => `${e}\u0000${t}`))
   }
 
   private credentialKeys(intent: ActionIntent): string[] {
@@ -533,11 +601,14 @@ export class ExecutionGate {
     return intent.targets.map(t => `credential ${id} ${JSON.stringify(tenant)} ${intent.operation}\u0000${t}`)
   }
 
-  private keys(intent: ActionIntent): string[] {
-    return [...this.effectKeys(intent), ...this.credentialKeys(intent)]
+  private keys(intent: ActionIntent, effects?: EffectClass[]): string[] {
+    return [...this.effectKeys(intent, effects), ...this.credentialKeys(intent)]
   }
 
-  private decide(actionId: string, reasons: DecisionReason[], intent: ActionIntent, credential?: Record<string, string>): ActionDecision {
+  private decide(
+    actionId: string, reasons: DecisionReason[], intent: ActionIntent, credential?: Record<string, string>,
+    effects?: ReturnType<ExecutionGate['effectsOf']>,
+  ): ActionDecision {
     const decision: ActionDecision = {
       decision_id: `d-${++this.decisionCount}`,
       action_id: actionId,
@@ -547,19 +618,22 @@ export class ExecutionGate {
     }
     const wellFormed = reasons.every(r => r.code !== 'MALFORMED_INTENT' && r.code !== 'GATE_CLOSED')
     if (wellFormed && reasons.some(r => STICKY_CODES.has(r.code))) {
-      for (const key of this.effectKeys(intent)) this.denied.add(key)
+      for (const key of this.effectKeys(intent, effects?.effective)) this.denied.add(key)
     }
     if (wellFormed && reasons.some(r => STICKY_CREDENTIAL_CODES.has(r.code))) {
       for (const key of this.credentialKeys(intent)) this.denied.add(key)
     }
     if (wellFormed) this.actionIds.add(actionId)
     if (!this.closed) this.decided.set(decision.decision_id, decision.decision)
-    if (decision.decision === 'ALLOW') this.allowed.set(decision.decision_id, { intent: structuredClone(intent) })
+    if (decision.decision === 'ALLOW') {
+      this.allowed.set(decision.decision_id, { intent: structuredClone(intent), effects: effects?.effective ?? [...intent.effects] })
+    }
     if (!this.closed) {
       this.log.append('decision', {
         ...decision,
         intent: wellFormed ? summarize(intent) : null,
         ...(credential ? { credential } : {}),
+        ...(effects && (effects.manifest.length || effects.implied.length) ? { effects } : {}),
       })
     }
     return decision
@@ -577,6 +651,7 @@ function summarize(i: ActionIntent) {
     authority: i.authority,
     ...(i.environment_mutations ? { environment_mutations: i.environment_mutations } : {}),
     ...(i.inputs ? { inputs: i.inputs } : {}),
+    ...(i.egress ? { egress: i.egress } : {}),
   }
 }
 
@@ -584,4 +659,14 @@ function defaultTimer(fn: () => void, ms: number): () => void {
   const t = setTimeout(fn, ms)
   ;(t as { unref?: () => void }).unref?.()
   return () => clearTimeout(t)
+}
+
+/** Effects the runtime saw: the ones it names plus those its observed egress implies. Unknown names are ignored. */
+function observedEffects(o: ActionOutcome): EffectClass[] {
+  const named = Array.isArray(o.observed_effects)
+    ? o.observed_effects.filter(e => (EFFECT_CLASSES as readonly string[]).includes(e)) : []
+  // Observed egress the gate cannot read counts as the widest kind, not as none.
+  const egress: Egress[] = o.observed_egress === undefined ? []
+    : malformedEgress(o.observed_egress) === null ? o.observed_egress : [{ channel: 'other', destination: '(unreadable)' }]
+  return [...new Set([...named, ...classifyEgress(egress)])]
 }

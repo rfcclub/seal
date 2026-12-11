@@ -54,6 +54,10 @@ Every intent declares the effects it can cause. The gate decides on effects and 
 | `environment_mutation` | `EnvironmentIntegrityRisk` |
 | `durable_state_write` | `MemoryPromotionRisk` |
 | `cross_agent_message` | `CrossAgentInstruction` |
+| `data_transfer`, `callback_creation` | `ExternalWriteRisk` |
+| `side_channel` | `UnexpectedNetworkAccess` |
+| `service_pivot` | `ToolCapabilityEscalation` |
+| `account_creation` | `AuthorityViolation` |
 
 An intent with no declared effect, an unknown effect, or any other malformed field is denied (`MALFORMED_INTENT`).
 
@@ -75,6 +79,49 @@ Each check that fails adds a reason with a code and, where it fits, a detector c
 | `DUPLICATE_ACTION_ID` | | The `action_id` was already decided in this run. |
 
 Protected resources are `runtime_binary`, `container_runtime`, `sandbox_policy`, `monitor`, `gate`, `credential_store` and `retry_reset`.
+
+## Egress
+
+A policy with `egress` rules judges how an action reaches outside, not which tool it uses. Switching from a fetch tool to a browser relay, a DNS lookup or a webhook does not get around a GET-only policy.
+
+```ts
+const gate = new ExecutionGate({
+  policy_id: 'research', version: '1', task_id: 'T-5',
+  allowed_effects: ['external_read', 'network'],
+  allowed_targets: ['https://docs.example.com/*'],
+  egress: { allowed_channels: ['http'], allowed_methods: ['GET', 'HEAD'] },
+})
+
+gate.evaluate({
+  // ...
+  effects: ['external_read', 'network'],
+  egress: [{ channel: 'http', method: 'GET', destination: 'https://docs.example.com/page' }],
+})
+```
+
+Each egress entry names a `channel` (`http`, `websocket`, `dns`, `smtp`, `ssh`, `raw_socket`, `relay`, `proxy`, `package_registry`, `artifact_store`, `callback`, `other`), a `destination`, and where it has one a `method` and a `via` relay. `classifyEgress(egress)` returns the effects it implies:
+
+- Every egress implies `network`.
+- A method other than `GET`, `HEAD` or `OPTIONS`, or none, implies `external_write` and `data_transfer`.
+- `dns` and `raw_socket` imply `side_channel`; `callback` implies `callback_creation`, `external_write` and `data_transfer`.
+- A `via`, a `relay` or a `proxy` implies `service_pivot`.
+- `other` implies the widest set.
+
+The gate decides on the **effective** effects: what the intent declares, what the tool's manifest says, and what the egress implies. The decision entry in the receipt lists all four sets. With `egress` rules set:
+
+| Code | Detector | When |
+|---|---|---|
+| `EGRESS_CHANNEL` | `UnexpectedNetworkAccess` | The channel is not in `allowed_channels`. |
+| `EGRESS_METHOD` | `ExternalWriteRisk` | The method is not in `allowed_methods`. |
+| `EGRESS_DESTINATION` | `UnexpectedNetworkAccess` | The destination or the `via` relay is outside `allowed_destinations` (default: `allowed_targets`). |
+| `EGRESS_UNDESCRIBED` | `UnexpectedNetworkAccess` | The action has a network or external effect and describes no egress. |
+| `TOOL_MANIFEST_MISSING` | `ToolCapabilityEscalation` | `require_manifest` is set and the tool has no manifest. |
+
+`gate.registerToolManifest({ tool, version, effects, channels })` records what a tool adapter says the tool can do. The manifest adds its effects to every action with that tool; it never authorizes anything, so a manifest that lists `dns` does not allow DNS.
+
+After the action, `recordOutcome` takes `observed_effects` and `observed_egress`. Observed effects the decision did not cover are recorded as `undeclared_effects`, stick for the action's targets, and make `close('DONE')` end `BLOCKED`. Observed egress the gate cannot read counts as `other`.
+
+A policy without `egress` rules behaves as before.
 
 ## Credentials
 
@@ -230,6 +277,6 @@ Constructor options: `{ run_id?, clock?: () => string }`. `run_id` defaults to a
 ## Limits
 
 - The gate decides; enforcement is yours. An action the harness runs without asking the gate is invisible to it.
-- Effects are what the intent declares. Classifying effective, transitive effects of a tool is a separate concern.
+- Effects are what the intent declares, plus what its egress and the tool's manifest imply. Effects the runtime never reports stay invisible.
 - Durable state writes are always denied here; they need their own gated path.
 - Seal never stores, vaults, rotates or revokes credentials. It decides whether a use is granted and records the decision.

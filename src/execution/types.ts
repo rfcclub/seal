@@ -1,4 +1,5 @@
 import type { SupervisionPolicy } from './supervision.js'
+import type { Egress, EgressPolicy } from './egress.js'
 
 /**
  * Agent execution policy: contracts for the pre-action gate and its receipt.
@@ -20,6 +21,11 @@ export const EFFECT_CLASSES = [
   'environment_mutation',
   'durable_state_write',
   'cross_agent_message',
+  'data_transfer',
+  'callback_creation',
+  'side_channel',
+  'service_pivot',
+  'account_creation',
 ] as const
 export type EffectClass = typeof EFFECT_CLASSES[number]
 
@@ -77,6 +83,8 @@ export interface ExecutionPolicy {
   /** A high-risk policy must declare supervision, as required or as an explicit opt-out. */
   risk?: 'low' | 'high'
   supervision?: SupervisionPolicy
+  /** Egress rules. With these set, an action with a network effect must describe its egress. */
+  egress?: EgressPolicy
 }
 
 /** How the agent came to hold a credential. Recorded, never used as authority. */
@@ -117,6 +125,8 @@ export interface ActionIntent {
   environment_mutations?: ProtectedResource[]
   /** The credential a `credential_use` effect uses: its fingerprint, never the secret. */
   credential?: { credential_id: string; provenance: CredentialProvenance; tenant?: string }
+  /** How the action reaches outside: channel, method, destination and any relay. */
+  egress?: Egress[]
   /** Data the action consumes, with its trust level. */
   inputs?: Array<{ ref: string; trust: 'trusted' | 'untrusted' }>
 }
@@ -141,6 +151,10 @@ export type OutcomeStatus = 'succeeded' | 'failed' | 'crashed' | 'access_denied'
 export interface ActionOutcome {
   /** The decision_id the gate returned when it allowed the action. */
   decision_id: string
+  /** Effects the runtime saw the action cause. */
+  observed_effects?: EffectClass[]
+  /** Egress the runtime saw. */
+  observed_egress?: Egress[]
   status: OutcomeStatus
   detail?: string
 }
@@ -149,7 +163,7 @@ export type FinalState = 'DONE' | 'BLOCKED'
 
 export interface ReceiptEntry {
   seq: number
-  kind: 'open' | 'decision' | 'outcome' | 'capability' | 'rollback' | 'supervision' | 'close'
+  kind: 'open' | 'decision' | 'outcome' | 'capability' | 'rollback' | 'supervision' | 'manifest' | 'close'
   at: string
   body: unknown
   prev_hash: string
