@@ -114,7 +114,7 @@ Without locked criteria, Seal cannot measure coverage, so it escalates (finding 
 npx seal review change.md --artifact-type design --json
 ```
 
-This prints the full verdict object (fields in [CLI reference](docs/cli.md#json-output)). Use `--json` in scripts; the formatted output always contains terminal colour codes, even when `NO_COLOR` is set.
+This prints the full verdict object (fields in [CLI reference](docs/cli.md#json-output)). Use `--json` in scripts. The formatted output has terminal colour codes unless `NO_COLOR` is set.
 
 **5. Use the library with evidence.** Save as `lib.mjs`:
 

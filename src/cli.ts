@@ -7,13 +7,16 @@ import { readFileSync, existsSync, realpathSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const BOLD = '\x1b[1m'
-const DIM = '\x1b[2m'
-const RED = '\x1b[31m'
-const GREEN = '\x1b[32m'
-const YELLOW = '\x1b[33m'
-const CYAN = '\x1b[36m'
-const RESET = '\x1b[0m'
+// NO_COLOR set to any non-empty value turns colour off (https://no-color.org).
+const COLOR = !process.env.NO_COLOR
+const ansi = (code: string) => (COLOR ? `\x1b[${code}m` : '')
+const BOLD = ansi('1')
+const DIM = ansi('2')
+const RED = ansi('31')
+const GREEN = ansi('32')
+const YELLOW = ansi('33')
+const CYAN = ansi('36')
+const RESET = ansi('0')
 
 // True when this file is the program being run (node dist/cli.js, the npm bin symlink, bun).
 // import.meta.main is not defined on Node 22.17 and older, 23.x and 24.0-24.1, which made the
