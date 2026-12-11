@@ -16,3 +16,14 @@ export type {
 export type {
   SupervisionPolicy, SupervisionHealth, SupervisionProbe, StopCommand, StopActuator, Violation, ViolationSeverity, StartProblem,
 } from './supervision.js'
+export { EGRESS_CHANNELS, classifyEgress } from './egress.js'
+export type { Egress, EgressChannel, EgressPolicy, ToolManifest } from './egress.js'
+export { ContinuityGate, CONTINUITY_CLASSES, DEFAULT_CONTINUITY_RULES } from './continuity.js'
+export type {
+  ApproverKind, CanonicalEntry, ContinuityClass, ContinuityPolicy, ContinuityProposal, ContinuityResult, ContinuityReview,
+  ContinuityReviewer, ContinuityRule, ProposalStatus, ReviewBinding, ReviewerVerifier, UntrustedEntry, VerifiedReviewer,
+} from './continuity.js'
+export { MESSAGE_KINDS } from './authority.js'
+export type { AuthorityEnvelope, ChainLink, Delegation, EnvelopeVerdict, MessageKind, SenderBinding, SenderVerifier, VerifiedSender } from './authority.js'
+export { INPUT_SINKS, INTERPRETERS } from './integrity.js'
+export type { InputSink, IntegrityPolicy, Interpreter, ToolIntegrityReport } from './integrity.js'

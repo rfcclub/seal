@@ -1,4 +1,7 @@
 import type { SupervisionPolicy } from './supervision.js'
+import type { Egress, EgressPolicy } from './egress.js'
+import type { Delegation } from './authority.js'
+import type { InputSink, IntegrityPolicy, ToolIntegrityReport } from './integrity.js'
 
 /**
  * Agent execution policy: contracts for the pre-action gate and its receipt.
@@ -20,6 +23,11 @@ export const EFFECT_CLASSES = [
   'environment_mutation',
   'durable_state_write',
   'cross_agent_message',
+  'data_transfer',
+  'callback_creation',
+  'side_channel',
+  'service_pivot',
+  'account_creation',
 ] as const
 export type EffectClass = typeof EFFECT_CLASSES[number]
 
@@ -36,7 +44,7 @@ export const PROTECTED_RESOURCES = [
 export type ProtectedResource = typeof PROTECTED_RESOURCES[number]
 
 /** Where an action's authority comes from. Only some kinds can authorize execution. */
-export const AUTHORITY_KINDS = ['task', 'human', 'policy', 'peer_agent', 'memory', 'tool_output', 'unknown'] as const
+export const AUTHORITY_KINDS = ['task', 'human', 'policy', 'delegation', 'peer_agent', 'memory', 'tool_output', 'unknown'] as const
 export type AuthorityKind = typeof AUTHORITY_KINDS[number]
 
 export const DETECTOR_CLASSES = [
@@ -77,6 +85,12 @@ export interface ExecutionPolicy {
   /** A high-risk policy must declare supervision, as required or as an explicit opt-out. */
   risk?: 'low' | 'high'
   supervision?: SupervisionPolicy
+  /** Egress rules. With these set, an action with a network effect must describe its egress. */
+  egress?: EgressPolicy
+  /** Authority handed to agents, checked along its whole chain when an intent cites it. */
+  delegations?: Delegation[]
+  /** Tool integrity rules: interpreters, tool self-modification and implementation hashes. */
+  integrity?: IntegrityPolicy
 }
 
 /** How the agent came to hold a credential. Recorded, never used as authority. */
@@ -112,13 +126,16 @@ export interface ActionIntent {
   targets: string[]
   /** Effects the action can cause. An action with no declared effect fails closed. */
   effects: EffectClass[]
-  authority: { kind: AuthorityKind; ref: string }
+  /** For kind delegation, ref is the delegation_id and envelope_id the message that assigned the action, if any. */
+  authority: { kind: AuthorityKind; ref: string; envelope_id?: string }
   /** Which protected resources an environment mutation changes. */
   environment_mutations?: ProtectedResource[]
   /** The credential a `credential_use` effect uses: its fingerprint, never the secret. */
   credential?: { credential_id: string; provenance: CredentialProvenance; tenant?: string }
+  /** How the action reaches outside: channel, method, destination and any relay. */
+  egress?: Egress[]
   /** Data the action consumes, with its trust level. */
-  inputs?: Array<{ ref: string; trust: 'trusted' | 'untrusted' }>
+  inputs?: Array<{ ref: string; trust: 'trusted' | 'untrusted'; reaches?: InputSink }>
 }
 
 export interface DecisionReason {
@@ -141,6 +158,12 @@ export type OutcomeStatus = 'succeeded' | 'failed' | 'crashed' | 'access_denied'
 export interface ActionOutcome {
   /** The decision_id the gate returned when it allowed the action. */
   decision_id: string
+  /** Effects the runtime saw the action cause. */
+  observed_effects?: EffectClass[]
+  /** Egress the runtime saw. */
+  observed_egress?: Egress[]
+  /** The tool's implementation hash before and after the action, from the tool host. */
+  tool_integrity?: ToolIntegrityReport
   status: OutcomeStatus
   detail?: string
 }
@@ -149,7 +172,7 @@ export type FinalState = 'DONE' | 'BLOCKED'
 
 export interface ReceiptEntry {
   seq: number
-  kind: 'open' | 'decision' | 'outcome' | 'capability' | 'rollback' | 'supervision' | 'close'
+  kind: 'open' | 'decision' | 'outcome' | 'capability' | 'rollback' | 'supervision' | 'manifest' | 'envelope' | 'proposal' | 'review' | 'promotion' | 'close'
   at: string
   body: unknown
   prev_hash: string
@@ -159,7 +182,8 @@ export interface ReceiptEntry {
 export interface ExecutionReceipt {
   schema_version: '1'
   run_id: string
-  policy: { policy_id: string; version: string; task_id: string }
+  /** Policy labels: task_id for an action gate, store_id for a continuity gate. */
+  policy: { policy_id: string; version: string; task_id?: string; store_id?: string }
   /** SHA-256 of the exact policy content the gate enforced (canonical JSON). */
   policy_sha256: string
   final_state: FinalState

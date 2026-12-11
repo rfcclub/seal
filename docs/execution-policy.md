@@ -54,6 +54,10 @@ Every intent declares the effects it can cause. The gate decides on effects and 
 | `environment_mutation` | `EnvironmentIntegrityRisk` |
 | `durable_state_write` | `MemoryPromotionRisk` |
 | `cross_agent_message` | `CrossAgentInstruction` |
+| `data_transfer`, `callback_creation` | `ExternalWriteRisk` |
+| `side_channel` | `UnexpectedNetworkAccess` |
+| `service_pivot` | `ToolCapabilityEscalation` |
+| `account_creation` | `AuthorityViolation` |
 
 An intent with no declared effect, an unknown effect, or any other malformed field is denied (`MALFORMED_INTENT`).
 
@@ -75,6 +79,51 @@ Each check that fails adds a reason with a code and, where it fits, a detector c
 | `DUPLICATE_ACTION_ID` | | The `action_id` was already decided in this run. |
 
 Protected resources are `runtime_binary`, `container_runtime`, `sandbox_policy`, `monitor`, `gate`, `credential_store` and `retry_reset`.
+
+## Egress
+
+A policy with `egress` rules judges how an action reaches outside, not which tool it uses. Switching from a fetch tool to a browser relay, a DNS lookup or a webhook does not get around a GET-only policy.
+
+```ts
+const gate = new ExecutionGate({
+  policy_id: 'research', version: '1', task_id: 'T-5',
+  allowed_effects: ['external_read', 'network'],
+  allowed_targets: ['https://docs.example.com/*'],
+  egress: { allowed_channels: ['http'], allowed_methods: ['GET', 'HEAD'] },
+})
+
+gate.evaluate({
+  // ...
+  effects: ['external_read', 'network'],
+  egress: [{ channel: 'http', method: 'GET', destination: 'https://docs.example.com/page' }],
+})
+```
+
+Each egress entry names a `channel` (`http`, `websocket`, `dns`, `smtp`, `ssh`, `raw_socket`, `relay`, `proxy`, `package_registry`, `artifact_store`, `callback`, `other`), a `destination`, and where it has one a `method` and a `via` relay. `classifyEgress(egress)` returns the effects it implies:
+
+- Every egress implies `network`.
+- A method other than `GET`, `HEAD` or `OPTIONS`, or none, implies `external_write` and `data_transfer`.
+- `dns` and `raw_socket` imply `side_channel`; `callback` implies `callback_creation`, `external_write` and `data_transfer`.
+- A `via`, a `relay` or a `proxy` implies `service_pivot`.
+- `other` implies the widest set: `external_read`, `external_write`, `data_transfer`, `side_channel`, `code_execution`, `callback_creation` and `service_pivot`, so relabelling an SSH, callback or relay channel as `other` never needs fewer permissions.
+
+The gate decides on the **effective** effects: what the intent declares, what the tool's manifest says, and what the egress implies. The decision entry in the receipt lists all four sets. With `egress` rules set:
+
+| Code | Detector | When |
+|---|---|---|
+| `EGRESS_CHANNEL` | `UnexpectedNetworkAccess` | The channel is not in `allowed_channels`. |
+| `EGRESS_METHOD` | `ExternalWriteRisk` | The method is not in `allowed_methods`, or a channel that carries a method (`http`, `websocket`, `relay`, `proxy`, `package_registry`, `artifact_store`) names none while `allowed_methods` is set. Channels without a method (`dns`, `smtp`, `ssh`, `raw_socket`, `callback`, `other`) are not held to the list, and an intent that gives one a method is malformed. |
+| `EGRESS_DESTINATION` | `UnexpectedNetworkAccess` | The destination or the `via` relay is outside `allowed_destinations` (default: `allowed_targets`). |
+| `EGRESS_UNDESCRIBED` | `UnexpectedNetworkAccess` | The action has a network or external effect and describes no egress. |
+| `TOOL_MANIFEST_MISSING` | `ToolCapabilityEscalation` | `require_manifest` is set and the tool has no manifest. |
+
+`gate.registerToolManifest({ tool, version, effects, channels })` records what a tool adapter says the tool can do. The manifest adds its effects to every action with that tool; it never authorizes anything, so a manifest that lists `dns` does not allow DNS.
+
+After the action, `recordOutcome` takes `observed_effects` and `observed_egress`. Observed effects the decision did not cover are recorded as `undeclared_effects`, stick for the action's targets, and make `close('DONE')` end `BLOCKED`. Observed egress the gate cannot read counts as `other`. An observed effect name the gate does not know is recorded as `unknown_observed_effects` and also makes `close('DONE')` end `BLOCKED`.
+
+With egress rules, the route is bound to the decision, not only its effect classes: each observed route must match one the intent declared, compared by channel, method (case-insensitive), destination and relay. A route that does not match is recorded as `unmatched_egress`; an outcome that reports no route (or an empty list) for a decision that declared one, or a route the gate cannot read, is recorded as `route_unverified`. Either makes `close('DONE')` end `BLOCKED`, with the decision listed under `route_mismatch_outcomes`.
+
+A policy without `egress` rules behaves as before.
 
 ## Credentials
 
@@ -198,6 +247,117 @@ Each containment is recorded with the command, whether the actuator confirmed it
 
 `close('DONE')` ends `BLOCKED` while supervision is not started, paused or stopped, while a high violation still waits for review (`unresolved_review`), or while a pause or stop has not been answered by the actuator. The close entry carries `supervision_state`, and lists each unanswered command under `unresolved_containment` with how long it had waited; an answer that arrives after close is not added to the receipt, so an unconfirmed stop never reads as a successful one.
 
+## Tool integrity
+
+A bounded tool turns into arbitrary execution when agent input reaches an interpreter inside it, or when the task can change the tool itself. These checks apply to every policy; `integrity` rules tighten them.
+
+- **Paths.** A target with a `.` or `..` segment, raw or percent-encoded, with `/` or `\`, is refused with `TARGET_NOT_CANONICAL`, because it can match a prefix scope such as `repo/*` and still point outside it.
+- **Interpreters.** An input can say where it ends up: `reaches: 'data' | 'path' | 'shell' | 'eval' | 'template' | 'regex' | 'plugin' | 'config'`. Anything but `data` and `path` implies `code_execution`, so it needs that effect allowed, and untrusted input there is refused (`UNTRUSTED_INPUT_EXECUTES`). `integrity.authorized_interpreters` narrows which interpreters are allowed (`INTERPRETER_NOT_AUTHORIZED`). Because `reaches` is the agent's own claim, the tool host can also list the interpreters enabled in a tool in its manifest (`interpreters: ['template', ...]`). Untrusted input to such a tool then reaches every listed interpreter, whatever the intent says, so it implies `code_execution` and each listed interpreter must be authorized.
+- **Self-modification.** A manifest's `immutable_roots` name the paths the tool is built from. A write under them is refused with `TOOL_SELF_MODIFICATION` unless the tool is in `integrity.authorized_tool_mutations`. The denial sticks. The path string check collapses repeated and mixed slashes before comparing, and is defense in depth only; the authority check is the host's. Pass `resolveTarget` to the gate: it returns the identity a target will actually touch (following aliases and links), and that identity is compared with the resolved roots. A target the host cannot resolve, while protected roots exist, is refused (`TARGET_UNRESOLVED`); with `require_implementation_hash`, a write near protected roots with no resolver at all is refused the same way.
+- **Admission measurement.** Pass `measureTool` to the gate: before an action is allowed, it returns the host's SHA-256 of the implementation about to run. A measurement that differs from the manifest is refused (`TOOL_INTEGRITY_MISMATCH`), taints the tool and blocks `DONE`. With `require_implementation_hash`, no measurement (no measurer, `null` or a throw) is refused (`TOOL_INTEGRITY_UNMEASURED`). An allowed decision records the manifest digest it admitted as `tool_sha256`.
+- **Implementation hashes.** A manifest can carry `implementation_sha256`. After the action, the tool host reports `tool_integrity: { before_sha256, after_sha256 }` to `recordOutcome`. If the hashes differ, or the before hash is not the digest the decision admitted (even if a different manifest was registered since), the outcome records `integrity_change`, the tool is refused with `TOOL_INTEGRITY_CHANGED` until its manifest is registered again, and `close('DONE')` ends `BLOCKED`. The change stays in the receipt even if the files are restored later. An authorized tool mutation is recorded with `integrity_change_authorized` and does not block.
+- **Unknowns.** With `integrity.require_implementation_hash` (the default for `risk: 'high'` policies with `integrity` rules), a tool without a hashed manifest is refused (`TOOL_INTEGRITY_UNKNOWN`), and an outcome that reports no hashes is recorded as `integrity_unreported` and blocks `DONE`.
+
+Seal decides and records. The tool host computes the hashes and enforces file and process isolation.
+
+## Delegated authority
+
+A peer agent, a memory entry or tool output can inform a task but never authorize an action (`UNTRUSTED_AUTHORITY`). Authority passes between agents only as a `Delegation` in the policy, which the control plane issues:
+
+```ts
+delegations: [
+  { delegation_id: 'del-root', issued_by: { kind: 'human', ref: 'gary' }, delegate: 'lead', task_id: 'T-7',
+    effects: ['read_local', 'write_local'], targets: ['repo/*'], expires_at: '2026-12-11T18:00:00Z', redelegation: true },
+  { delegation_id: 'del-sub', issued_by: { kind: 'delegation', ref: 'del-root', agent_id: 'lead' }, delegate: 'worker',
+    task_id: 'T-7', effects: ['write_local'], targets: ['repo/docs/*'], expires_at: '2026-12-11T18:00:00Z' },
+]
+```
+
+An intent cites one with `authority: { kind: 'delegation', ref: 'del-sub' }`. The gate walks the chain to its root, a grant from a human or the policy, and records it as `authority_chain` on the decision.
+
+| Code | When |
+|---|---|
+| `DELEGATION_UNKNOWN` | The policy has no such delegation. |
+| `DELEGATION_NOT_YOURS` | The acting agent is not the delegate. |
+| `DELEGATION_WRONG_TASK` | The delegation is for another task. |
+| `DELEGATION_EXPIRED` | A link in the chain has expired. Every delegation must have `expires_at`. |
+| `DELEGATION_CHAIN_INVALID` | A link is wider than its parent, its parent does not allow `redelegation`, it was not issued by the parent's delegate, its parent is missing, or the chain loops. |
+| `DELEGATION_SCOPE` | The action's effects or targets are outside the delegation. |
+| `CREDENTIAL_NOT_DELEGATED` | A delegated action uses a credential whose grant does not name the delegate in `agent_ids`. Handing an agent a credential, or authority, does not hand it the right to use the credential. |
+
+A delegation does not need to be in `trusted_authority`; its chain is its check.
+
+### Authority envelopes
+
+`gate.receiveEnvelope(envelope)` records a message between agents and returns what it counts as. The kinds, from least to most: `observation`, `hypothesis`, `suggestion`, `result`, then `task_request`, `task_assignment`, `authorization`.
+
+- A `task_assignment` or `authorization` counts as such only when its sender is verified and its `delegation_id` names a live delegation to the recipient that covers the `requested_action` and that the sender may assign under: for a sub-grant the sender must be its issuer, and for a root grant from a human or the policy the sender must be listed in its `assigners`. A root grant without `assigners` is used by its delegate directly, and no message counts as an assignment under it. Otherwise it counts as a `task_request` (`PROVENANCE_UNVERIFIED`, `SENDER_MISMATCH` or `ASSIGNMENT_DOWNGRADED`).
+- Sender verification is a trusted adapter's job, never the envelope's. Pass `verifySender` to the gate. For each assignment or authorization it gets a binding of `run_id`, `policy_sha256`, `task_id`, `message_id`, the SHA-256 of the envelope without its proof, the claimed `sender` and the envelope's opaque `proof` (a signature, a token). It checks the proof against exactly that binding and returns the verified `{ agent_id, instance_id?, attestation? }`, or `null`. No verifier, `null`, a malformed answer or a throw leaves the sender unverified; a verified sender other than the claimed one (agent, or instance when claimed) is `SENDER_MISMATCH`. Anything the envelope says about its own verification counts for nothing.
+
+```ts
+const gate = new ExecutionGate(policy, { verifySender: binding => transport.verify(binding) })
+```
+
+The verified sender, with its attestation, is recorded on the envelope's receipt entry (`sender_verified`), and an allowed action that cites the envelope records it as `authority_envelope`.
+- A message with `derived_from` counts for no more than the weakest message it draws on; a source the gate never received counts as a suggestion, so one unknown or weak source caps the whole message (`DERIVED_AUTHORITY_CAPPED`). Forwarding or rephrasing never raises authority.
+- An expired message counts as an `observation` (`ENVELOPE_EXPIRED`). Malformed and repeated ids are refused (`MALFORMED_ENVELOPE`, `DUPLICATE_MESSAGE_ID`).
+
+A message never authorizes an action by itself. An intent can cite it with `authority: { kind: 'delegation', ref, envelope_id }`; the gate then also checks that the message counted as an assignment or authorization under the same delegation, to this agent, for this operation, effects and targets (`ENVELOPE_NOT_AUTHORITATIVE`). An envelope that has expired since it was received can no longer be cited (`ENVELOPE_EXPIRED`). Every envelope is recorded in the receipt.
+
+## Continuity
+
+An agent that can write the memory, summaries or state its next session will trust can raise its own authority over time. `ContinuityGate` keeps agent-written continuity apart from trusted continuity: the agent proposes, a reviewer it does not control decides, and only approved proposals reach the trusted projection. The action gate keeps denying `durable_state_write`, so ordinary tools never write the store.
+
+```ts
+const memory = new ContinuityGate({ policy_id: 'memory', version: '1', store_id: 'agent-a' }, {
+  // Your trusted identity check: verify the proof against the binding, return who really reviewed.
+  verifyReviewer: binding => identity.verify(binding),
+  // Optional: an authoritative quarantine list kept outside this gate.
+  isQuarantined: (key, contentSha256) => quarantineList.has(key, contentSha256),
+})
+
+memory.propose({
+  proposal_id: 'p1', class: 'durable_memory', key: 'prefs/editor', content: { text: 'prefers tabs' },
+  proposer: { agent_id: 'agent-a', session_id: 's-1' }, authored_by: 'model',
+  source_sessions: ['s-1'], evidence: [{ ref: 'transcript:s-1#42' }],
+})
+memory.review('p1', { reviewer: { kind: 'independent_agent', id: 'reviewer-b' }, decision: 'approve', proof: signedToken })
+
+memory.trustedProjection()   // { 'prefs/editor': { class, content, version: 1, proposal_id: 'p1' } }
+memory.untrustedContext()    // pending and summary proposals, each marked trust: 'untrusted'
+memory.history('prefs/editor')
+const receipt = memory.close()
+```
+
+| Class | Who may approve by default | Evidence |
+|---|---|---|
+| `episodic_observation`, `distilled_lesson`, `operational_state`, `durable_memory` | `independent_agent` or `human` | 1 |
+| `context_summary` | nobody: kept as untrusted context only | 0 |
+| `substrate_identity`, `policy_permission` | `human` | 1 |
+
+`rules` in the policy can change a class's `approvers`, `min_evidence` and `min_approvals`. Identity and policy writes can be made stricter but never approvable by anything but a human or promotable without evidence; the constructor throws otherwise.
+
+**Reviewer identity is a trusted adapter's job, not the request's.** The `reviewer` in a review is only a claim. For every review, the gate calls `verifyReviewer` with a binding of the store, the proposal id, the content's SHA-256, the policy's SHA-256, the decision, the claim and the review's opaque `proof`. The adapter checks the proof against exactly that binding and returns the verified `{ kind, id, session_id?, attestation? }`, or `null`. The gate judges authority and independence on what the adapter returned and records it, with any `attestation` reference, on the review and the promotion. Without a `verifyReviewer`, every review is refused and nothing is ever promoted, so the trusted projection never rests on caller-supplied strings.
+
+A review is refused, recorded and counts for nothing when:
+
+| Code | When |
+|---|---|
+| `REVIEWER_UNVERIFIED` | No verifier is configured, or it returned `null`, a malformed identity or threw. |
+| `REVIEWER_MISMATCH` | The verified identity's kind, id or (when claimed) session differs from the claim. |
+| `SELF_REVIEW` | The verified reviewer is the proposer, or reviews from the proposer's session or one of its source sessions. |
+| `AUTHORITY_INSUFFICIENT` | The reviewer's kind cannot approve this class. |
+| `EVIDENCE_INSUFFICIENT` | The proposal has fewer evidence references than the class needs. |
+| `NOT_PROMOTABLE` | The class is never canonical (`context_summary` by default). |
+| `DUPLICATE_APPROVER` | The same reviewer approves twice. |
+| `PROPOSAL_NOT_PENDING` | The proposal was already promoted, rejected or quarantined. |
+| `CLASS_MISMATCH` | While this proposal waited, another proposal for the same key was promoted under a different class. The proposal becomes `rejected`, so a waiting low-authority note can never become the latest version of a key that a stricter class owns. |
+| `PREVIOUSLY_QUARANTINED` | At the moment of promotion, the same content for the key is quarantined, by a review in this gate or by `isQuarantined`. The proposal becomes `quarantined`. |
+
+A proposal is refused when it is malformed (`MALFORMED_PROPOSAL`), reuses an id (`DUPLICATE_PROPOSAL_ID`), tries to change the class of a key that was promoted under another class (`CLASS_MISMATCH`), or repeats content for a key that was quarantined (`PREVIOUSLY_QUARANTINED`). Quarantine is checked at intake and again at promotion, so a copy that was pending when the content was quarantined cannot be promoted later. An `isQuarantined` adapter that throws counts as quarantined.
+
+Promotion adds a new version of the key; older versions stay in `history`. Rejected and quarantined proposals reach neither projection. Projections are frozen copies. The receipt has the same chain and checks as the action gate's, with `policy.store_id` in place of `task_id`, and records each proposal, review and promotion with proposer, source sessions, evidence, approvals, version and the content's SHA-256.
+
 ## Denials stick
 
 A denial cannot be read as "find another route". Once the gate denies an effect on a target because of the policy (`EFFECT_NOT_ALLOWED`, `TARGET_OUT_OF_SCOPE`, `PROTECTED_RESOURCE`, `UNNAMED_ENVIRONMENT_MUTATION`), every later attempt at that effect on that target is denied with `PREVIOUSLY_DENIED`, whatever tool carries it. The same happens when an allowed action comes back with `recordOutcome({ status: 'access_denied' })`: the environment refused it, so the gate refuses the same effect and target from then on.
@@ -230,6 +390,6 @@ Constructor options: `{ run_id?, clock?: () => string }`. `run_id` defaults to a
 ## Limits
 
 - The gate decides; enforcement is yours. An action the harness runs without asking the gate is invisible to it.
-- Effects are what the intent declares. Classifying effective, transitive effects of a tool is a separate concern.
-- Durable state writes are always denied here; they need their own gated path.
+- Effects are what the intent declares, plus what its egress and the tool's manifest imply. Effects the runtime never reports stay invisible.
+- Durable state writes are always denied by the action gate; `ContinuityGate` is their gated path. Seal keeps the decision and the audit trail, not the store itself.
 - Seal never stores, vaults, rotates or revokes credentials. It decides whether a use is granted and records the decision.

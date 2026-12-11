@@ -1,0 +1,58 @@
+{
+  "schema": "seal.formal-evidence/1",
+  "evidence_kind": "source_proof",
+  "contract": {
+    "id": "account-withdraw",
+    "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  },
+  "target": {
+    "revision": "4f2e1a0",
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "language": "java"
+  },
+  "prover": {
+    "name": "OpenJML",
+    "version": "21-0.21",
+    "configuration_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  },
+  "invocation": {
+    "command": "openjml",
+    "args": [
+      "--esc",
+      "--timeout=60",
+      "src/Account.java"
+    ],
+    "timeout_ms": 60000
+  },
+  "assumptions": [
+    "integer arithmetic is unbounded (no overflow checking)",
+    "java.util collections are modeled by JML library specs"
+  ],
+  "scope": {
+    "properties": [
+      "withdraw-never-negative"
+    ],
+    "files": [
+      "src/Account.java"
+    ],
+    "excluded": [
+      "concurrency"
+    ]
+  },
+  "results": [
+    {
+      "property_id": "withdraw-never-negative",
+      "status": "PROVEN_CHECKED",
+      "checker": {
+        "name": "openjml-check",
+        "version": "21-0.21",
+        "accepted": true,
+        "certificate_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    }
+  ],
+  "reproducibility": {
+    "replay_command": "openjml --esc --timeout=60 src/Account.java",
+    "environment_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+  }
+}

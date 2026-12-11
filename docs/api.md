@@ -25,6 +25,7 @@ Only what `dist/index.js` exports is the public API:
 | `ExecutionGate`, `verifyReceipt`, `EFFECT_CLASSES`, `PROTECTED_RESOURCES`, `AUTHORITY_KINDS`, `DETECTOR_CLASSES` | agent execution policy, plus its types (see [Agent execution policy](execution-policy.md)) |
 | `FALSIFICATION_PROBES`, types `FalsificationAdapter`, `FalsificationProbeResult`, `ProbeId` | the plan-review falsification probes (`PR004`) and the adapter that runs them |
 | `createAdjudicator`, types `AdjudicatorAdapter`, `AdjudicatorDecision`, `AdjudicationReport` and related | the optional adjudicator (see [Adjudicator](adjudicator.md)) |
+| `evaluateFormalEvidence`, `parseFormalEvidence`, `formatFormalSummary`, `FORMAL_STATUSES` | formal-verification evidence, plus its types (see [Formal verification evidence](formal-verification.md)) |
 | types `SealInput`, `SealVerdict`, `SealExtension`, `LLMReviewerAdapter` | TypeScript types |
 
 The package has no `exports` map, so deep imports such as `seal-gate/dist/types.js` or `seal-gate/dist/extensions/context-guard/index.js` resolve today. They are **not** a stable API and may move without notice. That covers the context-guard extension, the `drift` module (a separate experimental feature that keeps a SQLite database under `~/.seal/`; not documented here), the `openai-provider` adapter, and helper types such as `SealIssue` and `Verdict`. The types `SealIssue` and `SealEvidence` are reachable as `SealVerdict['blocking_issues'][number]` and `SealInput['evidence']`.
