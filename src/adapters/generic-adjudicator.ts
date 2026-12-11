@@ -69,9 +69,9 @@ export function createAdjudicator(opts: AdjudicatorOptions): AdjudicatorAdapter 
       if (apiKeyEnv && !apiKey) throw new Error(`adjudicator not called: ${apiKeyEnv} is not set`)
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), timeoutMs)
-      let response: Response
+      // The timer covers the request and reading the body, so a stalled body cannot hang the review.
       try {
-        response = await fetch(`${baseUrl}/chat/completions`, {
+        const response = await fetch(`${baseUrl}/chat/completions`, {
           signal: controller.signal,
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
@@ -86,16 +86,16 @@ export function createAdjudicator(opts: AdjudicatorOptions): AdjudicatorAdapter 
             max_tokens: 2048,
           }),
         })
+        if (!response.ok) throw new Error(`adjudicator ${opts.model} error ${response.status}`)
+        const data = await response.json() as { choices?: Array<{ message?: { content?: string } }> }
+        const raw = (data.choices?.[0]?.message?.content ?? '').replace(/<think>[\s\S]*?<\/think>/g, '')
+        const m = raw.match(/\{[\s\S]*\}/)
+        if (!m) throw new Error('adjudicator returned no JSON object')
+        try { return JSON.parse(m[0]) as AdjudicatorDecision }
+        catch { throw new Error('adjudicator returned invalid JSON') }
       } finally {
         clearTimeout(timer)
       }
-      if (!response.ok) throw new Error(`adjudicator ${opts.model} error ${response.status}`)
-      const data = await response.json() as { choices?: Array<{ message?: { content?: string } }> }
-      const raw = (data.choices?.[0]?.message?.content ?? '').replace(/<think>[\s\S]*?<\/think>/g, '')
-      const m = raw.match(/\{[\s\S]*\}/)
-      if (!m) throw new Error('adjudicator returned no JSON object')
-      try { return JSON.parse(m[0]) as AdjudicatorDecision }
-      catch { throw new Error('adjudicator returned invalid JSON') }
     },
   }
 }
