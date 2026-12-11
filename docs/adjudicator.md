@@ -52,7 +52,7 @@ A dismissal answers one rule at one place. It must name a `rule_id` that fired i
 | Answer | Rules | Accepted only when | Effect (with `applyDismissals`) |
 |---|---|---|---|
 | dismiss, `mention` | `E001`–`E004`, `CL-B01`, `CL-C01`, `CL-D01`, `CL-D02`, `CL-E01` | the line is a prose line of `output`, the phrase sits inside backticks or double quotes on it, and that quoted span holds the text the rule flagged | that rule skips its hit inside the span |
-| dismiss, `comment` | `TW205` | the line is an added diff line, sets the auth risk flag, and is a comment from start to end: `//`, `# ` or `-- `; `/*` or `<!--` with nothing after its terminator; a lone `*/`; or a `*` continuation below an open block comment | that line's `RK-HIGH` match is set aside |
+| dismiss, `comment` | `TW205` | the line is an added diff line, sets the auth risk flag, and is a comment from start to end in its file's language (by extension; an unknown file gets none): a line comment (`//` in C-like files, `#` in Python, shell, YAML and the like, `--` in SQL); `/*` or `<!--` with nothing after its terminator; a lone `*/`; or a `*` continuation below a row that starts an open block comment | that line's `RK-HIGH` match is set aside |
 | dismiss, `fixture` | `TW205` | the line is an added line of a test file (the [#32](rules.md#documentation-and-test-files) definition) and sets the auth risk flag | that line's `RK-HIGH` match is set aside |
 | raise | — | the line is an added line of a file that is neither a test nor documentation | counts as an auth match (`RK-ADJ`): risk at least `HIGH`, and `TW205` asks for unauthorized/forbidden test evidence |
 

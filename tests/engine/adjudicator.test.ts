@@ -334,12 +334,30 @@ describe('safety of the combination', () => {
 })
 
 describe('isCommentOnly', () => {
+  const ts = 'src/a.ts'
   it('accepts whole-line comments only', () => {
-    for (const ok of ['// auth', '# auth', '-- auth', '/* auth */', '/* auth', '<!-- auth -->', '*/']) expect(isCommentOnly(ok, [])).toBe(true)
-    for (const no of ['/* x */ auth()', '*/ auth()', '<!-- x --> <b>auth</b>', '* auth', '#!/bin/sh auth', 'auth() // note']) expect(isCommentOnly(no, [])).toBe(false)
-    expect(isCommentOnly('* auth', ['* more', '/**'])).toBe(true)
-    expect(isCommentOnly('* auth', ['* more */', '/**'])).toBe(false)
-    expect(isCommentOnly('* auth */ run()', ['/**'])).toBe(false)
+    for (const ok of ['// auth', '/* auth */', '/* auth', '*/']) expect(isCommentOnly(ok, [], ts)).toBe(true)
+    for (const no of ['/* x */ auth()', '*/ auth()', '* auth', 'auth() // note', '# auth', '-- auth']) expect(isCommentOnly(no, [], ts)).toBe(false)
+    expect(isCommentOnly('<!-- auth -->', [], 'web/a.html')).toBe(true)
+    expect(isCommentOnly('<!-- x --> <b>auth</b>', [], 'web/a.html')).toBe(false)
+  })
+
+  it('uses the comment markers of the file language, and none for an unknown file', () => {
+    expect(isCommentOnly('# auth note', [], 'tools/a.py')).toBe(true)
+    expect(isCommentOnly('# define auth 1', [], 'src/a.c')).toBe(false)
+    expect(isCommentOnly('-- auth note', [], 'db/a.sql')).toBe(true)
+    expect(isCommentOnly('// auth', [], 'tools/a.py')).toBe(false)
+    expect(isCommentOnly('// auth', [], undefined)).toBe(false)
+    expect(isCommentOnly('// auth', [], 'src/a.unknownext')).toBe(false)
+  })
+
+  it('a * continuation needs a row above that starts an open block', () => {
+    expect(isCommentOnly('* auth', ['* more', '/**'], ts)).toBe(true)
+    expect(isCommentOnly('* auth', ['* more */', '/**'], ts)).toBe(false)
+    expect(isCommentOnly('* auth */ run()', ['/**'], ts)).toBe(false)
+    // A block opener inside a line comment or after code does not start a block.
+    expect(isCommentOnly('* auth(user)', ['// /*', 'let x = base'], ts)).toBe(false)
+    expect(isCommentOnly('* auth(user)', ['let x = base /*'], ts)).toBe(false)
   })
 })
 

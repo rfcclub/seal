@@ -131,29 +131,61 @@ const LINE_RULES = new Set(['TW205'])
 const MAX_ITEMS = 50
 const MAX_LINE = 2000
 
+type CommentStyle = { line: string[]; block: boolean; html: boolean }
+
+const C_LIKE: CommentStyle = { line: ['//'], block: true, html: false }
+const HASH: CommentStyle = { line: ['#'], block: false, html: false }
+const DASH: CommentStyle = { line: ['--'], block: false, html: false }
+const MARKUP: CommentStyle = { line: [], block: false, html: true }
+
+// Comment syntax by file extension. A file Seal does not know gets no comment dismissal (fail closed).
+const STYLE_BY_EXT: Record<string, CommentStyle> = {
+  ...Object.fromEntries(['ts', 'tsx', 'mts', 'cts', 'js', 'jsx', 'mjs', 'cjs', 'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'cs', 'java',
+    'kt', 'kts', 'go', 'rs', 'swift', 'scala', 'dart', 'css', 'scss', 'less'].map(e => [e, C_LIKE])),
+  php: { line: ['//', '#'], block: true, html: false },
+  ...Object.fromEntries(['py', 'rb', 'sh', 'bash', 'zsh', 'yml', 'yaml', 'toml', 'pl', 'r'].map(e => [e, HASH])),
+  ...Object.fromEntries(['sql', 'lua', 'hs'].map(e => [e, DASH])),
+  ...Object.fromEntries(['html', 'htm', 'xml', 'svg', 'vue', 'svelte'].map(e => [e, MARKUP])),
+}
+
+function styleOf(file: string | undefined): CommentStyle | null {
+  const m = file ? /\.([A-Za-z0-9]+)$/.exec(file) : null
+  return m ? STYLE_BY_EXT[m[1]!.toLowerCase()] ?? null : null
+}
+
 // Nothing but whitespace after the first `close` in `rest` (or no `close` at all: the block goes on).
 function closesAtEnd(rest: string, close: string): boolean {
   const i = rest.indexOf(close)
   return i === -1 || rest.slice(i + close.length).trim() === ''
 }
 
-// Whether the whole added line is a comment, so no code runs on it. "//", "# " and "-- " comment out
-// the rest of the line. A block opener ("/" then "*") or "<!--" counts only when nothing but
-// whitespace follows its terminator on the line; a line that starts with a block terminator only when
-// nothing follows it. A "*" continuation counts only inside a proven block: the rows above it in the
-// new file are "*" continuations back to a row that opens a block comment and leaves it open.
-// `before` is those rows, nearest first.
-export function isCommentOnly(line: string, before: string[]): boolean {
+// A row that starts a block comment and leaves it open: it begins with the opener, with no terminator after.
+function opensBlock(row: string): boolean {
+  const t = row.trim()
+  return t.startsWith('/*') && !t.slice(2).includes('*/')
+}
+
+// Whether the whole added line is a comment in the language of `file`, so no code runs on it.
+// The markers come from the file's extension; an unknown file has none. A line comment marker must
+// start the line. A block opener or "<!--" counts only when nothing but whitespace follows its
+// terminator on the line; a line that starts with a block terminator only when nothing follows it.
+// A "*" continuation counts only inside a proven block: the rows above it in the new file are "*"
+// continuations back to a row that starts with a block opener and leaves it open (a marker inside
+// a line comment or after code does not count). `before` is those rows, nearest first.
+export function isCommentOnly(line: string, before: string[], file: string | undefined): boolean {
+  const style = styleOf(file)
+  if (!style) return false
   const t = line.trim()
-  if (t.startsWith('//') || /^#(?:\s|$)/.test(t) || /^--(?:\s|$)/.test(t)) return true
+  if (style.line.some(m => t.startsWith(m))) return true
+  if (style.html && t.startsWith('<!--')) return closesAtEnd(t.slice(4), '-->')
+  if (!style.block) return false
   if (t.startsWith('/*')) return closesAtEnd(t.slice(2), '*/')
-  if (t.startsWith('<!--')) return closesAtEnd(t.slice(4), '-->')
   if (t.startsWith('*/')) return t.slice(2).trim() === ''
   if (/^\*(?:\s|$)/.test(t)) {
     if (!closesAtEnd(t.slice(1), '*/')) return false
     for (const prev of before) {
+      if (opensBlock(prev)) return true
       const p = prev.trim()
-      if (p.lastIndexOf('/*') > p.lastIndexOf('*/')) return true
       if (!/^\*(?:\s|$)/.test(p) || p.includes('*/')) return false
     }
     return false
@@ -301,7 +333,7 @@ export function checkDecision(input: SealInput, decision: AdjudicatorDecision, f
         if (!highRiskToken(line)) { why = 'the line does not set the auth risk flag'; continue }
         if (reason === 'comment') {
           const text = loc.where === 'output' ? input.output : input.evidence.diff
-          if (!isCommentOnly(line, rowsAbove(text, loc.rowIndex))) { why = 'the line is not comment-only'; continue }
+          if (!isCommentOnly(line, rowsAbove(text, loc.rowIndex), loc.file)) { why = 'the line is not comment-only'; continue }
         }
         if (reason === 'fixture' && !(loc.file && isTestPath(loc.file))) { why = 'the line is not in a test file'; continue }
         suppress.riskLines.push({ source: loc.where, file: loc.file, line: loc.fileLine ?? loc.rowIndex + 1 })
