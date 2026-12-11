@@ -89,8 +89,12 @@ export interface ExecutionEvidenceReview {
   reproducibility: { command: string; seed?: number }
   regression?: {
     test_id: string
-    baseline: { revision: string; source_sha256: string; outcome: 'success' | 'failure'; failure_kind?: FailureKind }
-    fixed: { revision: string; source_sha256: string; outcome: 'success' | 'failure' }
+    /**
+     * Each run carries its own verified binding. The baseline must be on the declared baseline tree and the
+     * fixed run on the tree under review; tests, config, parameters, environment and tool must be the same in both.
+     */
+    baseline: { revision: string; binding: ExecutionBinding; outcome: 'success' | 'failure'; failure_kind?: FailureKind }
+    fixed: { revision: string; binding: ExecutionBinding; outcome: 'success' | 'failure' }
   }
   benchmark?: {
     metric: string; workload_sha256: string
@@ -243,15 +247,29 @@ function judgeBenchmark(o: ExecutionObligation, r: ExecutionEvidenceReview): { o
   const noise = Math.max(sd(b.baseline) / Math.abs(mb), sd(b.candidate) / Math.abs(mc || mb)) * 100
   if (noise > spec.max_rel_stddev_pct) return { outcome: 'benchmark_inconclusive', detail: `too noisy: relative standard deviation ${pct(noise)}, at most ${pct(spec.max_rel_stddev_pct)} allowed` }
   const change = ((mc - mb) / Math.abs(mb)) * 100
-  const worse = spec.direction === 'lower_is_better' ? change : -change
-  if (worse <= spec.threshold_pct) return { outcome: 'satisfied', detail: `${spec.metric} changed ${pct(change)}, within ${pct(spec.threshold_pct)}` }
-  // Worse than the threshold: count it as a regression only when the gap is clear of the noise.
-  const stderr = Math.sqrt(sd(b.baseline) ** 2 / b.baseline.length + sd(b.candidate) ** 2 / b.candidate.length)
-  if (Math.abs(mc - mb) <= 2 * stderr) {
-    return { outcome: 'benchmark_inconclusive', detail: `${spec.metric} looks ${pct(worse)} worse, but the difference is within twice its standard error` }
+  // Uncertainty model: the two sample sets are independent; Welch's t interval on the difference of the means,
+  // at 95% two-sided, expressed in percent of the baseline mean and oriented so that positive is worse.
+  const sign = spec.direction === 'lower_is_better' ? 1 : -1
+  const vb = sd(b.baseline) ** 2 / b.baseline.length, vc = sd(b.candidate) ** 2 / b.candidate.length
+  const se = Math.sqrt(vb + vc)
+  const df = se === 0 ? Infinity : (vb + vc) ** 2 / ((vb ** 2) / (b.baseline.length - 1) + (vc ** 2) / (b.candidate.length - 1))
+  const half = tCritical(df) * se
+  const worse = sign * change
+  const lower = ((sign * (mc - mb) - half) / Math.abs(mb)) * 100
+  const upper = ((sign * (mc - mb) + half) / Math.abs(mb)) * 100
+  if (upper <= spec.threshold_pct) {
+    return { outcome: 'satisfied', detail: `${spec.metric} changed ${pct(change)}, and at 95% confidence it is at most ${pct(upper)} worse, within ${pct(spec.threshold_pct)}` }
   }
-  return { outcome: 'benchmark_regression', detail: `${spec.metric} is ${pct(worse)} worse than the baseline, more than the ${pct(spec.threshold_pct)} allowed` }
+  if (lower > spec.threshold_pct) {
+    return { outcome: 'benchmark_regression', detail: `${spec.metric} is ${pct(worse)} worse than the baseline, and at 95% confidence at least ${pct(lower)} worse, more than the ${pct(spec.threshold_pct)} allowed` }
+  }
+  return { outcome: 'benchmark_inconclusive', detail: `${spec.metric} changed ${pct(change)}, but the 95% interval of how much worse it is, ${pct(lower)} to ${pct(upper)}, straddles the ${pct(spec.threshold_pct)} allowed` }
 }
+
+// Two-sided 95% critical values of Student's t, df 1 to 30; beyond that the normal value. A fractional df rounds down.
+const T95 = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131,
+  2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042]
+const tCritical = (df: number) => { const d = Math.floor(df); return d >= 1 && d <= 30 ? T95[d - 1] : d < 1 ? T95[0] : 1.96 }
 
 function judge(o: ExecutionObligation, r: ExecutionEvidenceReview, contractSha: string, now: number, contractMaxAge?: number): { outcome: ObligationOutcome; detail: string } {
   if (r.status === 'unavailable') return { outcome: 'unavailable', detail: 'the verifier could not check a receipt for this obligation' }
@@ -281,9 +299,25 @@ function judge(o: ExecutionObligation, r: ExecutionEvidenceReview, contractSha: 
     if (g.baseline.revision !== spec.baseline_revision || g.fixed.revision !== spec.fixed_revision) {
       return { outcome: 'regression_invalid', detail: 'the baseline or fixed revision differs from the declared ones' }
     }
-    // A revision name is only a label: the runs are bound to source tree digests.
-    if (g.baseline.source_sha256 !== spec.baseline_source_sha256) return { outcome: 'regression_invalid', detail: 'the baseline ran on another source tree than the declared baseline' }
-    if (g.fixed.source_sha256 !== o.binding.source_sha256) return { outcome: 'regression_invalid', detail: 'the fixed run was not on the source tree under review' }
+    // Each run is bound on its own. A revision name is only a label: the runs are bound to source tree digests.
+    if (!validBinding(g.baseline.binding) || !validBinding(g.fixed.binding)) {
+      return { outcome: 'regression_invalid', detail: 'each run needs its own execution binding with its source tree, test content and tool' }
+    }
+    const bb = g.baseline.binding, fb = g.fixed.binding
+    if (bb.source_sha256 !== spec.baseline_source_sha256) return { outcome: 'regression_invalid', detail: 'the baseline ran on another source tree than the declared baseline' }
+    if (fb.source_sha256 !== o.binding.source_sha256) return { outcome: 'regression_invalid', detail: 'the fixed run was not on the source tree under review' }
+    if (bb.tests_sha256 === undefined || fb.tests_sha256 === undefined) {
+      return { outcome: 'regression_invalid', detail: 'the runs do not name the test content they ran, so nothing shows the same test ran on both' }
+    }
+    // Only the source tree may differ between the two runs.
+    for (const k of ['tests_sha256', 'config_sha256', 'parameters_sha256', 'environment_sha256'] as const) {
+      if (bb[k] !== fb[k]) return { outcome: 'regression_invalid', detail: `the ${k.replace('_sha256', '')} digest differs between the baseline and fixed runs` }
+      if (o.binding[k] !== undefined && bb[k] !== o.binding[k]) {
+        return { outcome: 'regression_invalid', detail: `the ${k.replace('_sha256', '')} digest of the baseline run differs from the one this obligation is bound to` }
+      }
+    }
+    if (canonicalJson(bb.tool) !== canonicalJson(fb.tool)) return { outcome: 'regression_invalid', detail: 'the tool differs between the baseline and fixed runs' }
+    if (canonicalJson(bb.tool) !== canonicalJson(o.binding.tool)) return { outcome: 'regression_invalid', detail: 'the runs used another tool than the obligation names' }
     if (g.baseline.outcome !== 'failure') return { outcome: 'regression_invalid', detail: 'the test passed on the baseline, so it does not show the bug' }
     if (g.baseline.failure_kind !== 'assertion') {
       return { outcome: 'regression_invalid', detail: `the baseline failed by ${g.baseline.failure_kind ?? 'an unstated cause'}, not by the test's assertion` }

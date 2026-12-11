@@ -44,8 +44,8 @@ Neither the contract nor the verifier can come from `SealInput`. A `verified` fl
 
 - `kind` is `BUILD`, `UNIT_TEST`, `REGRESSION`, `STATIC_ANALYSIS` or `BENCHMARK`.
 - Every binding field the obligation sets must match the receipt exactly. Leave out a field you do not want checked.
-- `REGRESSION` adds `regression: { test_id, baseline_revision, baseline_source_sha256, fixed_revision }`. A revision name is a label: the baseline run must be on `baseline_source_sha256` and the fixed run on `binding.source_sha256`, and the two trees must differ.
-- `BENCHMARK` adds `benchmark: { metric, workload_sha256, baseline_source_sha256, direction, threshold_pct, min_repetitions, max_rel_stddev_pct }`. The baseline samples must come from `baseline_source_sha256` and the candidate samples from `binding.source_sha256`.
+- `REGRESSION` adds `regression: { test_id, baseline_revision, baseline_source_sha256, fixed_revision }`. A revision name is a label. Each run in the receipt carries its own binding: the baseline run must be on `baseline_source_sha256` and the fixed run on `binding.source_sha256`. Both runs must name their test content (`tests_sha256`), and the test, config, parameter and environment digests and the tool must be the same in both runs and match the obligation where it sets them. Only the source tree may differ.
+- `BENCHMARK` adds `benchmark: { metric, workload_sha256, baseline_source_sha256, direction, threshold_pct, min_repetitions, max_rel_stddev_pct }`. The baseline samples must come from `baseline_source_sha256` and the candidate samples from `binding.source_sha256`. Seal treats the two sample sets as independent and takes Welch's 95% t interval for the difference of the means, in percent of the baseline mean. It passes only when the interval's worse end is within `threshold_pct`, blocks only when its better end is past it, and escalates when the interval straddles it.
 - `max_age_ms` on an obligation overrides the contract's.
 
 `executionContractDigest(contract)` is the digest the verifier must echo, so a review checked against another contract is refused.
@@ -67,7 +67,7 @@ One review per obligation:
   scope: { tests: [...] },                 // the tests that actually ran
   artifacts: [{ ref, sha256 }],
   reproducibility: { command, seed },
-  regression: { test_id, baseline: { revision, source_sha256, outcome, failure_kind }, fixed: { revision, source_sha256, outcome } },
+  regression: { test_id, baseline: { revision, binding, outcome, failure_kind }, fixed: { revision, binding, outcome } },
   benchmark: { metric, workload_sha256, baseline_source_sha256, candidate_source_sha256, baseline: number[], candidate: number[] },
 }
 ```
@@ -81,9 +81,9 @@ One review per obligation:
 | `missing`, `unavailable` | `EX101` | No verifier, the verifier threw, timed out or returned no list; no review, or two, for the obligation; an unknown schema or a malformed review, including one that reports `outcome: success` with failures; `status: unavailable` |
 | `invalid`, `mismatch`, `stale` | `EX102` | `status: invalid`; another contract digest; another source, test, config, parameter or environment digest or tool version; benchmark samples from another baseline or candidate tree; older than `max_age_ms`, or dated in the future |
 | `failed` | `EX103` | `outcome: failure`; a declared test is not in `scope.tests`; a regression test still fails on the fixed revision |
-| `regression_invalid` | `EX104` | Another test ran; another baseline or fixed revision; a baseline run on another tree than `baseline_source_sha256`, or a fixed run not on the tree under review; the test passed on the baseline; the baseline failed by compilation, timeout, infrastructure or anything but an assertion |
-| `benchmark_regression` | `EX105` | Worse than `threshold_pct`, by more than twice the standard error of the difference |
-| `benchmark_inconclusive` | `EX106` | Too few repetitions, relative standard deviation above `max_rel_stddev_pct`, another metric or workload, or worse than the threshold but within the noise |
+| `regression_invalid` | `EX104` | Another test ran; another baseline or fixed revision; a run without its own binding; a baseline run on another tree than `baseline_source_sha256`, or a fixed run not on the tree under review; runs that do not name their test content, or whose test, config, parameter or environment digest or tool differs between them or from the obligation; the test passed on the baseline; the baseline failed by compilation, timeout, infrastructure or anything but an assertion |
+| `benchmark_regression` | `EX105` | Even the better end of the 95% interval is worse than `threshold_pct` |
+| `benchmark_inconclusive` | `EX106` | Too few repetitions, relative standard deviation above `max_rel_stddev_pct`, another metric or workload, or a 95% interval that straddles `threshold_pct`, including a small average change whose interval reaches past it |
 
 For a mandatory obligation every problem forces `BLOCK`, whatever the trust score or an LLM reviewer says, except `EX106`, which forces `ESCALATE_TO_REVIEWER`: a noisy benchmark is not a pass and not a proven regression. An optional obligation's problems are LOW findings and do not change the verdict.
 

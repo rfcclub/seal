@@ -100,9 +100,9 @@ A fourth group, "completeness" ("fully implemented", "fully tested/working/funct
 | `EX101` | HIGH, blocking (LOW for an optional obligation) | none; forces `BLOCK` | Strict execution evidence is missing or unavailable: no verifier, the verifier threw, timed out or did not return a list, no review or two reviews for an obligation, an unknown evidence schema, or an unusable contract. See [Execution evidence](execution-evidence.md). (run) |
 | `EX102` | as `EX101` | none; forces `BLOCK` | The verifier found the receipt not authentic, or it was checked against another contract, ran on another source, test, config, parameter or environment digest or tool version, or is stale. (run) |
 | `EX103` | as `EX101` | none; forces `BLOCK` | An authentic run failed, a declared test did not run, or a regression test still fails on the fixed revision. (run) |
-| `EX104` | as `EX101` | none; forces `BLOCK` | A regression obligation is not shown: another test ran, the revisions differ, the test passed on the baseline, or the baseline failed by compilation, timeout, infrastructure or another cause instead of an assertion. (run) |
-| `EX105` | as `EX101` | none; forces `BLOCK` | A benchmark got worse than its threshold by more than twice the standard error of the difference. (run) |
-| `EX106` | MEDIUM (LOW for an optional obligation) | none; forces `ESCALATE_TO_REVIEWER` | A benchmark cannot be judged: too few repetitions, too noisy, another metric or workload, or a slowdown past the threshold that is still within the noise. (run) |
+| `EX104` | as `EX101` | none; forces `BLOCK` | A regression obligation is not shown: another test ran, the revisions differ, a run lacks its own binding, the two runs differ in anything but the source tree, the test passed on the baseline, or the baseline failed by compilation, timeout, infrastructure or another cause instead of an assertion. (run) |
+| `EX105` | as `EX101` | none; forces `BLOCK` | A benchmark is worse than its threshold even at the better end of the 95% interval. (run) |
+| `EX106` | MEDIUM (LOW for an optional obligation) | none; forces `ESCALATE_TO_REVIEWER` | A benchmark cannot be judged: too few repetitions, too noisy, another metric or workload, or a 95% interval that straddles the threshold. (run) |
 
 ## Policy rules (code mode)
 

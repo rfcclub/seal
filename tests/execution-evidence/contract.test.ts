@@ -121,15 +121,25 @@ describe('strict execution evidence', () => {
     expect(v.verdict).toBe('BLOCK')
   })
 
+  const run = (source: string, over: Record<string, unknown> = {}) => ({ source_sha256: source, tests_sha256: '3'.repeat(64), tool: { name: 'bun test', version: '1.4.4' }, ...over })
+  const baseRun = (over: Record<string, unknown> = {}) => ({ revision: '9f1c0de', binding: run('a'.repeat(64)), outcome: 'failure' as const, failure_kind: 'assertion' as const, ...over })
+  const fixedRun = (over: Record<string, unknown> = {}) => ({ revision: 'a7b3e21', binding: run('1'.repeat(64)), outcome: 'success' as const, ...over })
+
   it.each([
-    ['the baseline failed by compilation', { baseline: { revision: '9f1c0de', source_sha256: 'a'.repeat(64), outcome: 'failure' as const, failure_kind: 'compilation' as const } }, 'baseline failed by compilation'],
-    ['the baseline failed by an unrelated infrastructure error', { baseline: { revision: '9f1c0de', source_sha256: 'a'.repeat(64), outcome: 'failure' as const, failure_kind: 'infrastructure' as const } }, 'not by the test\'s assertion'],
-    ['the baseline passed', { baseline: { revision: '9f1c0de', source_sha256: 'a'.repeat(64), outcome: 'success' as const } }, 'passed on the baseline'],
+    ['the baseline failed by compilation', { baseline: baseRun({ failure_kind: 'compilation' }) }, 'baseline failed by compilation'],
+    ['the baseline failed by an unrelated infrastructure error', { baseline: baseRun({ failure_kind: 'infrastructure' }) }, 'not by the test\'s assertion'],
+    ['the baseline passed', { baseline: baseRun({ outcome: 'success', failure_kind: undefined }) }, 'passed on the baseline'],
     ['another test ran', { test_id: 'parser > other' }, 'not the declared test'],
-    ['another baseline revision', { baseline: { revision: '0000000', source_sha256: 'a'.repeat(64), outcome: 'failure' as const, failure_kind: 'assertion' as const } }, 'revision differs'],
-    ['the baseline ran on another source tree under the declared revision name', { baseline: { revision: '9f1c0de', source_sha256: 'b'.repeat(64), outcome: 'failure' as const, failure_kind: 'assertion' as const } }, 'baseline ran on another source tree'],
-    ['the fixed run was not on the tree under review', { fixed: { revision: 'a7b3e21', source_sha256: 'b'.repeat(64), outcome: 'success' as const } }, 'not on the source tree under review'],
-    ['the runs name no source tree at all', { baseline: { revision: '9f1c0de', outcome: 'failure' as const, failure_kind: 'assertion' as const }, fixed: { revision: 'a7b3e21', outcome: 'success' as const } }, 'baseline ran on another source tree'],
+    ['another baseline revision', { baseline: baseRun({ revision: '0000000' }) }, 'revision differs'],
+    ['the baseline ran on another source tree under the declared revision name', { baseline: baseRun({ binding: run('b'.repeat(64)) }) }, 'baseline ran on another source tree'],
+    ['the fixed run was not on the tree under review', { fixed: fixedRun({ binding: run('b'.repeat(64)) }) }, 'not on the source tree under review'],
+    ['the runs carry no binding of their own', { baseline: baseRun({ binding: undefined }), fixed: fixedRun({ binding: undefined }) }, 'each run needs its own execution binding'],
+    ['the baseline ran other test content than the fixed run', { baseline: baseRun({ binding: run('a'.repeat(64), { tests_sha256: '9'.repeat(64) }) }) }, 'tests digest differs between the baseline and fixed runs'],
+    ['the runs name no test content', { baseline: baseRun({ binding: run('a'.repeat(64), { tests_sha256: undefined }) }), fixed: fixedRun({ binding: run('1'.repeat(64), { tests_sha256: undefined }) }) }, 'do not name the test content'],
+    ['the baseline ran with another configuration', { baseline: baseRun({ binding: run('a'.repeat(64), { config_sha256: '7'.repeat(64) }) }) }, 'config digest differs between the baseline and fixed runs'],
+    ['the baseline ran with other parameters', { baseline: baseRun({ binding: run('a'.repeat(64), { parameters_sha256: '7'.repeat(64) }) }) }, 'parameters digest differs between the baseline and fixed runs'],
+    ['the baseline ran with another tool version', { baseline: baseRun({ binding: run('a'.repeat(64), { tool: { name: 'bun test', version: '1.3.0' } }) }) }, 'tool differs between the baseline and fixed runs'],
+    ['both runs ran test content other than the obligation names', { baseline: baseRun({ binding: run('a'.repeat(64), { tests_sha256: '9'.repeat(64) }) }), fixed: fixedRun({ binding: run('1'.repeat(64), { tests_sha256: '9'.repeat(64) }) }) }, 'tests digest of the baseline run differs from the one this obligation is bound to'],
   ])('rejects a regression obligation when %s', async (_, change, why) => {
     const c = contract()
     const base = handoff.reviews[2].regression
@@ -142,7 +152,7 @@ describe('strict execution evidence', () => {
   it('a regression test that still fails on the fixed revision is a failure, not a bad regression', async () => {
     const c = contract()
     const base = handoff.reviews[2].regression
-    const v = await Seal.review(input(), strict(c, reviewsFor(c, { 'regression-1842': { regression: { ...base, fixed: { revision: 'a7b3e21', source_sha256: '1'.repeat(64), outcome: 'failure' } } } })))
+    const v = await Seal.review(input(), strict(c, reviewsFor(c, { 'regression-1842': { regression: { ...base, fixed: fixedRun({ outcome: 'failure' }) } } })))
     expect(outcome(v, 'regression-1842')).toBe('failed')
   })
 
@@ -218,7 +228,7 @@ describe('benchmarks', () => {
   it('a clear slowdown beyond the threshold is a regression and blocks', async () => {
     const v = await bench([100, 101, 99, 100, 100], [110, 111, 109, 110, 110])
     expect(v.verdict).toBe('BLOCK')
-    expect(v.blocking_issues.find(i => i.rule_id === 'EX105')?.evidence).toBe('parse-speed (BENCHMARK): ms per 10k documents is 10% worse than the baseline, more than the 5% allowed')
+    expect(v.blocking_issues.find(i => i.rule_id === 'EX105')?.evidence).toBe('parse-speed (BENCHMARK): ms per 10k documents is 10% worse than the baseline, and at 95% confidence at least 9% worse, more than the 5% allowed')
   })
 
   it('noisy samples are inconclusive and escalate instead of passing or blocking', async () => {
@@ -245,12 +255,24 @@ describe('benchmarks', () => {
   })
 
   it('a change past the threshold but inside the noise is inconclusive, not a regression', async () => {
-    // Allow 10% noise so that a 6% slowdown can sit within twice its standard error.
+    // Allow 10% noise so that a 6% slowdown has a 95% interval that straddles the 5% margin.
     const c = contract()
     c.obligations[4].benchmark!.max_rel_stddev_pct = 10
     const v = await Seal.review(input(), strict(c, reviewsFor(c, { 'parse-speed': { benchmark: { ...handoff.reviews[4].benchmark, baseline: [95, 105, 98, 102, 100], candidate: [98, 114, 102, 110, 106] } } })))
     expect(outcome(v, 'parse-speed')).toBe('benchmark_inconclusive')
-    expect(v.deterministic_findings.find(f => f.rule_id === 'EX106')?.evidence).toContain('within twice its standard error')
+    expect(v.deterministic_findings.find(f => f.rule_id === 'EX106')?.evidence).toContain('straddles the 5% allowed')
+  })
+
+  it('a small point change passes only when its 95% upper bound is within the margin', async () => {
+    const c = contract()
+    c.obligations[4].benchmark!.max_rel_stddev_pct = 10
+    // 2% slower on average, but the interval reaches about 7.5%, past the 5% allowed.
+    const wide = await Seal.review(input(), strict(c, reviewsFor(c, { 'parse-speed': { benchmark: { ...handoff.reviews[4].benchmark, baseline: [95, 105, 98, 102, 100], candidate: [97, 107, 100, 104, 102] } } })))
+    expect(outcome(wide, 'parse-speed')).toBe('benchmark_inconclusive')
+    expect(wide.verdict).toBe('ESCALATE_TO_REVIEWER')
+    // The same 2% with tight samples is clearly within the margin.
+    const tight = await Seal.review(input(), strict(c, reviewsFor(c, { 'parse-speed': { benchmark: { ...handoff.reviews[4].benchmark, baseline: [100, 101, 99, 100, 100], candidate: [102, 103, 101, 102, 102] } } })))
+    expect(outcome(tight, 'parse-speed')).toBe('satisfied')
   })
 })
 
