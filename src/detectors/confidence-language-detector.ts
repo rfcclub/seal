@@ -1,6 +1,7 @@
 import { SealIssue, RiskLevel, SealEvidence, StructuralClaim, makeIssue } from '../types.js'
 import { changedText } from './diff-lines.js'
 import { skipForWordingRules } from './file-kinds.js'
+import { stripCodeFences, isInFence } from './claim-extractor.js'
 
 /**
  * Group definitions for overconfident language detection.
@@ -134,6 +135,10 @@ export class ConfidenceLanguageDetector {
     const isLowEvidence = evidence.references.length === 0 && evidence.test_log.trim() === '' &&
       evidence.build_log.trim() === '' && evidence.diff.trim() === ''
 
+    // Issue #43: fenced blocks and inline code are not the author's claims. Skip the same ranges
+    // the claim extractor skips. CL402 below keeps its own diff handling (#27, #32).
+    const { fenceRanges } = stripCodeFences(output)
+
     // Count total matches for OVERCONFIDENT_PATTERN advisory
     let totalMatches = 0
     const allPhrases: string[] = []
@@ -142,6 +147,7 @@ export class ConfidenceLanguageDetector {
     const GENERIC_OVERCONFIDENT = /\b(definitely|all\s+good|no\s+issues|completely)\b/gi
     let genMatch: RegExpExecArray | null
     while ((genMatch = GENERIC_OVERCONFIDENT.exec(output)) !== null) {
+      if (isInFence(genMatch.index, fenceRanges)) continue
       totalMatches++
       allPhrases.push(genMatch[0])
       matched_groups.push({ group: 'generic', phrase: genMatch[0] })
@@ -169,13 +175,14 @@ export class ConfidenceLanguageDetector {
         pattern.lastIndex = 0
         let match: RegExpExecArray | null
         while ((match = pattern.exec(output)) !== null) {
+          if (isInFence(match.index, fenceRanges)) continue
           totalMatches++
           allPhrases.push(match[0])
 
           // Track matched group
           matched_groups.push({ group: group.id, phrase: match[0] })
 
-          // Check if phrase is inside code fence (skip if deduped_spans contains it)
+          // Skip a phrase a claim already took (the claim rules report it)
           const spanKey = `${match.index}-${match.index + match[0].length}`
           if (deduped_spans.has(spanKey)) continue
 

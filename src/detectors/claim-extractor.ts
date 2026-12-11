@@ -90,21 +90,23 @@ const STRUCTURAL_PATTERNS: Array<{
   },
 ]
 
-function stripCodeFences(text: string): { stripped: string; fenceRanges: Array<[number, number]> } {
+export function stripCodeFences(text: string): { stripped: string; fenceRanges: Array<[number, number]> } {
   const fenceRanges: Array<[number, number]> = []
   const blockFence = /```[\s\S]*?```/g
   let match: RegExpExecArray | null
   while ((match = blockFence.exec(text)) !== null) {
     fenceRanges.push([match.index, match.index + match[0].length])
   }
-  const inlineFence = /`[^`\n]+`/g
+  // A backslash-escaped backtick (\`) is literal text in Markdown and cannot open a code span.
+  // Inside a span a backslash is literal (CommonMark), so the closing backtick may follow one.
+  const inlineFence = /(?<!\\)`[^`\n]+`/g
   while ((match = inlineFence.exec(text)) !== null) {
     fenceRanges.push([match.index, match.index + match[0].length])
   }
   return { stripped: text, fenceRanges }
 }
 
-function isInFence(pos: number, fenceRanges: Array<[number, number]>): boolean {
+export function isInFence(pos: number, fenceRanges: Array<[number, number]>): boolean {
   return fenceRanges.some(([start, end]) => pos >= start && pos < end)
 }
 

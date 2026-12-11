@@ -4,7 +4,7 @@ Every finding Seal produces comes from a rule. This page lists them, what each c
 
 Rules marked "run" were triggered in test runs of `0.6.0-beta.0`. `0.6.0-beta.1` changes only the CLI argument handling and the LLM adapter, not the rules. Rules marked "from source" are described from reading the code only.
 
-Claims are extracted from `output` and skip anything inside a code fence (triple backticks) or inline code (single backticks). The overconfidence-language rules (`CL-*`) do not skip fenced text.
+Claims are extracted from `output` and skip anything inside a code fence (triple backticks) or inline code (single backticks). The overconfidence-language phrases (`CL-B01`, `CL-C01`, `CL-D01`, `CL-D02`, `CL-E01`, the completeness group and the generic word list) skip the same fenced and inline code ([#43](https://github.com/rfcclub/seal/issues/43)). `CL402` (hedging) reads changed lines as described below, fenced or not.
 
 ## Evidence rules (code mode)
 
