@@ -12,7 +12,7 @@ A review takes one text artifact and some optional context:
 | `output` | The text under review. Required and non-empty. |
 | `spec` | Optional requirements text to compare against. |
 | `evidence` | Optional `test_log`, `build_log`, `diff` (all strings) and `references` (a list of evidence envelopes). |
-| `risk_hint` | Optional `LOW`, `MEDIUM`, `HIGH` or `CRITICAL`. It can only raise the detected risk. |
+| `risk_hint` | Optional `LOW`, `MEDIUM`, `HIGH` or `CRITICAL`. It can only raise the detected risk; a `LOW` hint in the input does not lower it (see [Risk](#risk)). |
 | `context` | Optional extras: `agent_id`, `agent_role`, `locked_criteria`, `artifact_file` (a name used in plan-mode findings), `property_contracts` and a few extension keys. |
 
 From the command line you can supply only `output` (the file you name), `spec`, `locked_criteria`, `risk_hint`, `agent_id` and the artifact type. `evidence` is always empty from the CLI. See [CLI reference](cli.md).
@@ -131,7 +131,7 @@ Seal classifies risk from the text of `output` plus `evidence.diff` (the whole t
 | HIGH | auth, authentication, authorization, JWT, OAuth, sudo, admin, privilege, chmod |
 | MEDIUM | migration, rollback, schema change, token, session, password (only if neither HIGH nor CRITICAL matched) |
 
-The default is `MEDIUM`. The classifier never returns `LOW`, and `risk_hint` can raise the level but never lower it. Risk matters because several rules apply only at MEDIUM or higher, and a few only at HIGH or higher.
+The default is `MEDIUM`. `risk_hint` can raise the level but never lower it, because the reviewed agent may fill it. Only the operator can lower it: `seal --risk low`, or the `operatorLowRisk` option of `Seal.review`, gives `LOW` when nothing above matched; any matched word still wins ([#47](https://github.com/rfcclub/seal/issues/47)). Risk matters because several rules apply only at MEDIUM or higher, and a few only at HIGH or higher.
 
 ## Evidence
 

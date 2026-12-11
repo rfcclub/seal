@@ -124,8 +124,8 @@ function riskText(text: string): string {
 }
 
 export class RiskClassifier {
-  static classify(params: { output: string; diff: string; risk_hint: RiskLevel | null; scope_files?: string[] }): RiskResult {
-    const { output, diff, risk_hint, scope_files } = params
+  static classify(params: { output: string; diff: string; risk_hint: RiskLevel | null; scope_files?: string[]; operator_low_risk?: boolean }): RiskResult {
+    const { output, diff, risk_hint, scope_files, operator_low_risk = false } = params
     // Issue #30: unchanged context lines of a diff (in output or diff) do not set CRITICAL or MEDIUM.
     const text = riskText(output) + '\n' + riskText(diff)
     let risk_level: RiskLevel = 'MEDIUM'
@@ -167,6 +167,11 @@ export class RiskClassifier {
         else if (risk_level === 'HIGH') trust_deduction += 5
       }
     }
+
+    // Issue #47: only the operator (a trusted review option, e.g. `seal --risk low`) can lower the
+    // MEDIUM default to LOW, and only when no risk pattern matched. A LOW risk_hint in the input,
+    // which the reviewed agent may fill, cannot: LOW turns off MEDIUM+ rules (CL403, TW202, ...).
+    if (operator_low_risk && matched_rules.length === 0 && risk_level === 'MEDIUM') risk_level = 'LOW'
 
     return { risk_level, trust_deduction, matched_rules, high_matches, removed_high_matches }
   }

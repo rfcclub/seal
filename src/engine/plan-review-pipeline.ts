@@ -63,6 +63,7 @@ export async function runPlanReviewPipeline(
   input: SealInput,
   registry: ExtensionRegistry,
   trustMemory: TrustMemory | null,
+  opts: { operatorLowRisk?: boolean } = {},
 ): Promise<SealVerdict> {
   const artifactFile = (input.context?.artifact_file as string) ?? 'artifact.md'
 
@@ -76,6 +77,7 @@ export async function runPlanReviewPipeline(
     output: input.output,
     diff: input.evidence?.diff ?? '',
     risk_hint: input.risk_hint,
+    operator_low_risk: opts.operatorLowRisk === true,
   })
 
   // Step 3: Spec coverage (reused from code mode)
