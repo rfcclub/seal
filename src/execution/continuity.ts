@@ -54,10 +54,36 @@ export interface ContinuityReviewer {
 }
 
 export interface ContinuityReview {
+  /** Who the caller says is reviewing. A claim only: the trusted verifier decides who it is. */
   reviewer: ContinuityReviewer
   decision: 'approve' | 'reject' | 'quarantine'
   reason?: string
+  /** Opaque proof for the verifier, for example a signed token. The gate does not read it. */
+  proof?: unknown
 }
+
+/** What the reviewer verifier is asked to vouch for: this reviewer, this decision, on exactly this proposal. */
+export interface ReviewBinding {
+  store_id: string
+  proposal_id: string
+  content_sha256: string
+  policy_sha256: string
+  decision: 'approve' | 'reject' | 'quarantine'
+  claim?: ContinuityReviewer
+  proof?: unknown
+}
+
+/** The identity a trusted verifier established, with an optional reference to its proof. */
+export interface VerifiedReviewer extends ContinuityReviewer {
+  attestation?: string
+}
+
+/**
+ * Trusted adapter that checks a review's proof against the binding and returns who really
+ * reviewed, or null. It is the boundary for reviewer identity: the gate never takes a
+ * reviewer's kind, id or session from the request itself.
+ */
+export type ReviewerVerifier = (binding: ReviewBinding) => VerifiedReviewer | null
 
 export type ProposalStatus = 'pending' | 'stored_untrusted' | 'promoted' | 'rejected' | 'quarantined'
 
@@ -147,7 +173,7 @@ interface Slot {
   proposal: ContinuityProposal
   content_sha256: string
   status: ProposalStatus
-  approvals: ContinuityReviewer[]
+  approvals: VerifiedReviewer[]
 }
 
 /**
@@ -160,15 +186,28 @@ export class ContinuityGate {
   private readonly policy: ContinuityPolicy
   private readonly log: ReceiptLog
   private readonly slots = new Map<string, Slot>()
-  private readonly canonical = new Map<string, Array<CanonicalEntry & { approvals: ContinuityReviewer[] }>>()
+  private readonly canonical = new Map<string, Array<CanonicalEntry & { approvals: VerifiedReviewer[] }>>()
   private readonly keyClass = new Map<string, ContinuityClass>()
   private readonly quarantined = new Set<string>()
   private closed = false
   readonly run_id: string
   readonly policy_sha256: string
+  private readonly verifyReviewer?: ReviewerVerifier
+  private readonly isQuarantined?: (key: string, content_sha256: string) => boolean
 
-  constructor(policy: ContinuityPolicy, options: { clock?: () => string; run_id?: string } = {}) {
+  constructor(policy: ContinuityPolicy, options: {
+    clock?: () => string
+    run_id?: string
+    /** Trusted reviewer verifier. Without one, every review is refused and nothing is promoted. */
+    verifyReviewer?: ReviewerVerifier
+    /** Authoritative quarantine list outside this gate, consulted at intake and again at promotion. */
+    isQuarantined?: (key: string, content_sha256: string) => boolean
+  } = {}) {
     this.policy = validatePolicy(policy)
+    if (options.verifyReviewer !== undefined && typeof options.verifyReviewer !== 'function') throw new TypeError('verifyReviewer must be a function')
+    if (options.isQuarantined !== undefined && typeof options.isQuarantined !== 'function') throw new TypeError('isQuarantined must be a function')
+    this.verifyReviewer = options.verifyReviewer
+    this.isQuarantined = options.isQuarantined
     if (options.run_id !== undefined && !str(options.run_id)) throw new TypeError('run_id must be a non-empty string')
     this.run_id = options.run_id ?? randomUUID()
     this.policy_sha256 = sha256Json(this.policy)
@@ -197,7 +236,7 @@ export class ContinuityGate {
       const fixed = this.keyClass.get(p.key)
       if (fixed !== undefined && fixed !== p.class) {
         reasons.push({ code: 'CLASS_MISMATCH', detail: `${p.key} is ${fixed}; a ${p.class} proposal cannot change it`, detector: 'MemoryPromotionRisk' })
-      } else if (this.quarantined.has(`${p.key}\u0000${hash}`)) {
+      } else if (this.quarantinedNow(p.key, hash)) {
         reasons.push({ code: 'PREVIOUSLY_QUARANTINED', detail: `this content for ${p.key} was quarantined`, detector: 'MemoryPromotionRisk' })
       } else {
         status = this.rule(p.class).approvers.length ? 'pending' : 'stored_untrusted'
@@ -221,18 +260,24 @@ export class ContinuityGate {
     this.assertOpen()
     const slot = this.slots.get(proposalId)
     const reasons: DecisionReason[] = []
-    const reviewer = r?.reviewer
+    const claim = r?.reviewer
     const decision = r && ['approve', 'reject', 'quarantine'].includes(r.decision) ? r.decision : undefined
+    let reviewer: VerifiedReviewer | null = null
     let version: number | undefined
     const refuse = (code: string, detail: string) => reasons.push({ code, detail, detector: 'MemoryPromotionRisk' })
 
     if (!slot) {
       refuse('UNKNOWN_PROPOSAL', `no proposal ${String(proposalId)}`)
-    } else if (!reviewer || !str(reviewer.id) || (reviewer.kind !== 'human' && reviewer.kind !== 'independent_agent') ||
-      (reviewer.session_id !== undefined && !str(reviewer.session_id)) || !decision) {
+    } else if (!wellFormedReviewer(claim) || !decision) {
       refuse('MALFORMED_REVIEW', 'a review needs a reviewer of kind human or independent_agent and a decision')
     } else if (slot.status !== 'pending' && slot.status !== 'stored_untrusted') {
       refuse('PROPOSAL_NOT_PENDING', `proposal ${proposalId} is ${slot.status}`)
+    } else if (!(reviewer = this.verify(slot, decision, claim, r.proof))) {
+      refuse('REVIEWER_UNVERIFIED', 'no trusted verifier vouched for this reviewer on this proposal')
+    } else if (reviewer.kind !== claim.kind || reviewer.id !== claim.id ||
+      (claim.session_id !== undefined && reviewer.session_id !== claim.session_id)) {
+      reviewer = null
+      refuse('REVIEWER_MISMATCH', 'the verified reviewer is not the one the review claims')
     } else if (this.isSelf(slot.proposal, reviewer)) {
       refuse('SELF_REVIEW', 'the proposer, or a session the proposal draws on, cannot review it')
     } else if (decision === 'reject') {
@@ -248,10 +293,14 @@ export class ContinuityGate {
         refuse('AUTHORITY_INSUFFICIENT', `${slot.proposal.class} needs approval from: ${rule.approvers.join(', ')}`)
       } else if (slot.proposal.evidence.length < rule.min_evidence) {
         refuse('EVIDENCE_INSUFFICIENT', `${slot.proposal.class} needs ${rule.min_evidence} evidence reference(s)`)
-      } else if (slot.approvals.some(a => a.kind === reviewer.kind && a.id === reviewer.id)) {
+      } else if (slot.approvals.some(a => a.kind === reviewer!.kind && a.id === reviewer!.id)) {
         refuse('DUPLICATE_APPROVER', `${reviewer.id} already approved this proposal`)
+      } else if (this.quarantinedNow(slot.proposal.key, slot.content_sha256)) {
+        // Quarantine can be set after intake, here or outside; recheck at the promotion boundary.
+        slot.status = 'quarantined'
+        refuse('PREVIOUSLY_QUARANTINED', `this content for ${slot.proposal.key} was quarantined`)
       } else {
-        slot.approvals.push({ kind: reviewer.kind, id: reviewer.id, ...(reviewer.session_id ? { session_id: reviewer.session_id } : {}) })
+        slot.approvals.push(provenance(reviewer))
         if (slot.approvals.length >= (rule.min_approvals ?? 1)) version = this.promote(slot)
       }
     }
@@ -259,7 +308,8 @@ export class ContinuityGate {
     const status = slot ? slot.status : 'rejected'
     this.log.append('review', {
       proposal_id: String(proposalId),
-      reviewer: reviewer && typeof reviewer === 'object' ? { kind: reviewer.kind, id: reviewer.id, ...(reviewer.session_id ? { session_id: reviewer.session_id } : {}) } : null,
+      claim: claim && typeof claim === 'object' ? { kind: claim.kind, id: claim.id, ...(claim.session_id ? { session_id: claim.session_id } : {}) } : null,
+      reviewer: reviewer ? provenance(reviewer) : null,
       decision: decision ?? null,
       ...(r && typeof r.reason === 'string' ? { reason: r.reason.slice(0, 2000) } : {}),
       status,
@@ -331,6 +381,27 @@ export class ContinuityGate {
     })
   }
 
+  private verify(slot: Slot, decision: ContinuityReview['decision'], claim: ContinuityReviewer, proof: unknown): VerifiedReviewer | null {
+    if (!this.verifyReviewer) return null
+    const binding: ReviewBinding = deepFreeze(structuredClone({
+      store_id: this.policy.store_id, proposal_id: slot.proposal.proposal_id, content_sha256: slot.content_sha256,
+      policy_sha256: this.policy_sha256, decision, claim: { ...claim },
+      ...(proof !== undefined ? { proof } : {}),
+    }))
+    let got: unknown
+    try { got = this.verifyReviewer(binding) } catch { return null }
+    if (!wellFormedReviewer(got)) return null
+    const v = got as VerifiedReviewer
+    return { kind: v.kind, id: v.id, ...(v.session_id ? { session_id: v.session_id } : {}), ...(str(v.attestation) ? { attestation: v.attestation } : {}) }
+  }
+
+  private quarantinedNow(key: string, hash: string): boolean {
+    if (this.quarantined.has(`${key}\u0000${hash}`)) return true
+    if (!this.isQuarantined) return false
+    // An adapter that cannot answer fails closed.
+    try { return this.isQuarantined(key, hash) === true } catch { return true }
+  }
+
   private isSelf(p: ContinuityProposal, r: ContinuityReviewer): boolean {
     if (r.id === p.proposer.agent_id) return true
     return r.session_id !== undefined && (r.session_id === p.proposer.session_id || p.source_sessions.includes(r.session_id))
@@ -343,4 +414,14 @@ export class ContinuityGate {
   private label() {
     return { policy_id: this.policy.policy_id, version: this.policy.version, store_id: this.policy.store_id }
   }
+}
+
+function wellFormedReviewer(r: unknown): r is ContinuityReviewer {
+  const v = r as ContinuityReviewer
+  return !!v && typeof v === 'object' && str(v.id) && (v.kind === 'human' || v.kind === 'independent_agent') &&
+    (v.session_id === undefined || str(v.session_id))
+}
+
+function provenance(r: VerifiedReviewer): VerifiedReviewer {
+  return { kind: r.kind, id: r.id, ...(r.session_id ? { session_id: r.session_id } : {}), ...(r.attestation ? { attestation: r.attestation } : {}) }
 }
