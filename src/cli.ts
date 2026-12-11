@@ -2,7 +2,7 @@
 import { Seal } from './index.js'
 import { ArtifactType, RiskLevel } from './types.js'
 import { VERSION } from './version.js'
-import { readFileSync, existsSync, realpathSync } from 'node:fs'
+import { readFileSync, existsSync, realpathSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -246,28 +246,46 @@ async function run(args: string[]) {
   }
 
   // Resolve optional flags
-  if (parsed['spec']) { specFile = parsed['spec'] as string }
-  if (parsed['locked-criteria']) { lockedCriteriaFile = parsed['locked-criteria'] as string }
   if (parsed['risk']) { riskHint = parsed['risk'] as RiskLevel }
   if (parsed['agent-id']) { agentId = parsed['agent-id'] as string }
-  // A spec or criteria file that is named but cannot be used stops the run: reviewing
-  // without it would look like a review against it.
-  for (const [flag, f] of [['--spec', specFile], ['--locked-criteria', lockedCriteriaFile]] as const) {
-    if (f && !existsSync(f)) {
-      console.error(`Error: ${flag} file not found: ${f}. Nothing was reviewed.`)
+  // A spec or criteria file that is named but cannot be used stops the run (exit 2,
+  // nothing printed to stdout): reviewing without it would look like a review against it.
+  // An explicit empty path counts as named.
+  const inputFile = (flag: string): { path: string | null; text: string | null } => {
+    const value = parsed[flag]
+    if (value === undefined) return { path: null, text: null }
+    const path = String(value)
+    if (path === '') {
+      console.error(`Error: --${flag} needs a file path. Nothing was reviewed.`)
+      process.exit(2)
+    }
+    if (!existsSync(path)) {
+      console.error(`Error: --${flag} file not found: ${path}. Nothing was reviewed.`)
+      process.exit(2)
+    }
+    try {
+      if (!statSync(path).isFile()) throw new Error('not a file')
+      return { path, text: readFileSync(resolve(path), 'utf-8') }
+    } catch (e) {
+      console.error(`Error: --${flag} file cannot be read: ${path} (${(e as Error).message}). Nothing was reviewed.`)
       process.exit(2)
     }
   }
+  const specInput = inputFile('spec')
+  const criteriaInput = inputFile('locked-criteria')
+  specFile = specInput.path
+  lockedCriteriaFile = criteriaInput.path
+
   // Load files
   const output = readFileSync(resolve(filePath), 'utf-8')
-  const spec = specFile ? readFileSync(resolve(specFile), 'utf-8') : null
+  const spec = specInput.text
   const evidence = { test_log: '', build_log: '', diff: '', references: [] }
 
   let lockedCriteria: unknown[] = []
-  if (lockedCriteriaFile) {
+  if (criteriaInput.text !== null) {
     let parsedCriteria: unknown
     try {
-      parsedCriteria = JSON.parse(readFileSync(resolve(lockedCriteriaFile), 'utf-8'))
+      parsedCriteria = JSON.parse(criteriaInput.text)
     } catch (e) {
       console.error(`Error: --locked-criteria file is not valid JSON: ${lockedCriteriaFile} (${(e as Error).message}). Nothing was reviewed.`)
       process.exit(2)

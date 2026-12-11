@@ -27,8 +27,8 @@ Running `seal` with no arguments, an unknown command that is not an existing fil
 
 | Option | Value | Applies to | Meaning |
 |---|---|---|---|
-| `--spec <file>` | path | all | Requirements text. Bullet lines (`- ...` or `* ...`) are treated as acceptance criteria. If the file does not exist the command exits 2 and reviews nothing. |
-| `--locked-criteria <file>` | path | plan reviews | JSON array of `{ "id": "AC-1", "text": "...", "source_file"?: "...", "source_line"?: 1 }`. A missing file, malformed JSON or JSON that is not an array exits 2 and reviews nothing. An empty array means no criteria (the plan then escalates with `PR002`). |
+| `--spec <file>` | path | all | Requirements text. Bullet lines (`- ...` or `* ...`) are treated as acceptance criteria. An empty path, a path that does not exist, or one that is not a readable file exits 2 and reviews nothing. |
+| `--locked-criteria <file>` | path | plan reviews | JSON array of `{ "id": "AC-1", "text": "...", "source_file"?: "...", "source_line"?: 1 }`. An empty path, a missing or unreadable file, malformed JSON or JSON that is not an array exits 2 and reviews nothing. An empty array means no criteria (the plan then escalates with `PR002`). |
 | `--risk <level>` | `LOW`, `MEDIUM`, `HIGH`, `CRITICAL` | code reviews and plan reviews | Risk hint. **Upper case only**: `--risk high` fails with `risk_hint must be one of: LOW, MEDIUM, HIGH, CRITICAL or null` and exit 1, although the help text shows lower case. A hint can only raise the detected risk. |
 | `--agent-id <id>` | string | all | Sets `context.agent_id`. **No effect in the CLI**: trust memory is not wired in, so no `trust_memory_summary` is produced and nothing is stored. |
 | `--artifact-type <type>` | `llm_response`, `code_diff`, `test_plan`, `design`, `migration`, `plan_review` | `review` only | Ignored by every other command (`seal code f --artifact-type design` still reviews as `code_diff`). An invalid value exits 1. |

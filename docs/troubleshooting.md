@@ -52,7 +52,7 @@ The finding names the matched token and its line. The flag looks only at added o
 
 ### `--spec` or `--locked-criteria` exits 2
 
-The file was not found, or the criteria file is not a JSON array. Check the path (it is resolved from the current directory). An empty criteria array is accepted; without criteria a plan escalates with `PR002`.
+The path is empty, the file was not found or cannot be read (a directory, for example), or the criteria file is not a JSON array. Check the path (it is resolved from the current directory). An empty criteria array is accepted; without criteria a plan escalates with `PR002`.
 
 ### A review with a spec containing "#### Property:" blocks returns BLOCK
 
