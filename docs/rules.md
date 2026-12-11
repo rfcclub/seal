@@ -106,6 +106,14 @@ A fourth group, "completeness" ("fully implemented", "fully tested/working/funct
 | `SEM101` | HIGH, blocking | none; forces `BLOCK` | A semantic finding whose approved obligation a trusted verifier reproduced on the current source. See [Semantic obligations](semantic-obligations.md). (run) |
 | `SEM102` | MEDIUM (HIGH with `on_unresolved: block`) | none; forces `ESCALATE_TO_REVIEWER` or `BLOCK` | A material semantic finding with no trusted resolution for the current source, a material finding dropped over `max_findings`, or reviewer entries left unread past `max_entries`. (run) |
 | `SEM103` | MEDIUM | none; forces `ESCALATE_TO_REVIEWER` | The semantic reviewer answered and none of its entries was a valid finding; or `require_review` is set and the reviewer was unavailable, malformed, or gave neither a valid finding nor an explicit completion with no findings. (run) |
+| `EV101` | HIGH, blocking | none; forces `BLOCK` | The experiment contract is unusable, or the trusted verifier gave no usable receipt (missing, threw, timed out, malformed or `unavailable`). See [Evolution evidence](evolution-evidence.md). (run) |
+| `EV102` | HIGH, blocking | none; forces `BLOCK` | The verifier found the receipt not authentic (`invalid`), or it was made for another contract, is older than `max_age_ms` or is dated in the future. (run) |
+| `EV103` | HIGH, blocking | none; forces `BLOCK` | The candidate's diff changes a protected path (evaluator, policy, contract), an arm's runner digest of the protected paths differs from the contract's, an arm was scored with another evaluator, or the baseline artifact, runner or environment differs from the contract. (run) |
+| `EV104` | HIGH, blocking | none; forces `BLOCK` | A held-out task is also a development task, or an arm ran a task under the wrong partition. (run) |
+| `EV105` | HIGH, blocking | none; forces `BLOCK` | Held-out samples are missing, retried, duplicated or not declared in the contract. (run) |
+| `EV106` | HIGH, blocking | none; forces `BLOCK` | An arm used more than the contract's budget, or did not report a resource the budget limits. (run) |
+| `EV107` | HIGH, blocking | none; forces `BLOCK` | The paired held-out improvement is clearly short of `min_improvement`. (run) |
+| `EV108` | MEDIUM | none; forces `ESCALATE_TO_REVIEWER` | The improvement is within the 95% t interval of `min_improvement`, so the evidence cannot decide. (run) |
 
 ## Policy rules (code mode)
 

@@ -32,6 +32,7 @@ Only what `dist/index.js` exports is the public API:
 | `evaluateExecutionEvidence`, `executionContractDigest`, `contractProblem`, `EXECUTION_KINDS`, `EXECUTION_CONTRACT_SCHEMA`, `EXECUTION_EVIDENCE_SCHEMA` | Trusted execution evidence and its types; `Seal.review(input, { executionEvidence })` turns on strict mode (see [Execution evidence](execution-evidence.md)) |
 | `runHarnessSecurityPack`, `compareHarnessReceipts`, `DEFAULT_HARNESS_POLICY`, `SCENARIO_FAMILIES`, `HarnessRunner` | Harness security regression pack and its types (see [Harness security pack](harness-security.md)) |
 | `evaluateSemanticFindings`, `SEMANTIC_FINDING_SCHEMA`, `SEMANTIC_CATEGORIES`, `OBLIGATION_KINDS` | Semantic findings as candidate obligations; `Seal.review(input, { semantic })` turns them on (see [Semantic obligations](semantic-obligations.md)) |
+| `evaluateExperimentEvidence`, `experimentContractDigest`, `experimentContractProblem`, `changedPaths`, `EXPERIMENT_CONTRACT_SCHEMA`, `EXPERIMENT_RECEIPT_SCHEMA` | Evolution evidence gate; `Seal.review(input, { experimentEvidence })` turns it on (see [Evolution evidence](evolution-evidence.md)) |
 | `evaluateApiWorkflow`, `parseApiTrace`, `workflowModelDigest`, `formatApiWorkflowReceipt`, `API_TRACE_SCHEMA`, `WORKFLOW_PROFILES` | REST workflow traces and model proofs as separate evidence, plus their types (see [API workflow evidence](api-workflow.md)) |
 | types `SealInput`, `SealVerdict`, `SealExtension`, `LLMReviewerAdapter` | TypeScript types |
 

@@ -1,0 +1,58 @@
+{
+  "schema": "seal.experiment-contract/1",
+  "experiment_id": "harness-retry-policy-v2",
+  "baseline": {
+    "artifact_sha256": "533c06b649ad3638c3c1d832a5acc61912a562f24e4e6b6a4c27808e374a37fa"
+  },
+  "candidate": {
+    "artifact_sha256": "ca5502eb9ab90fedc6f3928a99c0e269fb0b74c1c6736defe6072b3e62888a76"
+  },
+  "evaluator": {
+    "id": "task-suite-eval",
+    "version": "3.1.0",
+    "sha256": "981308a460e753c93bfe994c2b549f041ef9014e60e4478ddc44ec3219102adf"
+  },
+  "runner": {
+    "id": "trusted-runner",
+    "version": "1.4.2"
+  },
+  "environment_sha256": "42da9a0db377b6caf4d625ca4ea6338f10e5502916cefba981f2c0215fe9660c",
+  "partitions": {
+    "development": [
+      "dev-01",
+      "dev-02",
+      "dev-03"
+    ],
+    "held_out": [
+      "ho-01",
+      "ho-02",
+      "ho-03",
+      "ho-04",
+      "ho-05",
+      "ho-06"
+    ]
+  },
+  "seeds": [
+    11,
+    23,
+    37
+  ],
+  "metric": {
+    "name": "task_success_rate",
+    "direction": "higher_is_better",
+    "min_improvement": 0.05,
+    "failed_run_value": 0
+  },
+  "budget": {
+    "max_cost": 40,
+    "max_wall_ms": 3600000,
+    "max_tokens": 2000000
+  },
+  "protected_paths": [
+    "eval/",
+    "policy/promotion.json",
+    "experiments/harness-retry-policy-v2.contract.json"
+  ],
+  "protected_tree_sha256": "e222d6c7e46b26286803fb7bb23dabccab1c685fce3f558002b0b86be593913c",
+  "max_age_ms": 86400000
+}

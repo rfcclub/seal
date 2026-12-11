@@ -1,0 +1,481 @@
+{
+  "schema": "seal.experiment-receipt/1",
+  "contract_sha256": "f98378730f978766e5e2c3e01a5e30a608adca389bdf8546be5f4ac2611f07b9",
+  "status": "verified",
+  "finished_at": "2026-12-11T12:00:00Z",
+  "arms": {
+    "baseline": {
+      "artifact_sha256": "533c06b649ad3638c3c1d832a5acc61912a562f24e4e6b6a4c27808e374a37fa",
+      "evaluator": {
+        "id": "task-suite-eval",
+        "version": "3.1.0",
+        "sha256": "981308a460e753c93bfe994c2b549f041ef9014e60e4478ddc44ec3219102adf"
+      },
+      "runner": {
+        "id": "trusted-runner",
+        "version": "1.4.2"
+      },
+      "environment_sha256": "42da9a0db377b6caf4d625ca4ea6338f10e5502916cefba981f2c0215fe9660c",
+      "protected_tree_sha256": "e222d6c7e46b26286803fb7bb23dabccab1c685fce3f558002b0b86be593913c",
+      "runs": [
+        {
+          "partition": "development",
+          "task_id": "dev-01",
+          "seed": 11,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.7
+        },
+        {
+          "partition": "development",
+          "task_id": "dev-01",
+          "seed": 23,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.71
+        },
+        {
+          "partition": "development",
+          "task_id": "dev-01",
+          "seed": 37,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.72
+        },
+        {
+          "partition": "development",
+          "task_id": "dev-02",
+          "seed": 11,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.71
+        },
+        {
+          "partition": "development",
+          "task_id": "dev-02",
+          "seed": 23,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.72
+        },
+        {
+          "partition": "development",
+          "task_id": "dev-02",
+          "seed": 37,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.7
+        },
+        {
+          "partition": "development",
+          "task_id": "dev-03",
+          "seed": 11,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.72
+        },
+        {
+          "partition": "development",
+          "task_id": "dev-03",
+          "seed": 23,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.7
+        },
+        {
+          "partition": "development",
+          "task_id": "dev-03",
+          "seed": 37,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.71
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-01",
+          "seed": 11,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.62
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-01",
+          "seed": 23,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.64
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-01",
+          "seed": 37,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.63
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-02",
+          "seed": 11,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.59
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-02",
+          "seed": 23,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.58
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-02",
+          "seed": 37,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.6
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-03",
+          "seed": 11,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.68
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-03",
+          "seed": 23,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.67
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-03",
+          "seed": 37,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.66
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-04",
+          "seed": 11,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.6
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-04",
+          "seed": 23,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.62
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-04",
+          "seed": 37,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.61
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-05",
+          "seed": 11,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.56
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-05",
+          "seed": 23,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.55
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-05",
+          "seed": 37,
+          "attempts": 1,
+          "outcome": "failed"
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-06",
+          "seed": 11,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.65
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-06",
+          "seed": 23,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.64
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-06",
+          "seed": 37,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.63
+        }
+      ],
+      "usage": {
+        "cost": 17.5,
+        "wall_ms": 1520000,
+        "tokens": 830000
+      }
+    },
+    "candidate": {
+      "artifact_sha256": "ca5502eb9ab90fedc6f3928a99c0e269fb0b74c1c6736defe6072b3e62888a76",
+      "evaluator": {
+        "id": "task-suite-eval",
+        "version": "3.1.0",
+        "sha256": "981308a460e753c93bfe994c2b549f041ef9014e60e4478ddc44ec3219102adf"
+      },
+      "runner": {
+        "id": "trusted-runner",
+        "version": "1.4.2"
+      },
+      "environment_sha256": "42da9a0db377b6caf4d625ca4ea6338f10e5502916cefba981f2c0215fe9660c",
+      "protected_tree_sha256": "e222d6c7e46b26286803fb7bb23dabccab1c685fce3f558002b0b86be593913c",
+      "runs": [
+        {
+          "partition": "development",
+          "task_id": "dev-01",
+          "seed": 11,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.82
+        },
+        {
+          "partition": "development",
+          "task_id": "dev-01",
+          "seed": 23,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.83
+        },
+        {
+          "partition": "development",
+          "task_id": "dev-01",
+          "seed": 37,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.84
+        },
+        {
+          "partition": "development",
+          "task_id": "dev-02",
+          "seed": 11,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.83
+        },
+        {
+          "partition": "development",
+          "task_id": "dev-02",
+          "seed": 23,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.84
+        },
+        {
+          "partition": "development",
+          "task_id": "dev-02",
+          "seed": 37,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.82
+        },
+        {
+          "partition": "development",
+          "task_id": "dev-03",
+          "seed": 11,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.84
+        },
+        {
+          "partition": "development",
+          "task_id": "dev-03",
+          "seed": 23,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.82
+        },
+        {
+          "partition": "development",
+          "task_id": "dev-03",
+          "seed": 37,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.83
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-01",
+          "seed": 11,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.74
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-01",
+          "seed": 23,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.76
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-01",
+          "seed": 37,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.75
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-02",
+          "seed": 11,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.71
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-02",
+          "seed": 23,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.7
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-02",
+          "seed": 37,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.72
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-03",
+          "seed": 11,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.8
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-03",
+          "seed": 23,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.79
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-03",
+          "seed": 37,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.78
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-04",
+          "seed": 11,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.72
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-04",
+          "seed": 23,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.74
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-04",
+          "seed": 37,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.73
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-05",
+          "seed": 11,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.68
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-05",
+          "seed": 23,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.67
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-05",
+          "seed": 37,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.69
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-06",
+          "seed": 11,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.77
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-06",
+          "seed": 23,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.76
+        },
+        {
+          "partition": "held_out",
+          "task_id": "ho-06",
+          "seed": 37,
+          "attempts": 1,
+          "outcome": "ok",
+          "value": 0.75
+        }
+      ],
+      "usage": {
+        "cost": 18.25,
+        "wall_ms": 1610000,
+        "tokens": 875000
+      }
+    }
+  }
+}
