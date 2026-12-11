@@ -15,6 +15,7 @@ import {
 } from '../types.js'
 import type { ScoreBreakdown, FabricatedEvidence } from '../types.js'
 import { VERSION } from '../version.js'
+import { buildDiagnostics, stripDiagnostics } from '../diagnostics/diagnostics.js'
 import { ClaimExtractor } from '../detectors/claim-extractor.js'
 import { RiskClassifier } from '../detectors/risk-classifier.js'
 import { SpecCoverageDetector } from '../detectors/spec-coverage-detector.js'
@@ -202,10 +203,10 @@ export async function runPlanReviewPipeline(
     trust_score: finalScore,
     risk_level: riskResult.risk_level,
     summary: `plan_review: ${finalVerdict} (trust=${finalScore}, risk=${riskResult.risk_level}): ${blocking.length} blocking, ${nonBlocking.length} non-blocking`,
-    deterministic_findings: allIssuesFull,
-    llm_findings: falsificationIssues,
-    blocking_issues: blocking,
-    non_blocking_issues: nonBlocking,
+    deterministic_findings: stripDiagnostics(allIssuesFull),
+    llm_findings: stripDiagnostics(falsificationIssues),
+    blocking_issues: stripDiagnostics(blocking),
+    non_blocking_issues: stripDiagnostics(nonBlocking),
     missing_evidence: [],
     assumptions_detected,
     advisory_notes: [],
@@ -223,5 +224,6 @@ export async function runPlanReviewPipeline(
     },
     fabricated_evidence: [],
     trust_memory_summary: (trustMemory && agentId) ? trustMemory.getSummary(agentId) : undefined,
+    diagnostics: buildDiagnostics([...allIssuesFull, ...falsificationIssues]),
   }
 }

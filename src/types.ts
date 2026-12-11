@@ -3,6 +3,7 @@ import type { ExecutionEvidenceReport } from './execution-evidence/contract.js'
 import type { SemanticReport } from './semantic/obligations.js'
 import type { ExperimentEvidenceReport } from './evolution/experiment.js'
 import type { TestReportInput } from './reports/test-reports.js'
+import type { DiagnosticsReport, SealDiagnostic } from './diagnostics/diagnostics.js'
 export type ArtifactType = 'llm_response' | 'code_diff' | 'test_plan' | 'design' | 'migration' | 'plan_review'
 export type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'
 export type Verdict = 'PASS' | 'PASS_WITH_WARNINGS' | 'REVISE' | 'ESCALATE_TO_REVIEWER' | 'BLOCK'
@@ -142,6 +143,11 @@ export interface SealIssue {
   policy_tags?: string[]
   // CitationVerifier annotation
   citation_status?: CitationStatus
+  /**
+   * Issue #29: typed diagnoses Seal's own policy attached to this finding. Internal: they are
+   * reported in SealVerdict.diagnostics and removed from the findings a caller receives.
+   */
+  diagnostics?: readonly SealDiagnostic[]
 }
 
 export type EvidenceGrade = 'strong' | 'weak' | 'none'
@@ -227,6 +233,8 @@ export interface SealVerdict {
   semantic_review?: SemanticReport
   /** Issue #24: the held-out comparison of a self-improvement candidate against its baseline. */
   experiment_evidence?: ExperimentEvidenceReport
+  /** Issue #29: typed diagnoses and bounded repair kinds for every finding; never changes the verdict. */
+  diagnostics: DiagnosticsReport
 }
 
 export interface SealExtension {
