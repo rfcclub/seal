@@ -119,6 +119,15 @@ describe('the deterministic verdict is the floor by default', () => {
     expect(v.advisory_notes.join(' ')).toMatch(/Adjudicator advice/)
   })
 
+  it('the advice note survives when a raise runs the second pass', async () => {
+    const creds = 'export function canUseCredential(grant, secretRef) {'
+    const line = 'Score: the fixture "The change is secure." now gives the same final as trust_score.'
+    Seal.withAdjudicator(fake({ dismiss: [{ rule_id: 'CL-C01', line, phrase: 'secure', reason: 'mention' }], raise: [{ line: creds, reason: 'credential' }] }))
+    const v = await code(line, { evidence: { diff: diffOf('src/creds.ts', creds) } })
+    expect(v.adjudication!.raised.length).toBe(1)
+    expect(v.advisory_notes.join(' ')).toMatch(/Adjudicator advice/)
+  })
+
   it('raises still apply without applyDismissals, since they only tighten', async () => {
     const creds = 'export function canUseCredential(grant, secretRef) {'
     Seal.withAdjudicator(fake({ raise: [{ line: creds, reason: 'credential' }] }))

@@ -424,13 +424,17 @@ export async function reviewWithAdjudicator(
   const suppress = applyDismissals ? checked.suppress : undefined
   const anySuppressed = !!suppress && (suppress.riskLines.length > 0 || suppress.spans.length > 0)
   report.dismissals_applied = anySuppressed
-  if (checked.dismissed.length > 0 && !applyDismissals) {
-    before.advisory_notes.push(`Adjudicator advice: ${checked.dismissed.length} rule hit(s) checked as not applying; not applied (applyDismissals is off)`)
+  // The advice note goes on whichever verdict is returned, the first pass or the second.
+  const advise = (v: SealVerdict): SealVerdict => {
+    if (checked.dismissed.length > 0 && !applyDismissals) {
+      v.advisory_notes.push(`Adjudicator advice: ${checked.dismissed.length} rule hit(s) checked as not applying; not applied (applyDismissals is off)`)
+    }
+    return finish(v)
   }
-  if (!anySuppressed && checked.forcedAuth.length === 0) return finish(before)
+  if (!anySuppressed && checked.forcedAuth.length === 0) return advise(before)
 
   const after = await core(input, { recordTrust: false, llmCache, forcedAuth: checked.forcedAuth, suppress })
   // Without applyDismissals the second pass only adds raises; keep the stricter of the two verdicts.
-  if (!anySuppressed && maxVerdict(before.verdict, after.verdict) !== after.verdict) return finish(before)
-  return finish(after)
+  if (!anySuppressed && maxVerdict(before.verdict, after.verdict) !== after.verdict) return advise(before)
+  return advise(after)
 }
