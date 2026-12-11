@@ -6,7 +6,7 @@
 import { describe, it, expect, afterEach } from 'bun:test'
 import { Seal, TrustMemory } from '../../src/index.ts'
 import type { AdjudicatorAdapter, AdjudicatorDecision, AdjudicationRequest } from '../../src/index.ts'
-import { checkDecision } from '../../src/engine/adjudicator.ts'
+import { checkDecision, isCommentOnly } from '../../src/engine/adjudicator.ts'
 import { InputNormalizer } from '../../src/engine/input-normalizer.ts'
 import { buildAdjudicationMessage, createAdjudicator } from '../../src/adapters/generic-adjudicator.ts'
 
@@ -188,6 +188,27 @@ describe('comments and fixtures (#60)', () => {
     expect(v.adjudication!.rejected[0]!.why).toMatch(/not comment-only/)
   })
 
+  it('code after a block comment on the same line is not comment-only', async () => {
+    const mixed = '/* note */ const allow = auth.check(user)'
+    Seal.withAdjudicator(fake({ dismiss: [{ rule_id: 'TW205', line: mixed, reason: 'comment' }] }), { applyDismissals: true })
+    const v = await code('Add an auth check.', { evidence: { diff: diffOf('src/x.ts', mixed) } })
+    expect(rules(v)).toContain('TW205')
+    expect(v.adjudication!.rejected[0]!.why).toMatch(/not comment-only/)
+  })
+
+  it('a * continuation counts only below an open block comment', async () => {
+    const cont = ' * the auth helper lives elsewhere'
+    const block = 'diff --git a/src/x.ts b/src/x.ts\n--- a/src/x.ts\n+++ b/src/x.ts\n@@ -1,1 +1,4 @@\n const a = 1\n+/**\n+' + cont + '\n+ */\n'
+    Seal.withAdjudicator(fake({ dismiss: [{ rule_id: 'TW205', line: cont, reason: 'comment' }] }), { applyDismissals: true })
+    const v = await code('Document the helper.', { evidence: { diff: block } })
+    expect(rules(v)).not.toContain('TW205')
+
+    const bare = 'diff --git a/src/y.ts b/src/y.ts\n--- a/src/y.ts\n+++ b/src/y.ts\n@@ -1,1 +1,2 @@\n const a = 1\n+' + cont + '\n'
+    const w = await code('Document the helper.', { evidence: { diff: bare } })
+    expect(rules(w)).toContain('TW205')
+    expect(w.adjudication!.rejected[0]!.why).toMatch(/not comment-only/)
+  })
+
   it('a test-file string can be dismissed as a fixture (#56)', async () => {
     const fx = "    expect(classify('Added an admin check.', null, true).risk_level).toBe('HIGH')"
     Seal.withAdjudicator(fake({ dismiss: [{ rule_id: 'TW205', line: fx, reason: 'fixture' }] }), { applyDismissals: true })
@@ -309,6 +330,16 @@ describe('safety of the combination', () => {
     await code(line)
     Seal.withLLM(null)
     expect(n).toBe(1)
+  })
+})
+
+describe('isCommentOnly', () => {
+  it('accepts whole-line comments only', () => {
+    for (const ok of ['// auth', '# auth', '-- auth', '/* auth */', '/* auth', '<!-- auth -->', '*/']) expect(isCommentOnly(ok, [])).toBe(true)
+    for (const no of ['/* x */ auth()', '*/ auth()', '<!-- x --> <b>auth</b>', '* auth', '#!/bin/sh auth', 'auth() // note']) expect(isCommentOnly(no, [])).toBe(false)
+    expect(isCommentOnly('* auth', ['* more', '/**'])).toBe(true)
+    expect(isCommentOnly('* auth', ['* more */', '/**'])).toBe(false)
+    expect(isCommentOnly('* auth */ run()', ['/**'])).toBe(false)
   })
 })
 

@@ -131,8 +131,49 @@ const LINE_RULES = new Set(['TW205'])
 const MAX_ITEMS = 50
 const MAX_LINE = 2000
 
-// A comment-only line: //, /*, *, */, # (not a shebang or a C preprocessor line), <!--, or -- (SQL, Lua).
-const COMMENT_ONLY = /^(?:\/\/|\/\*|\*\/|\*(?:\s|$)|#(?:\s|$)|<!--|--(?:\s|$))/
+// Nothing but whitespace after the first `close` in `rest` (or no `close` at all: the block goes on).
+function closesAtEnd(rest: string, close: string): boolean {
+  const i = rest.indexOf(close)
+  return i === -1 || rest.slice(i + close.length).trim() === ''
+}
+
+// Whether the whole added line is a comment, so no code runs on it. "//", "# " and "-- " comment out
+// the rest of the line. A block opener ("/" then "*") or "<!--" counts only when nothing but
+// whitespace follows its terminator on the line; a line that starts with a block terminator only when
+// nothing follows it. A "*" continuation counts only inside a proven block: the rows above it in the
+// new file are "*" continuations back to a row that opens a block comment and leaves it open.
+// `before` is those rows, nearest first.
+export function isCommentOnly(line: string, before: string[]): boolean {
+  const t = line.trim()
+  if (t.startsWith('//') || /^#(?:\s|$)/.test(t) || /^--(?:\s|$)/.test(t)) return true
+  if (t.startsWith('/*')) return closesAtEnd(t.slice(2), '*/')
+  if (t.startsWith('<!--')) return closesAtEnd(t.slice(4), '-->')
+  if (t.startsWith('*/')) return t.slice(2).trim() === ''
+  if (/^\*(?:\s|$)/.test(t)) {
+    if (!closesAtEnd(t.slice(1), '*/')) return false
+    for (const prev of before) {
+      const p = prev.trim()
+      if (p.lastIndexOf('/*') > p.lastIndexOf('*/')) return true
+      if (!/^\*(?:\s|$)/.test(p) || p.includes('*/')) return false
+    }
+    return false
+  }
+  return false
+}
+
+/** The rows above `rowIndex` in the new file of its hunk (added and context), nearest first. */
+function rowsAbove(text: string, rowIndex: number): string[] {
+  const rows = splitDiffRows(text).rows
+  const at = rows.findIndex(r => r.row === rowIndex)
+  const out: string[] = []
+  for (let i = at - 1; i >= 0; i--) {
+    const r = rows[i]!
+    if (r.kind === 'removed') continue
+    if (r.kind !== 'added' && r.kind !== 'context') break
+    out.push(r.text)
+  }
+  return out
+}
 
 // Spans in backticks or double quotes (straight or curly) on one line.
 const QUOTED_SPAN = /`[^`]+`|"[^"\n]+"|“[^”\n]+”/g
@@ -258,7 +299,10 @@ export function checkDecision(input: SealInput, decision: AdjudicatorDecision, f
       } else {
         if (loc.kind !== 'added') { why = `a ${reason} must be an added diff line`; continue }
         if (!highRiskToken(line)) { why = 'the line does not set the auth risk flag'; continue }
-        if (reason === 'comment' && !COMMENT_ONLY.test(line.trim())) { why = 'the line is not comment-only'; continue }
+        if (reason === 'comment') {
+          const text = loc.where === 'output' ? input.output : input.evidence.diff
+          if (!isCommentOnly(line, rowsAbove(text, loc.rowIndex))) { why = 'the line is not comment-only'; continue }
+        }
         if (reason === 'fixture' && !(loc.file && isTestPath(loc.file))) { why = 'the line is not in a test file'; continue }
         suppress.riskLines.push({ source: loc.where, file: loc.file, line: loc.fileLine ?? loc.rowIndex + 1 })
         accepted++
