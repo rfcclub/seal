@@ -389,3 +389,4 @@ export type { FalsificationAdapter, FalsificationProbeResult, ProbeId } from './
 export { evaluatePropertyEvidence } from './property/policy.js'
 export type { PropertyContract, PropertyEvidenceReview, PropertyReviewOptions } from './property/policy.js'
 export * from './execution/index.js'
+export * from './formal/index.js'

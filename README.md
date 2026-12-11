@@ -176,6 +176,7 @@ The reviewer's finding is listed but the verdict is unchanged (see [what the rev
 | [Library API](docs/api.md) | `Seal`, `TrustMemory`, extensions, types, what is and is not public |
 | [Mandatory Property evidence](docs/property-evidence.md) | The blocking policy for Property blocks in specs |
 | [Agent execution policy](docs/execution-policy.md) | `ExecutionGate`: pre-action checks for tool-using agents and the hash-chained receipt |
+| [Formal verification evidence](docs/formal-verification.md) | `evaluateFormalEvidence` and `seal formal`: decide proof requirements from prover evidence |
 | [Python](docs/python.md) | Calling Seal from Python |
 | [Agent hooks and Orca](docs/agent-hooks.md) | Hooks and the agent/git workflow |
 | [Family](docs/family.md) | Orca, Pilotfish, Hammerhead and how they relate |
