@@ -51,6 +51,7 @@ The HIGH-risk pattern is auth, authentication, authorization, JWT, OAuth, sudo, 
 - **Removed lines** that are not comment-only (and every line of a deleted file) set a separate rule, `RK-HIGH-REMOVED`, with the same HIGH risk and escalation: removing auth code is still a change to look at, but it is reported on its own rule and as a removed line.
 - **`output`**, the author's own text, is scanned as prose. When there is no `evidence.diff` (the CLI never passes one) it is the only source.
 - A `diff` that is not in unified format (no `@@` hunk header) cannot be split into lines, so it is scanned whole. That keeps the check fail-closed.
+- **Approval-sense "authorization" in documentation** ([#19](https://github.com/rfcclub/seal/issues/19)): in a changed line of a documentation file (`.md`, `.mdx`, `.markdown`, `.rst`, `.txt`, `.adoc`), the word `authorization` directly after `release`, `deployment`, `budget`, `spending` or `purchase` is read as an approval, not access control, and does not set the flag. It still counts when a security noun follows it (`release authorization token`, `... header`, `... check`, `... policy`, `... role` and similar), when any other HIGH word is on the same line, in source files, and in `output` prose with no diff. Each skipped line is listed in `advisory_notes` with its file and line, so the skip is visible.
 
 Only the HIGH pattern was narrowed. The CRITICAL and MEDIUM risk patterns still scan the whole `output` plus `diff` text.
 
