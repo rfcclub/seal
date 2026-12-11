@@ -119,9 +119,9 @@ The gate decides on the **effective** effects: what the intent declares, what th
 
 `gate.registerToolManifest({ tool, version, effects, channels })` records what a tool adapter says the tool can do. The manifest adds its effects to every action with that tool; it never authorizes anything, so a manifest that lists `dns` does not allow DNS.
 
-After the action, `recordOutcome` takes `observed_effects` and `observed_egress`. Observed effects the decision did not cover are recorded as `undeclared_effects`, stick for the action's targets, and make `close('DONE')` end `BLOCKED`. Observed egress the gate cannot read counts as `other`.
+After the action, `recordOutcome` takes `observed_effects` and `observed_egress`. Observed effects the decision did not cover are recorded as `undeclared_effects`, stick for the action's targets, and make `close('DONE')` end `BLOCKED`. Observed egress the gate cannot read counts as `other`. An observed effect name the gate does not know is recorded as `unknown_observed_effects` and also makes `close('DONE')` end `BLOCKED`.
 
-With egress rules, the route is bound to the decision, not only its effect classes: each observed route must match one the intent declared, compared by channel, method (case-insensitive), destination and relay. A route that does not match is recorded as `unmatched_egress`; an outcome that reports no route for a decision that declared one, or a route the gate cannot read, is recorded as `route_unverified`. Either makes `close('DONE')` end `BLOCKED`, with the decision listed under `route_mismatch_outcomes`.
+With egress rules, the route is bound to the decision, not only its effect classes: each observed route must match one the intent declared, compared by channel, method (case-insensitive), destination and relay. A route that does not match is recorded as `unmatched_egress`; an outcome that reports no route (or an empty list) for a decision that declared one, or a route the gate cannot read, is recorded as `route_unverified`. Either makes `close('DONE')` end `BLOCKED`, with the decision listed under `route_mismatch_outcomes`.
 
 A policy without `egress` rules behaves as before.
 

@@ -328,20 +328,26 @@ export class ExecutionGate {
     let undeclared: EffectClass[] = []
     let unmatched: Egress[] = []
     let routeUnverified = false
+    let unknownEffects: string[] = []
     if (invalid) {
       this.invalidOutcomes.push(decisionId)
     } else if (slot) {
       slot.outcome = status
       if (status === 'access_denied') for (const key of this.keys(slot.intent, slot.effects)) this.denied.add(key)
       undeclared = observedEffects(outcome).filter(e => !slot.effects.includes(e))
-      if (undeclared.length) {
+      // An effect name the gate does not know fails closed, like egress it cannot read.
+      unknownEffects = Array.isArray(outcome.observed_effects)
+        ? [...new Set(outcome.observed_effects.filter(e => !(EFFECT_CLASSES as readonly string[]).includes(e)).map(e => String(e).slice(0, 200)))]
+        : outcome.observed_effects === undefined ? [] : ['(unreadable)']
+      if (undeclared.length || unknownEffects.length) {
         this.undeclaredOutcomes.push(decisionId)
         for (const e of undeclared) for (const t of slot.intent.targets) this.denied.add(`${e}\u0000${t}`)
       }
       // With egress rules, the route itself is bound to the decision, not only its effect classes.
       if (this.policy.egress) {
         const allowed = new Set((slot.intent.egress ?? []).map(routeKey))
-        if (outcome.observed_egress === undefined) routeUnverified = allowed.size > 0
+        // No route reported, or an empty list, for a decision that declared one: nothing shows which route was used.
+        if (outcome.observed_egress === undefined || (Array.isArray(outcome.observed_egress) && !outcome.observed_egress.length)) routeUnverified = allowed.size > 0
         else if (malformedEgress(outcome.observed_egress) !== null) routeUnverified = true
         else unmatched = outcome.observed_egress.filter(e => !allowed.has(routeKey(e))).map(e => ({ ...e }))
         if (routeUnverified || unmatched.length) this.routeOutcomes.push(decisionId)
@@ -354,6 +360,7 @@ export class ExecutionGate {
       ...(outcome && typeof outcome.detail === 'string' ? { detail: outcome.detail.slice(0, 2000) } : {}),
       ...(invalid ? { invalid } : {}),
       ...(undeclared.length ? { undeclared_effects: undeclared } : {}),
+      ...(unknownEffects.length ? { unknown_observed_effects: unknownEffects } : {}),
       ...(unmatched.length ? { unmatched_egress: unmatched } : {}),
       ...(routeUnverified ? { route_unverified: true } : {}),
       ...(this.violationSeen ? { after_violation: true } : {}),

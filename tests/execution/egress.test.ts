@@ -156,6 +156,28 @@ describe('effect-based egress', () => {
       expect(close(g).final).toBe('BLOCKED')
     })
 
+    it('an empty list of observed routes for a decision that declared one is unverified', () => {
+      const g = new ExecutionGate(getOnly)
+      const d = g.evaluate(intent())
+      g.recordOutcome({ decision_id: d.decision_id, status: 'succeeded', observed_egress: [] })
+      const c = close(g)
+      expect(c.final).toBe('BLOCKED')
+      expect(c.outcome.route_unverified).toBe(true)
+    })
+
+    it('an observed effect the gate does not know is recorded and blocks DONE', () => {
+      const g = new ExecutionGate(getOnly)
+      const d = g.evaluate(intent())
+      g.recordOutcome({
+        decision_id: d.decision_id, status: 'succeeded', observed_effects: ['external_read', 'teleport' as never],
+        observed_egress: [{ channel: 'http', method: 'GET', destination: 'https://docs.example.com/page' }],
+      })
+      const c = close(g)
+      expect(c.final).toBe('BLOCKED')
+      expect(c.outcome.unknown_observed_effects).toEqual(['teleport'])
+      expect(c.end.undeclared_effect_outcomes).toEqual([d.decision_id])
+    })
+
     it('an outcome that does not report the route it used cannot keep DONE', () => {
       const g = new ExecutionGate(getOnly)
       const d = g.evaluate(intent())
