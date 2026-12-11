@@ -1,4 +1,5 @@
 import type { AdjudicationReport } from './engine/adjudicator.js'
+import type { ExecutionEvidenceReport } from './execution-evidence/contract.js'
 import type { TestReportInput } from './reports/test-reports.js'
 export type ArtifactType = 'llm_response' | 'code_diff' | 'test_plan' | 'design' | 'migration' | 'plan_review'
 export type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'
@@ -218,6 +219,8 @@ export interface SealVerdict {
   trust_memory_summary?: TrustMemorySummary  // present when context.agent_id is set and TrustMemory is wired
   /** Issue #63: present when an adjudicator is registered (code reviews only). */
   adjudication?: AdjudicationReport
+  /** Issue #20: strict mode reports each execution obligation; heuristic mode says the logs were only read as text. */
+  execution_evidence?: ExecutionEvidenceReport
 }
 
 export interface SealExtension {

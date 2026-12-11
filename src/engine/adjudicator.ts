@@ -117,6 +117,8 @@ export interface CoreInternal {
   recordTrust?: boolean
   /** Shares the LLM reviewer's result between the two passes, so the reviewer is called once. */
   llmCache?: { done: boolean; signals: LLMSignals | null; failed: boolean }
+  /** Shares trusted verifiers' answers between the two passes, so each verifier is asked once per review. */
+  evidenceCache?: Map<string, Promise<unknown>>
 }
 
 /**
@@ -381,7 +383,8 @@ export async function reviewWithAdjudicator(
   const mode = opts.mode ?? 'always'
   const applyDismissals = opts.applyDismissals === true
   const llmCache: CoreInternal['llmCache'] = { done: false, signals: null, failed: false }
-  const before = await core(input, { recordTrust: false, llmCache })
+  const evidenceCache: NonNullable<CoreInternal['evidenceCache']> = new Map()
+  const before = await core(input, { recordTrust: false, llmCache, evidenceCache })
   const report: AdjudicationReport = {
     status: 'SKIPPED',
     dismissals_applied: false,
@@ -433,7 +436,7 @@ export async function reviewWithAdjudicator(
   }
   if (!anySuppressed && checked.forcedAuth.length === 0) return advise(before)
 
-  const after = await core(input, { recordTrust: false, llmCache, forcedAuth: checked.forcedAuth, suppress })
+  const after = await core(input, { recordTrust: false, llmCache, evidenceCache, forcedAuth: checked.forcedAuth, suppress })
   // Without applyDismissals the second pass only adds raises; keep the stricter of the two verdicts.
   if (!anySuppressed && maxVerdict(before.verdict, after.verdict) !== after.verdict) return advise(before)
   return advise(after)

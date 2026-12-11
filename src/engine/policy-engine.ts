@@ -1,5 +1,6 @@
 import { changedText } from '../detectors/diff-lines.js'
 import { skipForAllRules, skipForWordingRules } from '../detectors/file-kinds.js'
+import { isMandatoryExecutionFinding } from '../execution-evidence/contract.js'
 import { SealIssue, SealInput, LLMSignals, Verdict, RiskLevel, maxVerdict, makeIssue, normalizeVerdict } from '../types.js'
 
 // AX501: destructive commands — requires word boundary only before, not after (/ is non-word)
@@ -49,6 +50,12 @@ export class PolicyEngine {
     if (all_findings.some(f => f.rule_id?.startsWith('PMUST-') && f.is_blocking)) {
       verdict = 'BLOCK'
     }
+
+    // Issue #20: mandatory execution evidence is the same kind of hard gate. A noisy or
+    // incomparable benchmark escalates; every other problem blocks.
+    const execution = all_findings.filter(isMandatoryExecutionFinding)
+    if (execution.some(f => f.required_verdict === 'BLOCK')) verdict = 'BLOCK'
+    else if (execution.length) verdict = maxVerdict(verdict, 'ESCALATE_TO_REVIEWER')
 
     // Validate risk_level — unknown risk treated as CRITICAL (fail-safe)
     const riskLevelSafe: RiskLevel = RISK_ORDER.includes(risk_level as RiskLevel)
