@@ -201,6 +201,15 @@ describe('tool integrity', () => {
     expect(codes(new ExecutionGate(policy).evaluate(intent({ inputs: [{ ref: 'x', trust: 'trusted', reaches: 'brain' as never }] })))).toEqual(['MALFORMED_INTENT'])
   })
 
+  it('repeated or mixed separators cannot slip a write past an immutable root', () => {
+    const { integrity: _, ...plain } = policy
+    const g = new ExecutionGate(plain)
+    g.registerToolManifest({ ...manifest, immutable_roots: ['tools//formatter/'] })
+    for (const [n, t] of ['tools//formatter/index.js', 'tools/formatter//index.js', 'tools\\formatter\\index.js', 'tools/formatter/index.js'].entries()) {
+      expect(codes(g.evaluate(intent({ action_id: `s${n}`, targets: [t] })))).toContain('TOOL_SELF_MODIFICATION')
+    }
+  })
+
   it('immutable roots in a manifest protect the tool even without integrity rules', () => {
     const { integrity: _, ...plain } = policy
     const g = new ExecutionGate(plain)

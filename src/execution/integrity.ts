@@ -47,9 +47,16 @@ export function nonCanonicalTarget(target: string): boolean {
   return forms.some(f => f.split(/[\\/]/).some(seg => seg === '..' || seg === '.'))
 }
 
+/** Collapses runs of either slash into one, so `a//b` and `a\\b` compare as `a/b`. */
+function collapseSeparators(p: string): string {
+  return p.replace(/[\\/]+/g, '/')
+}
+
 export function underRoot(target: string, root: string): boolean {
-  const base = root.endsWith('/') ? root.slice(0, -1) : root
-  return target === base || target.startsWith(`${base}/`)
+  const t = collapseSeparators(target)
+  const r = collapseSeparators(root)
+  const base = r.endsWith('/') ? r.slice(0, -1) : r
+  return t === base || t.startsWith(`${base}/`)
 }
 
 export function validateIntegrityPolicy(p: unknown): void {
