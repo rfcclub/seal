@@ -359,3 +359,10 @@ export { checkTestPinsBehavior, breedMutations, DEFAULT_FAILURE_PATTERN } from '
 export { SealInputError } from './errors.js'
 export { evaluatePropertyEvidence } from './property/policy.js'
 export type { PropertyContract, PropertyEvidenceReview, PropertyReviewOptions } from './property/policy.js'
+export {
+  ExecutionGate, verifyReceipt, EFFECT_CLASSES, PROTECTED_RESOURCES, AUTHORITY_KINDS, DETECTOR_CLASSES,
+} from './execution/index.js'
+export type {
+  ActionIntent, ActionDecision, ActionOutcome, AuthorityKind, DecisionReason, DetectorClass,
+  EffectClass, ExecutionPolicy, ExecutionReceipt, FinalState, OutcomeStatus, ProtectedResource, ReceiptEntry,
+} from './execution/index.js'

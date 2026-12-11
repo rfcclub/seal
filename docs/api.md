@@ -22,6 +22,7 @@ Only what `dist/index.js` exports is the public API:
 | `checkTestPinsBehavior`, `breedMutations`, `DEFAULT_FAILURE_PATTERN` | mutation-probe helpers |
 | `evaluatePropertyEvidence` | function, plus types `PropertyContract`, `PropertyEvidenceReview`, `PropertyReviewOptions` |
 | `SealInputError` | error class |
+| `ExecutionGate`, `verifyReceipt`, `EFFECT_CLASSES`, `PROTECTED_RESOURCES`, `AUTHORITY_KINDS`, `DETECTOR_CLASSES` | agent execution policy, plus its types (see [Agent execution policy](execution-policy.md)) |
 | types `SealInput`, `SealVerdict`, `SealExtension`, `LLMReviewerAdapter` | TypeScript types |
 
 The package has no `exports` map, so deep imports such as `seal-gate/dist/types.js` or `seal-gate/dist/extensions/context-guard/index.js` resolve today. They are **not** a stable API and may move without notice. That covers the context-guard extension, the `drift` module (a separate experimental feature that keeps a SQLite database under `~/.seal/`; not documented here), the `openai-provider` adapter, and helper types such as `SealIssue` and `Verdict`. The types `SealIssue` and `SealEvidence` are reachable as `SealVerdict['blocking_issues'][number]` and `SealInput['evidence']`.
@@ -208,6 +209,10 @@ An adapter is any object with `review(input, partial)` returning the signal obje
 ## Mandatory Property evidence
 
 `Seal.review(input, { propertyEvidenceVerifier })` and `evaluatePropertyEvidence()` implement a blocking policy for specs that contain mandatory `#### Property:` blocks. See [Mandatory Property evidence](property-evidence.md).
+
+## Agent execution policy
+
+`new ExecutionGate(policy)` checks each privileged action an agent is about to take against a task policy, records outcomes, and returns a hash-chained receipt from `close()`; `verifyReceipt()` checks that receipt. It is separate from `Seal.review`. See [Agent execution policy](execution-policy.md).
 
 ## Calling from other languages
 
