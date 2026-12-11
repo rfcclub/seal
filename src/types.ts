@@ -1,4 +1,5 @@
 import type { AdjudicationReport } from './engine/adjudicator.js'
+import type { TestReportInput } from './reports/test-reports.js'
 export type ArtifactType = 'llm_response' | 'code_diff' | 'test_plan' | 'design' | 'migration' | 'plan_review'
 export type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'
 export type Verdict = 'PASS' | 'PASS_WITH_WARNINGS' | 'REVISE' | 'ESCALATE_TO_REVIEWER' | 'BLOCK'
@@ -38,6 +39,11 @@ export interface SealEvidence {
   diff: string
   references: EvidenceEnvelope[]
   red_green?: RedGreenEvidence
+  /**
+   * Machine-readable test reports (JUnit XML, including Godot GUT's export, or .NET TRX), each with
+   * the SHA-256 recorded when the tests ran. SV101 binds criterion ids such as SC-0001 to the tests in them.
+   */
+  test_reports?: TestReportInput[]
 }
 
 export interface SealInput {

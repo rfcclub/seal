@@ -21,6 +21,7 @@ import { skippedFiles } from './detectors/diff-lines.js'
 import { skipForAllRules, skipForWordingRules } from './detectors/file-kinds.js'
 import { evaluatePropertyEvidence, type PropertyReviewOptions } from './property/policy.js'
 import { reviewWithAdjudicator, type AdjudicatorAdapter, type WithAdjudicatorOptions, type CoreInternal } from './engine/adjudicator.js'
+import type { TestReportAttestor } from './reports/test-reports.js'
 
 /** Options from the calling application, separate from the reviewed input. */
 export interface ReviewOptions extends PropertyReviewOptions {
@@ -31,6 +32,18 @@ export interface ReviewOptions extends PropertyReviewOptions {
    * command line, never from the reviewed input: `input.risk_hint: 'LOW'` does not lower risk.
    */
   operatorLowRisk?: boolean
+  /**
+   * Attests `evidence.test_reports` the calling application trusts, such as those whose digests its
+   * CI job recorded (attestTestReportsByDigest). Only attested reports count as coverage; any
+   * readable report can still show a failing test. Never build it from the reviewed input.
+   */
+  attestTestReport?: TestReportAttestor
+  /**
+   * The revision under review (a commit or tree id), from trusted code. A test report counts as
+   * coverage only when the attestor confirms it was produced for this revision and this spec;
+   * without it, no report counts.
+   */
+  reviewedRevision?: string
 }
 
 const registry = new ExtensionRegistry()
@@ -182,8 +195,9 @@ export const Seal = {
     // Falls back to SpecCoverageDetector (keyword-based) when no test_log for backward compat
     let specCoverageResult
     let specDetectorResult
-    if (input.evidence.test_log.trim().length > 0) {
-      specCoverageResult = SpecCoverageValidator.validate(input.spec, input.evidence.test_log, input.evidence.diff)
+    const testReports = Array.isArray(input.evidence.test_reports) ? input.evidence.test_reports : []
+    if (input.evidence.test_log.trim().length > 0 || testReports.length > 0) {
+      specCoverageResult = SpecCoverageValidator.validate(input.spec, input.evidence.test_log, input.evidence.diff, testReports, options.attestTestReport, options.reviewedRevision)
       specDetectorResult = { issues: [], assumptions: [] }
     } else {
       specCoverageResult = { issues: [], assumptions: [], trust_deductions: 0, coverage: [] }
@@ -450,3 +464,7 @@ export type { AdjudicatorAdapter, WithAdjudicatorOptions, AdjudicatorDecision, A
 export type { PropertyContract, PropertyEvidenceReview, PropertyReviewOptions } from './property/policy.js'
 export * from './execution/index.js'
 export * from './formal/index.js'
+export { readTestReport, bindScenarios, attestTestReportsByDigest, TEST_REPORT_FORMATS, MAX_REPORT_BYTES } from './reports/test-reports.js'
+export type {
+  TestReportInput, TestReport, TestReportFormat, TestReportError, TestCaseResult, TestOutcome, ScenarioBinding, ScenarioStatus, TestReportAttestor,
+} from './reports/test-reports.js'
