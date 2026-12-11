@@ -206,6 +206,26 @@ describe('the reviewer is untrusted', () => {
     expect(v.deterministic_findings.filter(f => f.rule_id === 'SEM102').map(f => f.evidence).join(' ')).toContain('3 material findings were dropped over the limit')
   })
 
+  it('reads at most max_entries of the answer; anything past it is never read and escalates', async () => {
+    const distinct = (n: number) => Array.from({ length: n }, (_, i) => race({ finding_id: `f-${i}`, severity: 'LOW', proposal: { kind: 'property', expected_result: `property ${i} holds` } }))
+    const v = await Seal.review(input(), opts(distinct(12), { policy: { max_entries: 10, max_findings: 5 } }))
+    const r = v.semantic_review!
+    expect(r.unread_over_limit).toBe(2)
+    expect(r.candidates).toHaveLength(5)
+    expect(r.dropped_over_limit).toBe(5)
+    expect(v.verdict).toBe('ESCALATE_TO_REVIEWER')
+    expect(v.deterministic_findings.find(f => f.rule_id === 'SEM102' && f.evidence.includes('never read'))?.evidence).toBe('the reviewer returned 12 entries; 2 past the limit of 10 were never read')
+  })
+
+  it('a large answer of distinct findings is processed in linear time', async () => {
+    const n = 20_000
+    const big = Array.from({ length: n }, (_, i) => race({ finding_id: `f-${i}`, severity: 'LOW', proposal: { kind: 'property', expected_result: `property ${i} holds` } }))
+    const t0 = performance.now()
+    const v = await Seal.review(input(), opts(big, { policy: { max_entries: n } }))
+    expect(v.semantic_review!.duplicates).toBe(0)
+    expect(performance.now() - t0).toBeLessThan(3000)
+  })
+
   it('a reviewer that never answers is unavailable after its timeout', async () => {
     const hang: SemanticOptions = { semantic: { reviewer: () => new Promise(() => {}), excerpts, source_sha256: SRC, timeout_ms: 50, policy: { require_review: true } } }
     const v = await Seal.review(input(), hang)

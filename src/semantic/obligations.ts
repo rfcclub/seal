@@ -43,6 +43,8 @@ export interface SemanticPolicy {
   on_unresolved?: 'escalate' | 'block'
   /** More findings than this are dropped and counted. Default 20. */
   max_findings?: number
+  /** At most this many entries of the reviewer's answer are read; the rest are counted and escalate. Default 1000. */
+  max_entries?: number
   /**
    * When true, the review must complete: at least one valid finding, or an explicit `{ complete: true, findings: [] }`.
    * Anything else escalates. Default false (offline-safe).
@@ -100,6 +102,8 @@ export interface SemanticReport {
   rejected: Array<{ index: number; reason: string }>
   duplicates: number
   dropped_over_limit: number
+  /** Entries past max_entries, never read. */
+  unread_over_limit: number
   stale_resolutions: string[]
   /** Indexes of resolutions that were not well formed, and so were ignored. */
   invalid_resolutions: number[]
@@ -193,6 +197,7 @@ export async function evaluateSemanticFindings(input: SealInput, options: Semant
   const policy = cfg.policy ?? {}
   const material = new Set(policy.material_severities ?? ['HIGH', 'CRITICAL'])
   const maxFindings = policy.max_findings ?? 20
+  const maxEntries = Number.isSafeInteger(policy.max_entries) && (policy.max_entries as number) > 0 ? policy.max_entries as number : 1000
   const excerpts = (cfg.excerpts ?? []).filter(e => e && str(e.path) && Number.isSafeInteger(e.start_line) && typeof e.text === 'string')
   const scope = excerpts.length
     ? `reviewed ${excerpts.length} excerpt${excerpts.length === 1 ? '' : 's'}: ${[...new Set(excerpts.map(e => e.path))].join(', ')}; nothing else of the source was shown`
@@ -228,15 +233,22 @@ export async function evaluateSemanticFindings(input: SealInput, options: Semant
   const approved = new Set(cfg.approved ?? [])
   const invalid_resolutions: number[] = []
   const resolutions = (Array.isArray(cfg.resolutions) ? cfg.resolutions : []).filter((r, i) => validResolution(r) || (invalid_resolutions.push(i), false))
+  const resolutionsById = new Map<string, ObligationResolution[]>()
+  for (const r of resolutions) resolutionsById.set(r.obligation_id, [...(resolutionsById.get(r.obligation_id) ?? []), r])
   const stale: string[] = []
   // Parse and dedupe everything first, then keep the most severe: a flood of low findings cannot push out a critical one.
   const parsed: Array<{ f: SemanticFinding; span_sha256: string; id: string; also: string[] }> = []
-  for (const [index, item] of (list ?? []).entries()) {
+  const byId = new Map<string, (typeof parsed)[number]>()
+  // The answer is untrusted and may be huge: read a bounded number of entries, in one pass.
+  const entries = list ?? []
+  const unread = Math.max(0, entries.length - maxEntries)
+  for (let index = 0; index < entries.length - unread; index++) {
+    const item = entries[index]
     const p = parseFinding(item, excerpts)
     if ('reason' in p) { rejected.push({ index, reason: p.reason }); continue }
     const span_sha256 = sha(p.span)
     const id = obligationId(p.finding, span_sha256)
-    const seen = parsed.find(x => x.id === id)
+    const seen = byId.get(id)
     if (seen) {
       // One occurrence, reported again: keep it once, at the most severe of the reports.
       duplicates++
@@ -244,7 +256,9 @@ export async function evaluateSemanticFindings(input: SealInput, options: Semant
       if (RANK[p.finding.severity] < RANK[seen.f.severity]) seen.f = { ...seen.f, severity: p.finding.severity }
       continue
     }
-    parsed.push({ f: p.finding, span_sha256, id, also: [] })
+    const entry = { f: p.finding, span_sha256, id, also: [] as string[] }
+    parsed.push(entry)
+    byId.set(id, entry)
   }
   const ranked = parsed.map((x, i) => ({ x, i })).sort((a, b) => RANK[a.x.f.severity] - RANK[b.x.f.severity] || a.i - b.i).map(({ x }) => x)
   for (const { f, span_sha256, id, also } of ranked) {
@@ -259,7 +273,7 @@ export async function evaluateSemanticFindings(input: SealInput, options: Semant
       ...(also.length ? { also_reported_as: also } : {}),
     }
     // Only trusted resolutions for this exact source count; anything for an older digest is stale.
-    for (const r of resolutions.filter(r => r?.obligation_id === id)) {
+    for (const r of resolutionsById.get(id) ?? []) {
       if (r.source_sha256 !== cfg.source_sha256) { stale.push(id); continue }
       if (r.by === 'verifier') {
         if (!c.approved) continue // a verifier result for an obligation nobody approved does not count
@@ -294,12 +308,19 @@ export async function evaluateSemanticFindings(input: SealInput, options: Semant
       `${droppedMaterial} material finding${droppedMaterial === 1 ? ' was' : 's were'} dropped over the limit of ${maxFindings} and never looked at`,
       'Raise max_findings or have someone review the change'))
   }
+  if (unread > 0) {
+    // Entries never read may hold material findings, so this is treated like dropping one.
+    const block = policy.on_unresolved === 'block'
+    issues.push(semIssue('SEM102', block ? 'HIGH' : 'MEDIUM', block ? 'BLOCK' : 'ESCALATE_TO_REVIEWER',
+      `the reviewer returned ${entries.length} entries; ${unread} past the limit of ${maxEntries} ${unread === 1 ? 'was' : 'were'} never read`,
+      'Raise max_entries, make the reviewer return fewer findings, or have someone review the change'))
+  }
   if (reviewer_status === 'unusable') {
     // Something came back and none of it could be checked: that is not a review, required or not.
     issues.push(semIssue('SEM103', 'MEDIUM', 'ESCALATE_TO_REVIEWER', `the semantic reviewer answered with ${rejected.length} entr${rejected.length === 1 ? 'y' : 'ies'} and none was a valid finding`, 'Fix the reviewer output or have someone review the change'))
   } else if (policy.require_review && reviewer_status !== 'ok' && reviewer_status !== 'no_findings') {
     issues.push(semIssue('SEM103', 'MEDIUM', 'ESCALATE_TO_REVIEWER', `semantic review was required but the reviewer was ${reviewer_status}`, 'Run the semantic review again or have someone review the change'))
   }
-  const body = { reviewer_status, scope, candidates, rejected, duplicates, dropped_over_limit: dropped, stale_resolutions: [...new Set(stale)], invalid_resolutions }
+  const body = { reviewer_status, scope, candidates, rejected, duplicates, dropped_over_limit: dropped, unread_over_limit: unread, stale_resolutions: [...new Set(stale)], invalid_resolutions }
   return { issues, report: { ...body, report_sha256: sha256Json(body) } }
 }
