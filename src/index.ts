@@ -143,6 +143,14 @@ export const Seal = {
 
     // Collect advisory notes
     const advisoryNotes: string[] = [...confResult.advisory_notes]
+    // Issue #19: say which documentation lines the auth flag skipped, so the skip is reviewable.
+    for (const m of riskResult.exempt_matches) {
+      const where = m.file !== undefined ? `${m.file}:${m.line}` : `line ${m.line}`
+      advisoryNotes.push(
+        `TW205 auth flag not set by "${m.token}" in ${m.kind} line ${where}: read as an approval ` +
+        `(release, deployment, budget, spending or purchase authorization), not access control, in a documentation file: ${m.text.length > 120 ? m.text.slice(0, 117) + '...' : m.text}`,
+      )
+    }
 
     // Step 9b: CitationVerifier — verify all detector findings that have citations
     const artifactContent = input.output
