@@ -68,7 +68,7 @@ Seal reviewing change.md (design)...
 │  PASS (trust_score=100, risk=MEDIUM): 0 blocking, 1 non-blocking, 0 fabricated
 │
 │  Non-blocking:
-│    ⚠ [undefined] Empty-name handling is not described
+│    ⚠ Empty-name handling is not described
 │
 │  ✓ No issues found
 │  Next: Proceed

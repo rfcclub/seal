@@ -82,13 +82,13 @@ Seal reviewing change.md (design)...
 │  PASS (trust_score=100, risk=MEDIUM): 0 blocking, 1 non-blocking, 0 fabricated
 │
 │  Non-blocking:
-│    ⚠ [undefined] L2 unreviewed — semantic issues may exist
+│    ⚠ L2 unreviewed — semantic issues may exist
 │  Next: Proceed
 └────────────────────────────────────────────┘
 0
 ```
 
-The `[undefined]` is a cosmetic bug: that finding has no rule id. The finding itself is the standing note that no LLM reviewed the semantics.
+That finding has no rule id, so it prints without a bracket. It is the standing note that no LLM reviewed the semantics.
 
 **2. Review a code change.** `code` treats the file as a code change summary:
 
@@ -154,7 +154,7 @@ npx seal review change.md --artifact-type design \
 ```text
 │  PASS  (trust: 100)  ██████████
 │  Non-blocking:
-│    ⚠ [undefined] Empty-name handling is not described
+│    ⚠ Empty-name handling is not described
 ```
 
 The reviewer's finding is listed but the verdict is unchanged (see [what the reviewer can change](docs/llm-overlay.md#what-the-reviewer-can-change)). Without `--llm-base-url` and `--llm-model` (or `SEAL_LLM_BASE_URL` and `SEAL_LLM_MODEL`) the command exits 2 with "Nothing was sent".

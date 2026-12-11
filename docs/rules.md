@@ -19,7 +19,7 @@ These apply to phrases Seal treats as claims. A claim is found by phrase, not by
 
 Claims of other kinds (implemented, fixed, completed, resolved, built, deployed; compatibility; generic words such as "definitely") are recognised but have no evidence rule of their own.
 
-Evidence-envelope findings have no rule id (they print as `[undefined]` in the CLI): a malformed envelope is a MEDIUM `MISSING_EVIDENCE` finding, and a `command` envelope with a non-zero `exit_code` is a HIGH, blocking one (run).
+Evidence-envelope findings have no rule id (they print without a bracket in the CLI): a malformed envelope is a MEDIUM `MISSING_EVIDENCE` finding, and a `command` envelope with a non-zero `exit_code` is a HIGH, blocking one (run).
 
 ## Test-weakness rules (code mode)
 
