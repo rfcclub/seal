@@ -76,7 +76,7 @@ evaluateApiWorkflow({ traces, formal_evidence }, {
   required_forbidden: [{ operation: 'refund', from: 'SHIPPED' }, { operation: 'ship', from: 'PAID', role: 'customer' }],
   max_trace_age_ms: 7 * 24 * 3600 * 1000,
   on_missing_coverage: 'escalate',         // or 'block'
-  formal,                                  // a FormalPolicy whose requirements are all model_proof
+  formal,                                  // a FormalPolicy whose requirements are all model_proof, model_sha256: workflowModelDigest(model)
 }, new Date(), { verifyChecker, verifyTrace }) // the trusted checker verifier, and the host's record of the runs
 ```
 
@@ -91,7 +91,7 @@ evaluateApiWorkflow({ traces, formal_evidence }, {
 
 Stale traces (another build, another model version, older than `max_trace_age_ms`) are listed and not counted. Coverage is a count of what was exercised; it does not mean the workflow is fully verified.
 
-A `formal` policy that asks for `source_proof` is refused: a workflow model proof is a model proof. A model proof counts only when the `verifyChecker` passed as the fourth argument confirms its checker; without one it reads `CHECKER_UNVERIFIED` and the model proof is not `PASS`.
+A `formal` policy that asks for `source_proof` is refused: a workflow model proof is a model proof. Its `model_sha256` must be `workflowModelDigest` of the policy's own `model`, or the policy is refused, so under `both_required` the proof and the traces are about the same model. A model proof counts only when the `verifyChecker` passed as the fourth argument confirms its checker; without one it reads `CHECKER_UNVERIFIED` and the model proof is not `PASS`.
 
 ## CI receipt
 

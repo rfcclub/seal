@@ -184,6 +184,10 @@ function validatePolicy(p: ApiWorkflowPolicy): void {
   if (p.formal && p.formal.required.some(r => r.requires !== 'model_proof')) {
     throw new TypeError('the workflow\'s formal policy is about the model; its requirements must say requires: model_proof')
   }
+  // Under both_required the proof and the traces must concern one model, so the formal policy is bound to its digest.
+  if (p.formal && p.formal.model_sha256 !== workflowModelDigest(p.model)) {
+    throw new TypeError('the formal policy\'s model_sha256 must be the digest of the workflow model the gate evaluates (workflowModelDigest(policy.model))')
+  }
   for (const t of p.required_transitions ?? []) {
     if (!p.model.transitions.some(x => x.operation === t.operation && x.from === t.from)) throw new TypeError(`required transition ${tKey(t)} is not in the model`)
   }

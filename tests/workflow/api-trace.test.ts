@@ -202,6 +202,17 @@ describe('evaluateApiWorkflow', () => {
     expect(() => wf({ traces: [] }, policy({ required_transitions: [{ operation: 'refund', from: 'SHIPPED' }] }))).toThrow('not in the model')
   })
 
+  it('the formal policy must be about the workflow model the gate evaluates', () => {
+    for (const profile of ['model_proof_required', 'both_required'] as const) {
+      expect(() => wf({ traces: [] }, policy({ profile, formal: { ...formalPolicy, model_sha256: H('f') } }))).toThrow('digest of the workflow model')
+      const { model_sha256: _, ...noModel } = formalPolicy
+      expect(() => wf({ traces: [] }, policy({ profile, formal: noModel }))).toThrow('digest of the workflow model')
+    }
+    // A proof of another model cannot pass, even if the formal gate alone would accept it.
+    const otherModel = { ...ORDER_MODEL, transitions: ORDER_MODEL.transitions.slice(0, -1) }
+    expect(() => wf({ traces: [], formal_evidence: [modelProof()] }, policy({ profile: 'model_proof_required', model: otherModel, formal: formalPolicy, required_forbidden: [] }))).toThrow('digest of the workflow model')
+  })
+
   it('is deterministic and prints a CI receipt with both kinds of evidence, coverage and replay', () => {
     const traces = [...SUITE.map(s => simulate(s)), simulate(seq(C, P, S, R), { bug: true, id: 'bug', minimized: true })]
     const p = policy({ profile: 'both_required', formal: formalPolicy })
