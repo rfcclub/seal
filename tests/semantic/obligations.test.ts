@@ -137,6 +137,53 @@ describe('the reviewer is untrusted', () => {
     expect(required.deterministic_findings.find(f => f.rule_id === 'SEM103')?.evidence).toBe('semantic review was required but the reviewer was unavailable')
   })
 
+  it('a response whose entries are all rejected is unusable, not a completed review, and escalates', async () => {
+    const junk = [race({ source: { path: 'src/secret.ts', start_line: 1, end_line: 1 } }), 'nothing to see']
+    const v = await Seal.review(input(), opts(junk))
+    expect(v.semantic_review!.reviewer_status).toBe('unusable')
+    expect(v.semantic_review!.rejected).toHaveLength(2)
+    expect(v.verdict).toBe('ESCALATE_TO_REVIEWER')
+    expect(v.deterministic_findings.find(f => f.rule_id === 'SEM103')?.evidence).toBe('the semantic reviewer answered with 2 entries and none was a valid finding')
+    const required = await Seal.review(input(), opts(junk, { policy: { require_review: true } }))
+    expect(required.deterministic_findings.filter(f => f.rule_id === 'SEM103')).toHaveLength(1)
+    expect(required.verdict).toBe('ESCALATE_TO_REVIEWER')
+  })
+
+  it('a required review is met by valid findings or by an explicit completion with no findings, not by a bare empty answer', async () => {
+    const req = { policy: { require_review: true } }
+    const done = await Seal.review(input(), opts({ complete: true, findings: [] }, req))
+    expect(done.semantic_review!.reviewer_status).toBe('no_findings')
+    expect(sem(done)).toEqual([])
+    const bare = await Seal.review(input(), opts([], req))
+    expect(bare.semantic_review!.reviewer_status).toBe('empty')
+    expect(sem(bare)).toEqual(['SEM103'])
+    const low = await Seal.review(input(), opts([race({ severity: 'LOW' })], req))
+    expect(low.semantic_review!.reviewer_status).toBe('ok')
+    expect(sem(low)).toEqual([])
+    const allBad = await Seal.review(input(), opts({ complete: true, findings: ['x'] }, req))
+    expect(allBad.semantic_review!.reviewer_status).toBe('unusable')
+  })
+
+  it('a duplicate keeps the highest severity, and the same text at another place is another occurrence', async () => {
+    const v = await Seal.review(input(), opts([race({ severity: 'LOW' }), race({ finding_id: 'f-2', severity: 'CRITICAL' })]))
+    const r = v.semantic_review!
+    expect(r.candidates).toHaveLength(1)
+    expect(r.duplicates).toBe(1)
+    expect(r.candidates[0]).toMatchObject({ severity: 'CRITICAL', finding_id: 'f-1', also_reported_as: ['f-2'] })
+    expect(sem(v)).toEqual(['SEM102'])
+
+    const twice: SourceExcerpt[] = [{ path: 'src/counter.ts', start_line: 10, text: ['  await store.set(n + 1)', '', '  await store.set(n + 1)'].join('\n') }]
+    const at = (line: number) => race({ finding_id: `at-${line}`, source: { path: 'src/counter.ts', start_line: line, end_line: line } })
+    const w = await Seal.review(input(), opts([at(10), at(12)], { excerpts: twice }))
+    const [a, b] = w.semantic_review!.candidates
+    expect(w.semantic_review!.candidates).toHaveLength(2)
+    expect(a.source.span_sha256).toBe(b.source.span_sha256)
+    expect(a.obligation_id).not.toBe(b.obligation_id)
+    // A human disposition for one occurrence does not clear the other.
+    const one = await Seal.review(input(), opts([at(10), at(12)], { excerpts: twice, resolutions: [{ obligation_id: a.obligation_id, source_sha256: SRC, by: 'human', reviewer: 'gary', disposition: 'false_positive', scope: 'line 10 only' }] }))
+    expect(one.semantic_review!.candidates.map(c => c.status)).toEqual(['cleared', 'unresolved'])
+  })
+
   it('caps how many findings it takes', async () => {
     const many = [11, 12, 13].map(l => race({ source: { path: 'src/counter.ts', start_line: l, end_line: l } }))
     const v = await Seal.review(input(), opts(many, { policy: { max_findings: 2 } }))

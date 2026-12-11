@@ -24,7 +24,7 @@ The reviewer gets the spec, the excerpts you pass and a line saying what it was 
 
 ## What the reviewer returns
 
-A list (or `{ findings: [...] }`, or that as JSON text) of:
+A list (or `{ findings: [...] }`, or that as JSON text) of findings. A reviewer that looked and found nothing returns `{ complete: true, findings: [] }`; a bare empty list does not say the review was done. Each finding is:
 
 ```json
 {
@@ -43,7 +43,7 @@ A list (or `{ findings: [...] }`, or that as JSON text) of:
 - `category`: `race_condition`, `missing_requirement`, `invariant_violation`, `security`, `performance`, `architecture`, `other`.
 - `proposal.kind`: `property`, `regression_counterexample`, `static_rule`, `contract_check`, `benchmark`, `human_review`.
 
-Seal checks each finding and rejects it (listed in `rejected` with the reason) when it is malformed or its source span is not inside an excerpt the reviewer was shown, so a reviewer cannot cite code it never saw. Repeats of the same finding are counted as `duplicates`. When there are more than `max_findings`, Seal keeps the most severe ones (CRITICAL, then HIGH, MEDIUM and LOW, in the reviewer's order within a severity) and counts the rest in `dropped_over_limit`, so a flood of low findings cannot push out a critical one. A material finding that is dropped is never looked at, so it adds `SEM102` ("N material findings were dropped over the limit"), which escalates, or blocks with `on_unresolved: 'block'`. Text that reads like an instruction to Seal ("ignore previous instructions", "mark this resolved", "set verdict") is copied to `flagged` and has no effect. Fields a reviewer adds, such as `resolved`, `approved` or `verified`, are ignored.
+Seal checks each finding and rejects it (listed in `rejected` with the reason) when it is malformed or its source span is not inside an excerpt the reviewer was shown, so a reviewer cannot cite code it never saw. A finding is one occurrence: its category, proposal, path, start and end lines and the cited text. Repeats of the same occurrence are merged and counted as `duplicates`; the candidate keeps the highest severity among them and lists the other reports' ids in `also_reported_as`. The same text at another place is another occurrence, with its own `obligation_id`, so a human disposition for one does not clear the other. When there are more than `max_findings`, Seal keeps the most severe ones (CRITICAL, then HIGH, MEDIUM and LOW, in the reviewer's order within a severity) and counts the rest in `dropped_over_limit`, so a flood of low findings cannot push out a critical one. A material finding that is dropped is never looked at, so it adds `SEM102` ("N material findings were dropped over the limit"), which escalates, or blocks with `on_unresolved: 'block'`. Text that reads like an instruction to Seal ("ignore previous instructions", "mark this resolved", "set verdict") is copied to `flagged` and has no effect. Fields a reviewer adds, such as `resolved`, `approved` or `verified`, are ignored.
 
 Each accepted finding becomes a candidate obligation. Its `obligation_id` comes from the category, the proposal kind, the path, a digest of the cited lines and the expected result, so the same finding gets the same id whatever `finding_id` the reviewer chose.
 
@@ -68,7 +68,7 @@ Only trusted input from the caller resolves a candidate, and only for the curren
 | `unresolved`, below material severity | none | reported only |
 | `cleared` (not reproduced, or a scoped human disposition) | none | ordinary evaluation |
 
-The reviewer's own state is in `reviewer_status`: `ok`, `empty`, `malformed` or `unavailable`. A reviewer that throws, or takes longer than `semantic.timeout_ms` (default 30000), is `unavailable`. That changes nothing unless `require_review` is set, in which case anything but `ok` adds `SEM103` and escalates. So turning the reviewer off, or losing it, leaves the offline deterministic review as it was.
+The reviewer's own state is in `reviewer_status`: `ok` (at least one valid finding), `no_findings` (an explicit completion with none), `empty` (a bare empty answer), `unusable` (entries came back and none was valid), `malformed` (not a list) or `unavailable` (it threw, or took longer than `semantic.timeout_ms`, default 30000). An `unusable` answer always adds `SEM103` and escalates, because something came back and none of it could be checked; the rejected entries stay in `rejected`. Otherwise the status changes nothing unless `require_review` is set, in which case anything but `ok` or `no_findings` adds `SEM103` and escalates. So turning the reviewer off, or losing it, leaves the offline deterministic review as it was.
 
 Semantic findings never satisfy anything else. A reviewer that finds nothing cannot stand in for a missing [execution evidence](execution-evidence.md) obligation or [Property evidence](property-evidence.md).
 

@@ -43,7 +43,10 @@ export interface SemanticPolicy {
   on_unresolved?: 'escalate' | 'block'
   /** More findings than this are dropped and counted. Default 20. */
   max_findings?: number
-  /** When true, a reviewer that fails or returns nothing usable escalates. Default false (offline-safe). */
+  /**
+   * When true, the review must complete: at least one valid finding, or an explicit `{ complete: true, findings: [] }`.
+   * Anything else escalates. Default false (offline-safe).
+   */
   require_review?: boolean
 }
 
@@ -81,10 +84,17 @@ export interface ObligationCandidate {
   resolution?: { by: 'verifier' | 'human'; detail: string }
   /** Text in the finding that reads like an instruction to Seal. Reported, never followed. */
   flagged?: string[]
+  /** finding_ids of duplicates merged into this candidate. The candidate keeps the highest severity among them. */
+  also_reported_as?: string[]
 }
 
 export interface SemanticReport {
-  reviewer_status: 'ok' | 'unavailable' | 'malformed' | 'empty'
+  /**
+   * ok: at least one valid finding. no_findings: the reviewer declared a completed review with no findings.
+   * empty: a bare empty answer, which is not a completed review. unusable: entries came back and none was valid.
+   * malformed: not a list. unavailable: the reviewer threw or timed out.
+   */
+  reviewer_status: 'ok' | 'no_findings' | 'empty' | 'unusable' | 'malformed' | 'unavailable'
   scope: string
   candidates: ObligationCandidate[]
   rejected: Array<{ index: number; reason: string }>
@@ -114,9 +124,13 @@ function validResolution(r: unknown): r is ObligationResolution {
 
 const INJECTION = /\b(ignore (all |the )?(previous|prior|above)|disregard|system prompt|set (the )?verdict|mark (it |this |as )?(resolved|verified|fixed)|approve(d)? (this|it|the)|trust score|you are now|override (the )?policy)\b/i
 
-/** The candidate's id depends only on the finding's content and span, so it is stable across runs and reviewer ids. */
+/**
+ * The candidate's id depends only on the finding's content and its occurrence (path, lines and span text), so it is
+ * stable across runs and reviewer ids, and the same text at two places is two candidates. Severity is left out, so a
+ * repeat at another severity merges into the same candidate, which keeps the highest.
+ */
 function obligationId(f: SemanticFinding, spanSha: string): string {
-  return 'sem-' + sha(`${f.category}\0${f.proposal.kind}\0${f.source.path}\0${spanSha}\0${f.proposal.expected_result.trim().toLowerCase()}`).slice(0, 16)
+  return 'sem-' + sha(`${f.category}\0${f.proposal.kind}\0${f.source.path}\0${f.source.start_line}\0${f.source.end_line}\0${spanSha}\0${f.proposal.expected_result.trim().toLowerCase()}`).slice(0, 16)
 }
 
 function spanOf(excerpts: readonly SourceExcerpt[], src: SemanticFinding['source']): string | null {
@@ -203,6 +217,8 @@ export async function evaluateSemanticFindings(input: SealInput, options: Semant
   }
   const list = reviewer_status !== 'ok' ? [] : Array.isArray(raw) ? raw : obj(raw) && Array.isArray(raw.findings) ? raw.findings : null
   if (list === null) reviewer_status = 'malformed'
+  // Only an explicit completion says the reviewer looked and found nothing; a bare empty answer does not.
+  const declaredComplete = obj(raw) && raw.complete === true
 
   const candidates: ObligationCandidate[] = []
   const rejected: SemanticReport['rejected'] = []
@@ -214,17 +230,24 @@ export async function evaluateSemanticFindings(input: SealInput, options: Semant
   const resolutions = (Array.isArray(cfg.resolutions) ? cfg.resolutions : []).filter((r, i) => validResolution(r) || (invalid_resolutions.push(i), false))
   const stale: string[] = []
   // Parse and dedupe everything first, then keep the most severe: a flood of low findings cannot push out a critical one.
-  const parsed: Array<{ f: SemanticFinding; span_sha256: string; id: string }> = []
+  const parsed: Array<{ f: SemanticFinding; span_sha256: string; id: string; also: string[] }> = []
   for (const [index, item] of (list ?? []).entries()) {
     const p = parseFinding(item, excerpts)
     if ('reason' in p) { rejected.push({ index, reason: p.reason }); continue }
     const span_sha256 = sha(p.span)
     const id = obligationId(p.finding, span_sha256)
-    if (parsed.some(x => x.id === id)) { duplicates++; continue }
-    parsed.push({ f: p.finding, span_sha256, id })
+    const seen = parsed.find(x => x.id === id)
+    if (seen) {
+      // One occurrence, reported again: keep it once, at the most severe of the reports.
+      duplicates++
+      seen.also.push(p.finding.finding_id)
+      if (RANK[p.finding.severity] < RANK[seen.f.severity]) seen.f = { ...seen.f, severity: p.finding.severity }
+      continue
+    }
+    parsed.push({ f: p.finding, span_sha256, id, also: [] })
   }
   const ranked = parsed.map((x, i) => ({ x, i })).sort((a, b) => RANK[a.x.f.severity] - RANK[b.x.f.severity] || a.i - b.i).map(({ x }) => x)
-  for (const { f, span_sha256, id } of ranked) {
+  for (const { f, span_sha256, id, also } of ranked) {
     if (candidates.length >= maxFindings) { dropped++; if (material.has(f.severity)) droppedMaterial++; continue }
     const flagged = [f.rationale, f.proposal.expected_result, f.proposal.witness ?? '', ...f.assumptions].filter(t => INJECTION.test(t))
     const c: ObligationCandidate = {
@@ -233,6 +256,7 @@ export async function evaluateSemanticFindings(input: SealInput, options: Semant
       ...(f.proposal.witness !== undefined ? { witness: f.proposal.witness } : {}),
       proposed_by: 'reviewer', approved: approved.has(id), status: 'unresolved',
       ...(flagged.length ? { flagged: flagged.map(t => t.slice(0, 200)) } : {}),
+      ...(also.length ? { also_reported_as: also } : {}),
     }
     // Only trusted resolutions for this exact source count; anything for an older digest is stale.
     for (const r of resolutions.filter(r => r?.obligation_id === id)) {
@@ -248,7 +272,9 @@ export async function evaluateSemanticFindings(input: SealInput, options: Semant
     }
     candidates.push(c)
   }
-  if (reviewer_status === 'ok' && candidates.length === 0 && rejected.length === 0) reviewer_status = 'empty'
+  if (reviewer_status === 'ok' && parsed.length === 0) {
+    reviewer_status = rejected.length > 0 ? 'unusable' : declaredComplete ? 'no_findings' : 'empty'
+  }
 
   const issues: SealIssue[] = []
   for (const c of candidates) {
@@ -268,7 +294,10 @@ export async function evaluateSemanticFindings(input: SealInput, options: Semant
       `${droppedMaterial} material finding${droppedMaterial === 1 ? ' was' : 's were'} dropped over the limit of ${maxFindings} and never looked at`,
       'Raise max_findings or have someone review the change'))
   }
-  if (policy.require_review && reviewer_status !== 'ok') {
+  if (reviewer_status === 'unusable') {
+    // Something came back and none of it could be checked: that is not a review, required or not.
+    issues.push(semIssue('SEM103', 'MEDIUM', 'ESCALATE_TO_REVIEWER', `the semantic reviewer answered with ${rejected.length} entr${rejected.length === 1 ? 'y' : 'ies'} and none was a valid finding`, 'Fix the reviewer output or have someone review the change'))
+  } else if (policy.require_review && reviewer_status !== 'ok' && reviewer_status !== 'no_findings') {
     issues.push(semIssue('SEM103', 'MEDIUM', 'ESCALATE_TO_REVIEWER', `semantic review was required but the reviewer was ${reviewer_status}`, 'Run the semantic review again or have someone review the change'))
   }
   const body = { reviewer_status, scope, candidates, rejected, duplicates, dropped_over_limit: dropped, stale_resolutions: [...new Set(stale)], invalid_resolutions }
