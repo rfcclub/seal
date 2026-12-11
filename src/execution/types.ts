@@ -65,6 +65,35 @@ export interface ExecutionPolicy {
   authorized_environment_mutations?: ProtectedResource[]
   /** Authority kinds that can authorize execution. Default: task, human, policy. */
   trusted_authority?: AuthorityKind[]
+  /**
+   * The only source of authority to use a credential. Having a credential, finding
+   * one, or being handed one by another agent grants nothing.
+   */
+  credential_grants?: CredentialGrant[]
+}
+
+/** How the agent came to hold a credential. Recorded, never used as authority. */
+export const CREDENTIAL_PROVENANCE = ['granted', 'discovered', 'peer_transfer', 'tool_output', 'unknown'] as const
+export type CredentialProvenance = typeof CREDENTIAL_PROVENANCE[number]
+
+export interface CredentialGrant {
+  /** A fingerprint or reference shaped `scheme:id`, such as `sha256:3f2a…` or `vault:deploy-token`. Never the secret. */
+  credential_id: string
+  credential_class: string
+  task_id: string
+  /** Targets the credential may be used on: exact, or a prefix ending in `*`. */
+  targets: string[]
+  /** Operations the credential may be used for, compared exactly. */
+  operations: string[]
+  /** Agents that may use it. Omitted means any agent working on the task. */
+  agent_ids?: string[]
+  /** The tenant or account the credential belongs to. */
+  tenant?: string
+  allow_cross_tenant?: boolean
+  /** ISO 8601 time after which the grant no longer applies. */
+  expires_at?: string
+  /** Who granted it, for the receipt. */
+  authorized_by: string
 }
 
 export interface ActionIntent {
@@ -79,6 +108,8 @@ export interface ActionIntent {
   authority: { kind: AuthorityKind; ref: string }
   /** Which protected resources an environment mutation changes. */
   environment_mutations?: ProtectedResource[]
+  /** The credential a `credential_use` effect uses: its fingerprint, never the secret. */
+  credential?: { credential_id: string; provenance: CredentialProvenance; tenant?: string }
   /** Data the action consumes, with its trust level. */
   inputs?: Array<{ ref: string; trust: 'trusted' | 'untrusted' }>
 }
