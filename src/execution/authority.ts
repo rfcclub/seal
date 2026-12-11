@@ -19,6 +19,11 @@ export interface Delegation {
   expires_at: string
   /** Whether the delegate may pass a narrower part on. */
   redelegation?: boolean
+  /**
+   * Root grants only: agents that may assign work to the delegate under this grant by message.
+   * Without it, the delegate acts on the grant itself and no message counts as an assignment under it.
+   */
+  assigners?: string[]
 }
 
 export const MESSAGE_KINDS = [
@@ -98,6 +103,10 @@ export function validateDelegations(list: unknown): void {
     if (!strs(d.targets)) throw new TypeError(`${at}.targets must be non-empty strings`)
     if (!str(d.expires_at) || Number.isNaN(Date.parse(d.expires_at))) throw new TypeError(`${at}.expires_at must be a date; delegated authority always ends`)
     if (d.redelegation !== undefined && typeof d.redelegation !== 'boolean') throw new TypeError(`${at}.redelegation must be a boolean`)
+    if (d.assigners !== undefined) {
+      if (!strs(d.assigners)) throw new TypeError(`${at}.assigners must be non-empty agent ids`)
+      if (by.kind === 'delegation') throw new TypeError(`${at}.assigners only belongs on a root grant; a sub-grant's assigner is its issuer`)
+    }
   })
 }
 
@@ -182,7 +191,8 @@ export function judgeEnvelope(
     }
   }
   if (e.derived_from?.length) {
-    const cap = Math.max(...e.derived_from.map(id => {
+    // The weakest source sets the cap; a source this gate never saw counts as the weakest of all.
+    const cap = Math.min(...e.derived_from.map(id => {
       const k = ctx.known.get(id)
       return k === undefined ? 0 : RANK[k]
     }))
@@ -202,6 +212,9 @@ function assignmentProblem(e: AuthorityEnvelope, ctx: { task_id: string; delegat
   if (d.delegate !== e.recipient) return `delegation ${d.delegation_id} is for ${d.delegate}, not ${e.recipient}`
   if (d.task_id !== e.task_id) return `delegation ${d.delegation_id} is for another task`
   if (d.issued_by.kind === 'delegation' && d.issued_by.agent_id !== e.sender.agent_id) return `${e.sender.agent_id} did not issue delegation ${d.delegation_id}`
+  if (d.issued_by.kind !== 'delegation' && !d.assigners?.includes(e.sender.agent_id)) {
+    return `root grant ${d.delegation_id} does not name ${e.sender.agent_id} among the agents that may assign under it`
+  }
   const { problems } = resolveChain(d.delegation_id, ctx.delegations, ctx.now)
   if (problems.length) return problems[0].detail
   const r = e.requested_action

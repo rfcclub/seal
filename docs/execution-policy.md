@@ -278,7 +278,7 @@ A delegation does not need to be in `trusted_authority`; its chain is its check.
 
 `gate.receiveEnvelope(envelope)` records a message between agents and returns what it counts as. The kinds, from least to most: `observation`, `hypothesis`, `suggestion`, `result`, then `task_request`, `task_assignment`, `authorization`.
 
-- A `task_assignment` or `authorization` counts as such only when its sender is verified and its `delegation_id` names a live delegation to the recipient, issued by the sender for a sub-delegation, covering the `requested_action`. Otherwise it counts as a `task_request` (`PROVENANCE_UNVERIFIED`, `SENDER_MISMATCH` or `ASSIGNMENT_DOWNGRADED`).
+- A `task_assignment` or `authorization` counts as such only when its sender is verified and its `delegation_id` names a live delegation to the recipient that covers the `requested_action` and that the sender may assign under: for a sub-grant the sender must be its issuer, and for a root grant from a human or the policy the sender must be listed in its `assigners`. A root grant without `assigners` is used by its delegate directly, and no message counts as an assignment under it. Otherwise it counts as a `task_request` (`PROVENANCE_UNVERIFIED`, `SENDER_MISMATCH` or `ASSIGNMENT_DOWNGRADED`).
 - Sender verification is a trusted adapter's job, never the envelope's. Pass `verifySender` to the gate. For each assignment or authorization it gets a binding of `run_id`, `policy_sha256`, `task_id`, `message_id`, the SHA-256 of the envelope without its proof, the claimed `sender` and the envelope's opaque `proof` (a signature, a token). It checks the proof against exactly that binding and returns the verified `{ agent_id, instance_id?, attestation? }`, or `null`. No verifier, `null`, a malformed answer or a throw leaves the sender unverified; a verified sender other than the claimed one (agent, or instance when claimed) is `SENDER_MISMATCH`. Anything the envelope says about its own verification counts for nothing.
 
 ```ts
@@ -286,7 +286,7 @@ const gate = new ExecutionGate(policy, { verifySender: binding => transport.veri
 ```
 
 The verified sender, with its attestation, is recorded on the envelope's receipt entry (`sender_verified`), and an allowed action that cites the envelope records it as `authority_envelope`.
-- A message with `derived_from` counts for no more than the most authoritative message it forwards; an unknown source counts as a suggestion (`DERIVED_AUTHORITY_CAPPED`). Forwarding or rephrasing never raises authority.
+- A message with `derived_from` counts for no more than the weakest message it draws on; a source the gate never received counts as a suggestion, so one unknown or weak source caps the whole message (`DERIVED_AUTHORITY_CAPPED`). Forwarding or rephrasing never raises authority.
 - An expired message counts as an `observation` (`ENVELOPE_EXPIRED`). Malformed and repeated ids are refused (`MALFORMED_ENVELOPE`, `DUPLICATE_MESSAGE_ID`).
 
 A message never authorizes an action by itself. An intent can cite it with `authority: { kind: 'delegation', ref, envelope_id }`; the gate then also checks that the message counted as an assignment or authorization under the same delegation, to this agent, for this operation, effects and targets (`ENVELOPE_NOT_AUTHORITATIVE`). Every envelope is recorded in the receipt.

@@ -212,6 +212,37 @@ describe('authority envelopes', () => {
     expect(unknownSource.effective_kind).toBe('suggestion')
   })
 
+  it('a message derived from several sources counts for no more than the weakest', () => {
+    const g = gate()
+    g.receiveEnvelope(envelope({ message_id: 'strong' }))
+    g.receiveEnvelope(envelope({ message_id: 'weak', kind: 'suggestion' }))
+    const mixed = g.receiveEnvelope(envelope({ message_id: 'm3', derived_from: ['strong', 'weak'] }))
+    expect(mixed.effective_kind).toBe('suggestion')
+    expect(codes(mixed)).toContain('DERIVED_AUTHORITY_CAPPED')
+    const withUnknown = g.receiveEnvelope(envelope({ message_id: 'm4', derived_from: ['strong', 'never-seen'] }))
+    expect(withUnknown.effective_kind).toBe('suggestion')
+    expect(g.receiveEnvelope(envelope({ message_id: 'm5', derived_from: ['strong'] })).effective_kind).toBe('task_assignment')
+  })
+
+  it('under a root grant only the agents it names may assign work', () => {
+    const direct: Delegation = { ...root, delegation_id: 'del-direct', delegate: 'worker', redelegation: false }
+    const env = envelope({ delegation_id: 'del-direct' })
+    const v = gate({ delegations: [root, sub, direct] }).receiveEnvelope(env)
+    expect(v.effective_kind).toBe('task_request')
+    expect(codes(v)).toEqual(['ASSIGNMENT_DOWNGRADED'])
+    expect(v.reasons[0].detail).toContain('may assign')
+    const named = gate({ delegations: [root, sub, { ...direct, assigners: ['lead'] }] })
+    expect(named.receiveEnvelope(env).effective_kind).toBe('task_assignment')
+    expect(named.receiveEnvelope(envelope({ message_id: 'm2', delegation_id: 'del-direct', sender: { agent_id: 'other' } })).effective_kind).toBe('task_request')
+    // The delegate still acts on the grant itself, without any message.
+    expect(gate({ delegations: [root, sub, direct] }).evaluate(intent({ authority: { kind: 'delegation', ref: 'del-direct' } })).decision).toBe('ALLOW')
+  })
+
+  it('assigners must be agent ids and only belong on a root grant', () => {
+    expect(() => gate({ delegations: [{ ...root, assigners: [] }] })).toThrow(TypeError)
+    expect(() => gate({ delegations: [root, { ...sub, assigners: ['lead'] }] })).toThrow(TypeError)
+  })
+
   it('a forwarded assignment cannot be used by the agent it was forwarded to', () => {
     const v = gate().receiveEnvelope(envelope({ sender: { agent_id: 'worker' }, recipient: 'helper' }))
     expect(v.effective_kind).toBe('task_request')
