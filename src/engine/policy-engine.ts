@@ -1,6 +1,7 @@
 import { changedText } from '../detectors/diff-lines.js'
 import { skipForAllRules, skipForWordingRules } from '../detectors/file-kinds.js'
 import { isMandatoryExecutionFinding } from '../execution-evidence/contract.js'
+import { isForcingSemanticFinding } from '../semantic/obligations.js'
 import { SealIssue, SealInput, LLMSignals, Verdict, RiskLevel, maxVerdict, makeIssue, normalizeVerdict } from '../types.js'
 
 // AX501: destructive commands — requires word boundary only before, not after (/ is non-word)
@@ -53,7 +54,8 @@ export class PolicyEngine {
 
     // Issue #20: mandatory execution evidence is the same kind of hard gate. A noisy or
     // incomparable benchmark escalates; every other problem blocks.
-    const execution = all_findings.filter(isMandatoryExecutionFinding)
+    // Issue #21: semantic findings resolved by trusted results, or left unresolved under policy.
+    const execution = all_findings.filter(f => isMandatoryExecutionFinding(f) || isForcingSemanticFinding(f))
     if (execution.some(f => f.required_verdict === 'BLOCK')) verdict = 'BLOCK'
     else if (execution.length) verdict = maxVerdict(verdict, 'ESCALATE_TO_REVIEWER')
 

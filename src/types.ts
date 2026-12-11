@@ -1,5 +1,6 @@
 import type { AdjudicationReport } from './engine/adjudicator.js'
 import type { ExecutionEvidenceReport } from './execution-evidence/contract.js'
+import type { SemanticReport } from './semantic/obligations.js'
 import type { TestReportInput } from './reports/test-reports.js'
 export type ArtifactType = 'llm_response' | 'code_diff' | 'test_plan' | 'design' | 'migration' | 'plan_review'
 export type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'
@@ -221,6 +222,8 @@ export interface SealVerdict {
   adjudication?: AdjudicationReport
   /** Issue #20: strict mode reports each execution obligation; heuristic mode says the logs were only read as text. */
   execution_evidence?: ExecutionEvidenceReport
+  /** Issue #21: candidate obligations from the optional semantic reviewer and how each was resolved. */
+  semantic_review?: SemanticReport
 }
 
 export interface SealExtension {

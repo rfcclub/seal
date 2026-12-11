@@ -103,6 +103,9 @@ A fourth group, "completeness" ("fully implemented", "fully tested/working/funct
 | `EX104` | as `EX101` | none; forces `BLOCK` | A regression obligation is not shown: another test ran, the revisions differ, a run lacks its own binding, the two runs differ in anything but the source tree, the test passed on the baseline, or the baseline failed by compilation, timeout, infrastructure or another cause instead of an assertion. (run) |
 | `EX105` | as `EX101` | none; forces `BLOCK` | A benchmark is worse than its threshold even at the better end of the 95% interval. (run) |
 | `EX106` | MEDIUM (LOW for an optional obligation) | none; forces `ESCALATE_TO_REVIEWER` | A benchmark cannot be judged: too few repetitions, too noisy, another metric or workload, or a 95% interval that straddles the threshold. (run) |
+| `SEM101` | HIGH, blocking | none; forces `BLOCK` | A semantic finding whose approved obligation a trusted verifier reproduced on the current source. See [Semantic obligations](semantic-obligations.md). (run) |
+| `SEM102` | MEDIUM (HIGH with `on_unresolved: block`) | none; forces `ESCALATE_TO_REVIEWER` or `BLOCK` | A material semantic finding with no trusted resolution for the current source. (run) |
+| `SEM103` | MEDIUM | none; forces `ESCALATE_TO_REVIEWER` | `require_review` is set and the semantic reviewer was unavailable, malformed or returned nothing usable. (run) |
 
 ## Policy rules (code mode)
 

@@ -23,6 +23,7 @@ import { evaluatePropertyEvidence, type PropertyReviewOptions } from './property
 import { reviewWithAdjudicator, type AdjudicatorAdapter, type WithAdjudicatorOptions, type CoreInternal } from './engine/adjudicator.js'
 import type { TestReportAttestor } from './reports/test-reports.js'
 import { evaluateExecutionEvidence, type ExecutionEvidenceOptions } from './execution-evidence/contract.js'
+import { evaluateSemanticFindings, type SemanticOptions } from './semantic/obligations.js'
 
 /** Options from the calling application, separate from the reviewed input. */
 export interface ReviewOptions extends PropertyReviewOptions {
@@ -123,7 +124,7 @@ export const Seal = {
     adjudicatorOptions = { mode: opts?.mode ?? 'always', applyDismissals: opts?.applyDismissals === true }
   },
 
-  async review(rawInput: Partial<SealInput>, options: ReviewOptions & ExecutionEvidenceOptions = {}): Promise<SealVerdict> {
+  async review(rawInput: Partial<SealInput>, options: ReviewOptions & ExecutionEvidenceOptions & SemanticOptions = {}): Promise<SealVerdict> {
     // Step 1: Normalize input
     const input = InputNormalizer.normalize(rawInput)
 
@@ -136,7 +137,7 @@ export const Seal = {
     return reviewWithAdjudicator(input, adjudicator, adjudicatorOptions, (i, internal) => Seal[CORE](i, options, internal), recordTrust)
   },
 
-  async [CORE](input: SealInput, options: ReviewOptions & ExecutionEvidenceOptions, internal: CoreInternal): Promise<SealVerdict> {
+  async [CORE](input: SealInput, options: ReviewOptions & ExecutionEvidenceOptions & SemanticOptions, internal: CoreInternal): Promise<SealVerdict> {
     // Step 1b: Capture pre-flight hash for pipeline integrity
     const preflightHash = CitationVerifier.computeHash(input.output + input.evidence.diff)
 
@@ -236,11 +237,14 @@ export const Seal = {
       return (cache.get(key) as Promise<T>).then(r => structuredClone(r))
     }
     const execution = await once('execution', () => evaluateExecutionEvidence(input, options))
+    // Issue #21: untrusted semantic findings become candidate obligations; only trusted results resolve them.
+    const semantic = await once('semantic', () => evaluateSemanticFindings(input, options))
 
     // Collect all detector findings
     const allDetectorFindings: SealIssue[] = [
       ...await evaluatePropertyEvidence(input, options),
       ...execution.issues,
+      ...semantic.issues,
       ...evidenceIssues,
       ...gapResult.issues,
       ...specDetectorResult.issues,
@@ -460,7 +464,11 @@ export const Seal = {
       fabricated_evidence: fabricatedEvidenceFormatted,
       trust_memory_summary: (trustMemory && agentId && internal.recordTrust !== false) ? trustMemory.getSummary(agentId) : undefined,
     })
-    return execution.report ? { ...formatted, execution_evidence: execution.report } : formatted
+    return {
+      ...formatted,
+      ...(execution.report ? { execution_evidence: execution.report } : {}),
+      ...(semantic.report ? { semantic_review: semantic.report } : {}),
+    }
   },
 }
 
@@ -486,3 +494,4 @@ export type {
 export * from './workflow/api-trace.js'
 export * from './execution-evidence/contract.js'
 export * from './harness-security/pack.js'
+export * from './semantic/obligations.js'
