@@ -144,12 +144,16 @@ export interface DiffRow {
 /**
  * Every row of a text that may carry unified diffs among prose (a commit message followed by
  * `git show`, a description with a pasted diff), split into prose, headers and hunk lines.
- * `unified` is false when no "@@" hunk header was found; callers then read the text whole.
+ * `unified` is false when no "@@" hunk header was found, or when a row that cannot be a hunk line
+ * appears before a hunk's declared line counts are used up (a truncated or hand-edited paste
+ * followed by prose): the rows after a cut-short hunk cannot be told apart from context, so
+ * callers then read the text whole (fail closed).
  */
 export function splitDiffRows(text: string): { unified: boolean; rows: DiffRow[] } {
   const rows = text.split(/\r?\n/)
   const out: DiffRow[] = []
   let unified = false
+  let malformed = false
   let state: 'prose' | 'header' | 'hunk' = 'prose'
   let file: string | undefined
   let oldPath: string | undefined
@@ -159,6 +163,12 @@ export function splitDiffRows(text: string): { unified: boolean; rows: DiffRow[]
   let newLeft = 0
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]!
+    // A hunk line starts with '+', '-', ' ' or '\\'; an empty row is an unchanged empty line whose
+    // leading space was stripped. Anything else means the hunk was cut short.
+    if (state === 'hunk' && !(row === '' || /^[+\- \\]/.test(row))) {
+      malformed = true
+      state = 'prose'
+    }
     if (state === 'hunk') {
       if (row.startsWith('+')) {
         out.push({ kind: 'added', text: row.slice(1), row: i, file, line: newLine++ })
@@ -213,7 +223,9 @@ export function splitDiffRows(text: string): { unified: boolean; rows: DiffRow[]
     state = 'prose'
     out.push({ kind: 'prose', text: row, row: i })
   }
-  return { unified, rows: out }
+  // A text that ends inside a hunk is not marked malformed: nothing follows that could be hidden as
+  // context, and input normalisation trims the trailing whitespace-only context rows of a diff.
+  return { unified: unified && !malformed, rows: out }
 }
 
 /**

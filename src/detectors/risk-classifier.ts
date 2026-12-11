@@ -139,15 +139,17 @@ function scanHigh(text: string, source: RiskMatch['source'], scope: string[] | u
 }
 
 /**
- * The text the CRITICAL and MEDIUM patterns read (issue #30): prose outside any unified diff, the
- * diff's added lines and its removed non-comment lines, the same lines the HIGH pattern reads.
- * Unchanged context and headers are dropped. Text with no "@@" hunk header is read whole.
+ * The text the CRITICAL and MEDIUM patterns read (issue #30): prose outside any unified diff and
+ * the diff's added and removed lines. Unchanged context and headers are dropped. Every removed
+ * line is kept: a comment-prefix check cannot tell a removed comment from removed code such as a
+ * generator method (`*billing()`) or a private field (`#session`). Text with no "@@" hunk header,
+ * or with a hunk cut short, is read whole.
  */
 function riskText(text: string): string {
   const { unified, rows } = splitDiffRows(text)
   if (!unified) return text
   return rows
-    .filter(r => r.kind === 'prose' || r.kind === 'added' || (r.kind === 'removed' && !COMMENT_LINE.test(r.text)))
+    .filter(r => r.kind === 'prose' || r.kind === 'added' || r.kind === 'removed')
     .map(r => r.text)
     .join('\n')
 }

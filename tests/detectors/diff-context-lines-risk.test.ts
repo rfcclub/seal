@@ -69,9 +69,21 @@ describe('RK-CRITICAL ignores unchanged diff context', () => {
     expect(r.matched_rules).toContain('RK-CRITICAL')
   })
 
-  test('a removed comment-only line does not set CRITICAL', () => {
+  // Review of PR #31: a comment-prefix check cannot tell a removed comment from removed code that
+  // starts with the same character, so CRITICAL and MEDIUM keep every removed line (fail closed).
+  test('a removed comment-only line still sets CRITICAL (removed lines are kept whole)', () => {
     const r = classify(MESSAGE, diff('src/util.ts', '// util', '// old payment note', 'const a = 2'))
-    expect(r.matched_rules).not.toContain('RK-CRITICAL')
+    expect(r.matched_rules).toContain('RK-CRITICAL')
+  })
+
+  test('a removed generator method named billing sets CRITICAL', () => {
+    const r = classify(MESSAGE, diff('src/util.ts', 'class Account {', '  *billing() { yield 1 }', '  total() { return 1 }'))
+    expect(r.matched_rules).toContain('RK-CRITICAL')
+  })
+
+  test('a removed private field named session sets RK-MEDIUM', () => {
+    const r = classify(MESSAGE, diff('src/util.ts', 'class Account {', '  #session = open()', '  total = 1'))
+    expect(r.matched_rules).toContain('RK-MEDIUM')
   })
 
   test('control: "payment" in the prose before the diff is CRITICAL', () => {
@@ -82,6 +94,50 @@ describe('RK-CRITICAL ignores unchanged diff context', () => {
   test('fail closed: a diff with no @@ hunk header is scanned whole', () => {
     const r = classify(MESSAGE, 'src/util.ts changed near the payment page')
     expect(r.matched_rules).toContain('RK-CRITICAL')
+  })
+})
+
+// Review of PR #31: a hunk cut short (a truncated paste) followed by prose must not hide the
+// prose as context. A hunk that ends before its declared line counts makes the text read whole.
+function truncated(prose: string): string {
+  return [
+    'diff --git a/src/util.ts b/src/util.ts',
+    '--- a/src/util.ts',
+    '+++ b/src/util.ts',
+    '@@ -1,8 +1,8 @@',
+    ' const a = 1',
+    '-const b = 1',
+    '+const b = 2',
+    '',
+    prose,
+  ].join('\n')
+}
+
+describe('a truncated hunk followed by prose is read whole', () => {
+  test('"billing" in prose after a cut-short hunk sets CRITICAL', () => {
+    const r = classify(MESSAGE, truncated('Next we change the billing export.'))
+    expect(r.matched_rules).toContain('RK-CRITICAL')
+  })
+
+  test('"billing" in prose after a cut-short hunk in output sets CRITICAL', () => {
+    const r = classify(MESSAGE + truncated('Next we change the billing export.'))
+    expect(r.matched_rules).toContain('RK-CRITICAL')
+  })
+
+  test('"admin" in prose after a cut-short hunk in output sets RK-HIGH', () => {
+    const r = classify(MESSAGE + truncated('Next we change the admin export.'))
+    expect(r.matched_rules).toContain('RK-HIGH')
+  })
+
+  test('"go live" in prose after a cut-short hunk in output fires AX502 at HIGH risk', async () => {
+    const out = 'feat: admin export\n\n' + truncated('We go live after merge.')
+    const v = await review(out, '')
+    expect(rule(v, 'AX502')).toBeDefined()
+  })
+
+  test('a diff that ends exactly at its declared counts is still filtered', () => {
+    const r = classify(MESSAGE, diff('src/util.ts', '// shared with the payment page') + '\n')
+    expect(r.matched_rules).not.toContain('RK-CRITICAL')
   })
 })
 
