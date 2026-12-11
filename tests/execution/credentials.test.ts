@@ -115,4 +115,24 @@ describe('credential authorization', () => {
     const plain = gate({ policy_id: 'p', version: '1', task_id: 'T-9', allowed_effects: ['external_write'] })
     expect(plain.evaluate(intent({ effects: ['external_write'], credential: undefined })).decision).toBe('ALLOW')
   })
+  it('a credential use with no concrete target is an input error, never an empty scope match', () => {
+    for (const targets of [[], ['https://api.example.com/deploy*']]) {
+      const d = gate().evaluate(intent({ targets }))
+      expect(d.decision).toBe('DENY')
+      expect(d.reasons.map(r => r.code)).toEqual(['MALFORMED_INTENT'])
+    }
+  })
+
+  it('grant order does not change the verdict when grants differ only by tenant', () => {
+    const base = policy.credential_grants![0]
+    const grants = [{ ...base, tenant: 'globex' }, { ...base, tenant: 'acme' }]
+    for (const order of [grants, [...grants].reverse()]) {
+      const g = gate({ ...policy, credential_grants: order })
+      expect(g.evaluate(intent()).decision).toBe('ALLOW')
+      const other = g.evaluate(intent({ action_id: 'c2', credential: { credential_id: FP, provenance: 'granted', tenant: 'initech' } }))
+      expect(other.reasons.map(r => r.code)).toEqual(['CREDENTIAL_CROSS_TENANT'])
+      // the cross-tenant denial must not block the tenant that is granted
+      expect(g.evaluate(intent({ action_id: 'c3' })).decision).toBe('ALLOW')
+    }
+  })
 })

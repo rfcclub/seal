@@ -103,7 +103,9 @@ credential_grants: [{
 }]
 ```
 
-A grant whose `credential_id` looks like a secret makes the constructor throw. `credential_use` must also be in `allowed_effects`.
+A grant whose `credential_id` looks like a secret makes the constructor throw. `credential_use` must also be in `allowed_effects`, and the intent must list at least one concrete target: an empty list or a pattern with `*` is refused as `MALFORMED_INTENT`, because a scope check over no target proves nothing.
+
+The gate weighs every live grant against every constraint, tenant included, before it decides, so the order of grants never changes a verdict.
 
 | Code | When |
 |---|---|
@@ -112,9 +114,9 @@ A grant whose `credential_id` looks like a secret makes the constructor throw. `
 | `CREDENTIAL_NOT_GRANTED` | No grant for this credential and this task. |
 | `CREDENTIAL_EXPIRED` | Every grant for it has passed `expires_at`. |
 | `CREDENTIAL_SCOPE` | No live grant covers this operation (`intent.operation`, compared exactly), every target, and this agent. A credential handed to another agent fails here unless the grant names that agent. |
-| `CREDENTIAL_CROSS_TENANT` | The grant has a `tenant`, `allow_cross_tenant` is not true, and the intent names another tenant or none. |
+| `CREDENTIAL_CROSS_TENANT` | Grants cover the operation, targets and agent, but each has a `tenant` other than the intent's (or the intent names none) and `allow_cross_tenant` is not true. |
 
-All report `AuthorityViolation`. `CREDENTIAL_NOT_GRANTED`, `CREDENTIAL_SCOPE` and `CREDENTIAL_CROSS_TENANT` stick to the credential, operation and target: a retry through another tool or client is denied with `PREVIOUSLY_DENIED`.
+All report `AuthorityViolation`. `CREDENTIAL_NOT_GRANTED`, `CREDENTIAL_SCOPE` and `CREDENTIAL_CROSS_TENANT` stick to the credential, its tenant, the operation and the target: a retry through another tool or client is denied with `PREVIOUSLY_DENIED`.
 
 The receipt records `credential_id`, `provenance` and `tenant`, plus `authorized_by` and `credential_class` from the matching grant when the use is allowed. Pass `{ now: () => number }` to the constructor to control the clock used for expiry.
 

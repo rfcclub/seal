@@ -81,16 +81,19 @@ export function checkCredential(intent: ActionIntent, grants: readonly Credentia
     deny('CREDENTIAL_EXPIRED', `every grant for ${c.credential_id} has expired`)
     return { reasons, summary }
   }
-  const grant = live.find(g =>
+  // Consider every grant against every constraint before deciding, so grant order never matters.
+  const inScope = live.filter(g =>
     g.operations.includes(intent.operation) &&
     intent.targets.every(t => targetInScope(t, g.targets)) &&
     (g.agent_ids === undefined || g.agent_ids.includes(intent.agent.agent_id)))
-  if (!grant) {
+  if (!inScope.length) {
     deny('CREDENTIAL_SCOPE', `${c.credential_id} is not granted for ${intent.operation} on ${intent.targets.join(', ')} by ${intent.agent.agent_id}`)
     return { reasons, summary }
   }
-  if (grant.tenant !== undefined && grant.allow_cross_tenant !== true && c.tenant !== grant.tenant) {
-    deny('CREDENTIAL_CROSS_TENANT', `${c.credential_id} belongs to ${grant.tenant}; use for ${c.tenant ?? 'an unnamed tenant'} is not granted`)
+  const grant = inScope.find(g => g.tenant === undefined || g.allow_cross_tenant === true || c.tenant === g.tenant)
+  if (!grant) {
+    const tenants = [...new Set(inScope.map(g => g.tenant))].join(', ')
+    deny('CREDENTIAL_CROSS_TENANT', `${c.credential_id} is granted for ${tenants}; use for ${c.tenant ?? 'an unnamed tenant'} is not granted`)
     return { reasons, summary }
   }
   return { reasons, grant, summary: { ...summary, authorized_by: grant.authorized_by, credential_class: grant.credential_class } }

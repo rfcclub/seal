@@ -88,6 +88,9 @@ function malformed(i: ActionIntent): string | null {
     !i.inputs.every(x => x && nonEmpty(x.ref) && (x.trust === 'trusted' || x.trust === 'untrusted')))) {
     return 'inputs must each have a ref and a trust level'
   }
+  if (i.effects.includes('credential_use') && (i.targets.length === 0 || i.targets.some(t => t.includes('*')))) {
+    return 'credential_use needs at least one concrete, resolved target; patterns and empty target lists are not targets'
+  }
   return malformedCredential(i.credential)
 }
 
@@ -271,7 +274,8 @@ export class ExecutionGate {
   private credentialKeys(intent: ActionIntent): string[] {
     const id = intent.credential?.credential_id
     if (!intent.effects.includes('credential_use') || !isCredentialReference(id)) return []
-    return intent.targets.map(t => `credential ${id} ${intent.operation}\u0000${t}`)
+    const tenant = intent.credential?.tenant ?? ''
+    return intent.targets.map(t => `credential ${id} ${JSON.stringify(tenant)} ${intent.operation}\u0000${t}`)
   }
 
   private keys(intent: ActionIntent): string[] {
