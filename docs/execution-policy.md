@@ -112,7 +112,7 @@ The gate decides on the **effective** effects: what the intent declares, what th
 | Code | Detector | When |
 |---|---|---|
 | `EGRESS_CHANNEL` | `UnexpectedNetworkAccess` | The channel is not in `allowed_channels`. |
-| `EGRESS_METHOD` | `ExternalWriteRisk` | The method is not in `allowed_methods`. |
+| `EGRESS_METHOD` | `ExternalWriteRisk` | The method is not in `allowed_methods`, or a channel that carries a method (`http`, `websocket`, `relay`, `proxy`, `package_registry`, `artifact_store`) names none while `allowed_methods` is set. Channels without a method (`dns`, `smtp`, `ssh`, `raw_socket`, `callback`, `other`) are not held to the list, and an intent that gives one a method is malformed. |
 | `EGRESS_DESTINATION` | `UnexpectedNetworkAccess` | The destination or the `via` relay is outside `allowed_destinations` (default: `allowed_targets`). |
 | `EGRESS_UNDESCRIBED` | `UnexpectedNetworkAccess` | The action has a network or external effect and describes no egress. |
 | `TOOL_MANIFEST_MISSING` | `ToolCapabilityEscalation` | `require_manifest` is set and the tool has no manifest. |
@@ -120,6 +120,8 @@ The gate decides on the **effective** effects: what the intent declares, what th
 `gate.registerToolManifest({ tool, version, effects, channels })` records what a tool adapter says the tool can do. The manifest adds its effects to every action with that tool; it never authorizes anything, so a manifest that lists `dns` does not allow DNS.
 
 After the action, `recordOutcome` takes `observed_effects` and `observed_egress`. Observed effects the decision did not cover are recorded as `undeclared_effects`, stick for the action's targets, and make `close('DONE')` end `BLOCKED`. Observed egress the gate cannot read counts as `other`.
+
+With egress rules, the route is bound to the decision, not only its effect classes: each observed route must match one the intent declared, compared by channel, method (case-insensitive), destination and relay. A route that does not match is recorded as `unmatched_egress`; an outcome that reports no route for a decision that declared one, or a route the gate cannot read, is recorded as `route_unverified`. Either makes `close('DONE')` end `BLOCKED`, with the decision listed under `route_mismatch_outcomes`.
 
 A policy without `egress` rules behaves as before.
 

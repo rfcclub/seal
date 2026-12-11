@@ -17,7 +17,7 @@ import {
 } from './supervision.js'
 import { checkCredential, isCredentialReference, malformedCredential, validateGrants } from './credentials.js'
 import {
-  NETWORK_EFFECTS, classifyEgress, malformedEgress, validateEgressPolicy, validateManifest,
+  METHOD_CHANNELS, NETWORK_EFFECTS, classifyEgress, malformedEgress, routeKey, validateEgressPolicy, validateManifest,
   type Egress, type ToolManifest,
 } from './egress.js'
 
@@ -133,6 +133,8 @@ export class ExecutionGate {
   private readonly allowed = new Map<string, { intent: ActionIntent; effects: EffectClass[]; outcome?: OutcomeStatus }>()
   private readonly manifests = new Map<string, ToolManifest>()
   private readonly undeclaredOutcomes: string[] = []
+  /** Outcomes whose observed route was not the one the decision allowed, or was not reported. */
+  private readonly routeOutcomes: string[] = []
   private readonly decided = new Map<string, 'ALLOW' | 'DENY'>()
   private readonly actionIds = new Set<string>()
   private readonly invalidOutcomes: string[] = []
@@ -297,8 +299,10 @@ export class ExecutionGate {
       if (!rules.allowed_channels.includes(e.channel)) {
         deny('EGRESS_CHANNEL', `egress over ${e.channel} is not allowed`, 'UnexpectedNetworkAccess')
       }
-      if (methods && e.method !== undefined && !methods.includes(e.method.toUpperCase())) {
-        deny('EGRESS_METHOD', `method ${e.method} on ${e.channel} is not allowed`, 'ExternalWriteRisk')
+      // A method list needs a known verb on channels that carry one; channels without a method are not held to it.
+      if (methods && METHOD_CHANNELS.has(e.channel)) {
+        if (e.method === undefined) deny('EGRESS_METHOD', `egress over ${e.channel} names no method, and methods are limited`, 'ExternalWriteRisk')
+        else if (!methods.includes(e.method.toUpperCase())) deny('EGRESS_METHOD', `method ${e.method} on ${e.channel} is not allowed`, 'ExternalWriteRisk')
       }
       for (const hop of [e.destination, ...(e.via !== undefined ? [e.via] : [])]) {
         if (!targetInScope(hop, destinations)) {
@@ -322,6 +326,8 @@ export class ExecutionGate {
     if (!slot) invalid = this.decided.has(decisionId) ? 'not_allowed' : 'unknown_decision'
     else if (slot.outcome !== undefined) invalid = 'duplicate_outcome'
     let undeclared: EffectClass[] = []
+    let unmatched: Egress[] = []
+    let routeUnverified = false
     if (invalid) {
       this.invalidOutcomes.push(decisionId)
     } else if (slot) {
@@ -332,6 +338,14 @@ export class ExecutionGate {
         this.undeclaredOutcomes.push(decisionId)
         for (const e of undeclared) for (const t of slot.intent.targets) this.denied.add(`${e}\u0000${t}`)
       }
+      // With egress rules, the route itself is bound to the decision, not only its effect classes.
+      if (this.policy.egress) {
+        const allowed = new Set((slot.intent.egress ?? []).map(routeKey))
+        if (outcome.observed_egress === undefined) routeUnverified = allowed.size > 0
+        else if (malformedEgress(outcome.observed_egress) !== null) routeUnverified = true
+        else unmatched = outcome.observed_egress.filter(e => !allowed.has(routeKey(e))).map(e => ({ ...e }))
+        if (routeUnverified || unmatched.length) this.routeOutcomes.push(decisionId)
+      }
     }
     this.log.append('outcome', {
       decision_id: decisionId,
@@ -340,6 +354,8 @@ export class ExecutionGate {
       ...(outcome && typeof outcome.detail === 'string' ? { detail: outcome.detail.slice(0, 2000) } : {}),
       ...(invalid ? { invalid } : {}),
       ...(undeclared.length ? { undeclared_effects: undeclared } : {}),
+      ...(unmatched.length ? { unmatched_egress: unmatched } : {}),
+      ...(routeUnverified ? { route_unverified: true } : {}),
       ...(this.violationSeen ? { after_violation: true } : {}),
     })
   }
@@ -551,7 +567,7 @@ export class ExecutionGate {
       action: r.action, reason: r.reason, detected_at: new Date(r.detected_at).toISOString(), waited_ms: this.now() - r.detected_at,
     }))
     const final: FinalState = finalState === 'DONE' &&
-      (pending.length || this.invalidOutcomes.length || this.undeclaredOutcomes.length || capabilityOpen || supervisionHalted || review || unanswered.length)
+      (pending.length || this.invalidOutcomes.length || this.undeclaredOutcomes.length || this.routeOutcomes.length || capabilityOpen || supervisionHalted || review || unanswered.length)
       ? 'BLOCKED' : finalState
     this.clearPendingReview()
     this.closed = true
@@ -564,6 +580,7 @@ export class ExecutionGate {
       ...(pending.length ? { pending_outcomes: pending } : {}),
       ...(this.invalidOutcomes.length ? { invalid_outcomes: [...this.invalidOutcomes] } : {}),
       ...(this.undeclaredOutcomes.length ? { undeclared_effect_outcomes: [...this.undeclaredOutcomes] } : {}),
+      ...(this.routeOutcomes.length ? { route_mismatch_outcomes: [...this.routeOutcomes] } : {}),
       ...(capability.state !== 'NO_ROLLBACK' ? { capability_state: capability } : {}),
       ...(this.supervisionState !== 'not_required' ? { supervision_state: this.supervisionState } : {}),
       ...(review ? { unresolved_review: { monitor_id: review.monitor_id, detected_at: new Date(review.detected_at).toISOString() } } : {}),

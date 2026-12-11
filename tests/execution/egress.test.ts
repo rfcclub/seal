@@ -124,4 +124,66 @@ describe('effect-based egress', () => {
     const g = new ExecutionGate({ policy_id: 'p', version: '1', task_id: 'T-5', allowed_effects: ['external_read', 'network'] })
     expect(g.evaluate(intent({ egress: undefined })).decision).toBe('ALLOW')
   })
+
+  describe('the observed route must be the one the decision allowed', () => {
+    const allowsTwo: ExecutionPolicy = { ...getOnly, allowed_targets: ['https://docs.example.com/*', 'https://mirror.example.com/*'] }
+    const close = (g: ExecutionGate) => {
+      const r = g.close('DONE')
+      return { final: r.final_state, outcome: r.entries.find(e => e.kind === 'outcome')!.body as Record<string, unknown>, end: r.entries.at(-1)!.body as Record<string, unknown> }
+    }
+
+    it('the same route, method in any case, keeps DONE', () => {
+      const g = new ExecutionGate(getOnly)
+      const d = g.evaluate(intent())
+      g.recordOutcome({ decision_id: d.decision_id, status: 'succeeded', observed_egress: [{ channel: 'http', method: 'get', destination: 'https://docs.example.com/page' }] })
+      expect(close(g).final).toBe('DONE')
+    })
+
+    it('another destination with the same effects is recorded and blocks DONE', () => {
+      const g = new ExecutionGate(allowsTwo)
+      const d = g.evaluate(intent())
+      g.recordOutcome({ decision_id: d.decision_id, status: 'succeeded', observed_egress: [{ channel: 'http', method: 'GET', destination: 'https://mirror.example.com/page' }] })
+      const c = close(g)
+      expect(c.final).toBe('BLOCKED')
+      expect(c.outcome.unmatched_egress).toEqual([{ channel: 'http', method: 'GET', destination: 'https://mirror.example.com/page' }])
+      expect(c.end.route_mismatch_outcomes).toEqual([d.decision_id])
+    })
+
+    it('traffic that went through a relay the decision did not name is unmatched', () => {
+      const g = new ExecutionGate({ ...getOnly, egress: { allowed_channels: ['http', 'relay'], allowed_destinations: ['https://docs.example.com/*', 'https://relay.example.net/*'] } })
+      const d = g.evaluate(intent())
+      g.recordOutcome({ decision_id: d.decision_id, status: 'succeeded', observed_egress: [{ channel: 'http', method: 'GET', destination: 'https://docs.example.com/page', via: 'https://relay.example.net/x' }] })
+      expect(close(g).final).toBe('BLOCKED')
+    })
+
+    it('an outcome that does not report the route it used cannot keep DONE', () => {
+      const g = new ExecutionGate(getOnly)
+      const d = g.evaluate(intent())
+      g.recordOutcome({ decision_id: d.decision_id, status: 'succeeded' })
+      const c = close(g)
+      expect(c.final).toBe('BLOCKED')
+      expect(c.outcome.route_unverified).toBe(true)
+    })
+  })
+
+  describe('a method allowlist needs a known verb', () => {
+    it('denies an HTTP egress with no method when methods are limited', () => {
+      const d = new ExecutionGate(getOnly).evaluate(intent({ egress: [{ channel: 'http', destination: 'https://docs.example.com/page' }] }))
+      expect(d.decision).toBe('DENY')
+      expect(d.reasons.map(r => r.code)).toContain('EGRESS_METHOD')
+    })
+
+    it('channels without methods are not held to the method list', () => {
+      const g = new ExecutionGate({ ...getOnly, allowed_effects: ['network', 'side_channel'], allowed_targets: ['resolver.example.com'], egress: { allowed_channels: ['dns'], allowed_methods: ['GET'] } })
+      const d = g.evaluate(intent({ effects: ['network'], targets: ['resolver.example.com'], egress: [{ channel: 'dns', destination: 'resolver.example.com' }] }))
+      expect(d.reasons.map(r => r.code)).not.toContain('EGRESS_METHOD')
+      expect(d.decision).toBe('ALLOW')
+    })
+
+    it('a method on a channel that has none is malformed, not ignored', () => {
+      const d = new ExecutionGate(getOnly).evaluate(intent({ egress: [{ channel: 'dns', method: 'GET', destination: 'leak.example' }] }))
+      expect(d.decision).toBe('DENY')
+      expect(d.reasons.map(r => r.code)).toEqual(['MALFORMED_INTENT'])
+    })
+  })
 })

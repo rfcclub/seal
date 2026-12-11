@@ -36,7 +36,7 @@ export interface ToolManifest {
 }
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
-const METHOD_CHANNELS = new Set<EgressChannel>(['http', 'websocket', 'relay', 'proxy', 'package_registry', 'artifact_store'])
+export const METHOD_CHANNELS = new Set<EgressChannel>(['http', 'websocket', 'relay', 'proxy', 'package_registry', 'artifact_store'])
 
 /** Effects that reach outside the boundary. An action with any of these must describe its egress when the policy has egress rules. */
 export const NETWORK_EFFECTS = new Set<EffectClass>([
@@ -67,6 +67,12 @@ export function classifyEgress(egress: readonly Egress[]): EffectClass[] {
   return out
 }
 
+/** One route as a comparable key: channel, upper-case method, trimmed destination and relay. */
+export function routeKey(e: Egress): string {
+  const m = METHOD_CHANNELS.has(e.channel) && typeof e.method === 'string' ? e.method.trim().toUpperCase() : ''
+  return JSON.stringify([e.channel, m, e.destination.trim(), e.via?.trim() ?? ''])
+}
+
 const str = (x: unknown): x is string => typeof x === 'string' && x.trim() !== ''
 
 export function malformedEgress(egress: unknown): string | null {
@@ -77,6 +83,7 @@ export function malformedEgress(egress: unknown): string | null {
     if (!(EGRESS_CHANNELS as readonly string[]).includes(e.channel)) return `unknown egress channel: ${String(e.channel)}`
     if (!str(e.destination)) return 'egress destination is missing'
     if (e.method !== undefined && !str(e.method)) return 'egress method must be a non-empty string'
+    if (e.method !== undefined && !METHOD_CHANNELS.has(e.channel)) return `egress over ${e.channel} has no method`
     if (e.via !== undefined && !str(e.via)) return 'egress via must be a non-empty string'
   }
   return null
