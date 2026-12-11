@@ -143,6 +143,16 @@ describe('continuity gate', () => {
     expect(g.history('policy/network').map(v => v.proposal_id)).toEqual(['p1'])
   })
 
+  it('a key named __proto__ is projected as its own entry', () => {
+    const g = new ContinuityGate(policy, opts)
+    g.propose(proposal({ key: '__proto__' }))
+    expect(g.review('p1', { reviewer, decision: 'approve' }).status).toBe('promoted')
+    const t = g.trustedProjection()
+    expect(Object.keys(t)).toEqual(['__proto__'])
+    expect(Object.getOwnPropertyDescriptor(t, '__proto__')?.value.proposal_id).toBe('p1')
+    expect(Object.getPrototypeOf(t)).toBe(Object.prototype)
+  })
+
   it('promotion without enough evidence is refused', () => {
     const g = new ContinuityGate(policy, opts)
     g.propose(proposal({ evidence: [] }))

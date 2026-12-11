@@ -326,11 +326,11 @@ export class ContinuityGate {
 
   /** The canonical state a future session may trust: the latest promoted version of each key. */
   trustedProjection(): Readonly<Record<string, CanonicalEntry>> {
-    const out: Record<string, CanonicalEntry> = {}
-    for (const [key, versions] of this.canonical) {
+    // fromEntries defines own properties, so a key like __proto__ stays an entry, not the prototype.
+    const out: Record<string, CanonicalEntry> = Object.fromEntries([...this.canonical].map(([key, versions]) => {
       const { approvals: _, ...latest } = versions[versions.length - 1]
-      out[key] = latest
-    }
+      return [key, latest]
+    }))
     return deepFreeze(structuredClone(out))
   }
 
