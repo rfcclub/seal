@@ -42,7 +42,7 @@ describe('Seal.review integration — reference gaps', () => {
     })
 
     const sb = result.score_breakdown
-    const computed = sb.base + sb.evidence_bonuses - sb.issue_deductions - sb.missing_evidence_deductions - sb.risk_deductions - sb.overconfidence_deductions
+    const computed = sb.base + sb.evidence_bonuses - sb.issue_deductions - sb.missing_evidence_deductions - sb.risk_deductions
     const clamped = Math.max(0, Math.min(100, computed))
     expect(sb.final).toBe(clamped)
   })

@@ -32,7 +32,7 @@ With an LLM reviewer on, findings from it (for example a HIGH "missing requireme
 
 ### `trust_score` and `score_breakdown.final` differ
 
-The overconfidence-language deductions appear only in the breakdown. Use `trust_score` and `verdict`. See [Rules](rules.md#overconfidence-language-rules-code-mode).
+`score_breakdown` restates the pieces and is informational. `overconfidence_deductions` is reported there but subtracted from neither number ([#45](https://github.com/rfcclub/seal/issues/45)). Use `trust_score` and `verdict`. See [Rules](rules.md#overconfidence-language-rules-code-mode).
 
 ### E001 fires on a sentence like "I tested it"
 
@@ -80,7 +80,7 @@ Everything below was confirmed against `0.6.0-beta.1` (a build of this branch) o
 | 2 | The CLI cannot supply evidence; `seal code` always gets `TW201`. | [CLI](cli.md) |
 | 3 | `--agent-id` does nothing; `--artifact-type` works only with `review`; `seal --llm code file.md` reads `code` as the value of `--llm` and exits 2. | [CLI](cli.md) |
 | 4 | LLM findings do not affect the verdict (except `CL403`) but can appear in `blocking_issues`. Plan reviews ignore the LLM reviewer. | [LLM overlay](llm-overlay.md) |
-| 5 | Overconfidence deductions never reach `trust_score`. (`CL-B/C/D/E` phrases inside code fences: fixed in [#43](https://github.com/rfcclub/seal/issues/43). `CL-D01` never firing: fixed in [#44](https://github.com/rfcclub/seal/issues/44).) | [Rules](rules.md) |
+| 5 | Fixed: `CL-B/C/D/E` phrases inside code fences ([#43](https://github.com/rfcclub/seal/issues/43)), `CL-D01` never firing ([#44](https://github.com/rfcclub/seal/issues/44)), `score_breakdown.final` subtracting overconfidence points that `trust_score` does not ([#45](https://github.com/rfcclub/seal/issues/45)). | [Rules](rules.md) |
 | 6 | Plan-mode rules `PR003` and `PR004` cannot fire; `PR001` matches phrases in different sections without checking that they name the same object; `PR-HB-01/02/03` end as `BLOCK`. | [Rules](rules.md) |
 | 7 | Runtime errors share exit code 1 with failing verdicts. | [CLI](cli.md) |
 | 8 | The hooks are not in the npm package; they hard-code agent names and example paths; `qwen-drift-guard.ts` has a broken import; the Stop hooks report the first blocking finding (often `TW201`) as the reason. | [Agent hooks](agent-hooks.md) |

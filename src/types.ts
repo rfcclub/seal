@@ -89,6 +89,7 @@ export interface ScoreBreakdown {
   issue_deductions: number
   missing_evidence_deductions: number
   risk_deductions: number
+  /** Informational: what the overconfidence-language phrases would cost. Not subtracted from `final` or `trust_score`. */
   overconfidence_deductions: number
   evidence_bonuses: number
   final: number
