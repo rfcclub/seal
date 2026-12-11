@@ -68,7 +68,7 @@ The package is ESM only. Use `import` (or `await import('seal-gate')`).
 
 ### Colour codes in logs
 
-The formatted CLI output always contains ANSI colour codes; `NO_COLOR` is ignored. Use `--json`.
+Set `NO_COLOR` to any non-empty value, or use `--json`.
 
 ## Known problems
 
@@ -83,13 +83,12 @@ Everything below was confirmed against `0.6.0-beta.1` (a build of this branch) o
 | 5 | Overconfidence deductions never reach `trust_score`; `CL-D01` cannot fire; `CL-B/C/D/E` phrases fire even inside code fences. | [Rules](rules.md) |
 | 6 | Plan-mode rules `PR003` and `PR004` cannot fire; `PR001` matches phrases in different sections without checking that they name the same object; `PR-HB-01/02/03` end as `BLOCK`. | [Rules](rules.md) |
 | 7 | Runtime errors share exit code 1 with failing verdicts. | [CLI](cli.md) |
-| 8 | Human-readable output ignores `NO_COLOR`. | [CLI](cli.md) |
-| 9 | The hooks are not in the npm package; they hard-code agent names and example paths; `qwen-drift-guard.ts` has a broken import; the Stop hooks report the first blocking finding (often `TW201`) as the reason. | [Agent hooks](agent-hooks.md) |
-| 10 | The npm package ships the `src/drift/__tests__` test files and `docs/`, but not `hooks/`; `dist/adapters/openai-provider.js` is present but not exported from the entry point and is unsupported. | [Library API](api.md#what-is-public), [LLM overlay](llm-overlay.md#not-supported) |
-| 11 | Risk is never `LOW`: the classifier starts at `MEDIUM` and a hint can only raise it. | [Concepts](concepts.md#risk) |
-| 12 | No Python package exists. | [Python](python.md) |
-| 13 | The rule-activation table in the source is computed but never used. | [Rules](rules.md) |
-| 14 | The `Seal` object is global state: extensions cannot be removed, and the LLM reviewer and trust memory persist across calls. | [API](api.md) |
+| 8 | The hooks are not in the npm package; they hard-code agent names and example paths; `qwen-drift-guard.ts` has a broken import; the Stop hooks report the first blocking finding (often `TW201`) as the reason. | [Agent hooks](agent-hooks.md) |
+| 9 | The npm package ships the `src/drift/__tests__` test files and `docs/`, but not `hooks/`; `dist/adapters/openai-provider.js` is present but not exported from the entry point and is unsupported. | [Library API](api.md#what-is-public), [LLM overlay](llm-overlay.md#not-supported) |
+| 10 | Risk is never `LOW`: the classifier starts at `MEDIUM` and a hint can only raise it. | [Concepts](concepts.md#risk) |
+| 11 | No Python package exists. | [Python](python.md) |
+| 12 | The rule-activation table in the source is computed but never used. | [Rules](rules.md) |
+| 13 | The `Seal` object is global state: extensions cannot be removed, and the LLM reviewer and trust memory persist across calls. | [API](api.md) |
 
 ## Fixed problems
 

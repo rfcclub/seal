@@ -74,7 +74,7 @@ Without `--json` the CLI prints a header line (`Seal reviewing <file> (<type>)..
 └────────────────────────────────────────────┘
 ```
 
-A finding without a rule id prints its text with no bracket. Known cosmetic problem: the colour codes are always emitted (`NO_COLOR` is not honoured). Prefer `--json` in scripts.
+A finding without a rule id prints its text with no bracket. Set `NO_COLOR` to any non-empty value to turn the colour codes off. Prefer `--json` in scripts.
 
 If you pass `--llm` and the reviewer failed, the CLI also prints a tip: "the LLM reviewer failed; check the endpoint and the variable named by --llm-key-env." See [LLM overlay](llm-overlay.md).
 
