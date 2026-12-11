@@ -16,3 +16,5 @@ export type {
 export type {
   SupervisionPolicy, SupervisionHealth, SupervisionProbe, StopCommand, StopActuator, Violation, ViolationSeverity, StartProblem,
 } from './supervision.js'
+export { EGRESS_CHANNELS, classifyEgress } from './egress.js'
+export type { Egress, EgressChannel, EgressPolicy, ToolManifest } from './egress.js'
