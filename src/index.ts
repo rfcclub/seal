@@ -485,3 +485,4 @@ export type {
 } from './reports/test-reports.js'
 export * from './workflow/api-trace.js'
 export * from './execution-evidence/contract.js'
+export * from './harness-security/pack.js'
