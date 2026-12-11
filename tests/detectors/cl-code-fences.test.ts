@@ -78,3 +78,27 @@ describe('Issue #43: CL rules skip code fences', () => {
     expect(v.score_breakdown?.overconfidence_deductions).toBe(0)
   })
 })
+
+describe('Issue #43 review: escaped backticks are literal text, not inline code', () => {
+  const ESCAPED = 'Type \\` to open the shell; the shell is secure. Close it with \\`.'
+
+  it('prose between two escaped backticks still fires CL-C01', () => {
+    expect(detect(ESCAPED).issues.map(i => i.rule_id)).toEqual(['CL-C01'])
+  })
+
+  it('a genuine inline code span is still skipped', () => {
+    expect(detect('Type `secure` to open the shell.').issues).toEqual([])
+  })
+
+  it('inside a code span a backslash is literal, so the span ends at the next backtick (CommonMark)', () => {
+    // `C:\` is a code span; the later prose is not.
+    expect(detect('Use `C:\\` as the root. The root is secure.').issues.map(i => i.rule_id)).toEqual(['CL-C01'])
+    expect(detect('Use `C:\\secure` as the root.').issues).toEqual([])
+  })
+
+  it('claims between two escaped backticks are extracted (shared matcher)', async () => {
+    const { ClaimExtractor } = await import('../../src/detectors/claim-extractor.ts')
+    const claims = ClaimExtractor.extract('Literal \\` mark: all tests pass. Another \\` mark.')
+    expect(claims.map(c => c.text)).toContain('all tests pass')
+  })
+})

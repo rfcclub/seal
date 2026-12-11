@@ -97,7 +97,9 @@ export function stripCodeFences(text: string): { stripped: string; fenceRanges: 
   while ((match = blockFence.exec(text)) !== null) {
     fenceRanges.push([match.index, match.index + match[0].length])
   }
-  const inlineFence = /`[^`\n]+`/g
+  // A backslash-escaped backtick (\`) is literal text in Markdown and cannot open a code span.
+  // Inside a span a backslash is literal (CommonMark), so the closing backtick may follow one.
+  const inlineFence = /(?<!\\)`[^`\n]+`/g
   while ((match = inlineFence.exec(text)) !== null) {
     fenceRanges.push([match.index, match.index + match[0].length])
   }
