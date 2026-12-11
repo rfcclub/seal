@@ -1,3 +1,4 @@
+import type { AdjudicationReport } from './engine/adjudicator.js'
 import type { TestReportInput } from './reports/test-reports.js'
 export type ArtifactType = 'llm_response' | 'code_diff' | 'test_plan' | 'design' | 'migration' | 'plan_review'
 export type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'
@@ -215,6 +216,8 @@ export interface SealVerdict {
   score_breakdown: ScoreBreakdown
   fabricated_evidence: FabricatedEvidence[]
   trust_memory_summary?: TrustMemorySummary  // present when context.agent_id is set and TrustMemory is wired
+  /** Issue #63: present when an adjudicator is registered (code reviews only). */
+  adjudication?: AdjudicationReport
 }
 
 export interface SealExtension {

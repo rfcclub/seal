@@ -14,7 +14,7 @@ Only what `dist/index.js` exports is the public API:
 
 | Export | Kind |
 |---|---|
-| `Seal` | object with `review`, `extend`, `withLLM`, `withFalsification`, `withTrustMemory` |
+| `Seal` | object with `review`, `extend`, `withLLM`, `withFalsification`, `withAdjudicator`, `withTrustMemory` |
 | `TrustMemory` | class |
 | `VERSION` | string |
 | `createReviewer`, `resolveReviewerOptions` | Provider-neutral LLM reviewer factory and its options resolver (see [LLM overlay](llm-overlay.md)) |
@@ -24,6 +24,7 @@ Only what `dist/index.js` exports is the public API:
 | `SealInputError` | error class |
 | `ExecutionGate`, `verifyReceipt`, `EFFECT_CLASSES`, `PROTECTED_RESOURCES`, `AUTHORITY_KINDS`, `DETECTOR_CLASSES` | agent execution policy, plus its types (see [Agent execution policy](execution-policy.md)) |
 | `FALSIFICATION_PROBES`, types `FalsificationAdapter`, `FalsificationProbeResult`, `ProbeId` | the plan-review falsification probes (`PR004`) and the adapter that runs them |
+| `createAdjudicator`, types `AdjudicatorAdapter`, `AdjudicatorDecision`, `AdjudicationReport` and related | the optional adjudicator (see [Adjudicator](adjudicator.md)) |
 | `evaluateFormalEvidence`, `parseFormalEvidence`, `formatFormalSummary`, `FORMAL_STATUSES` | formal-verification evidence, plus its types (see [Formal verification evidence](formal-verification.md)) |
 | `runVerifier`, `gdpWiredAdapter`, `targetDigest`, `VERIFIER_CAPABILITIES` | verifier adapters that run an external prover and bundle its result as formal evidence (see [Running a verifier](formal-verification.md#running-a-verifier)) |
 | `readTestReport`, `bindScenarios`, `attestTestReportsByDigest`, `TEST_REPORT_FORMATS` | JUnit and TRX test reports as evidence, attested by the calling application, plus their types (see [Test reports](test-reports.md)) |
@@ -38,6 +39,7 @@ The package has no `exports` map, so deep imports such as `seal-gate/dist/types.
 - `Seal.extend(ext)` adds an extension. There is no way to remove one.
 - `Seal.withLLM(adapter, { mode? })` sets or clears (`null`) the LLM reviewer. `mode` is `'always'` (default) or `'auto'`.
 - `Seal.withFalsification(adapter)` sets or clears (`null`) the adapter that runs the four `PR004` falsification probes in plan reviews ([#46](https://github.com/rfcclub/seal/issues/46)). The adapter implements `runProbes(input, FALSIFICATION_PROBES)` and returns `{ probe, finding, evidence_file?, evidence_lines?, confidence }` items. A finding shorter than 10 characters is dropped. A finding with a file and line and confidence 0.8 or more is HIGH and requires at least `REVISE`; anything else is MEDIUM. None is blocking, and together they can move the verdict down to `REVISE` at most: they still lower `trust_score`, but a plan that would otherwise pass does not end at `ESCALATE_TO_REVIEWER` or `BLOCK` because of them. The adapter is process-wide, like `withLLM`, and receives the full input of every later plan review in the process: set it once at startup, and do not swap it per request in a process that reviews plans for independent callers. Code reviews never call it, and the CLI does not set one.
+- `Seal.withAdjudicator(adapter, { mode?, applyDismissals? })` sets or clears (`null`) the adjudicator, a decision model that may dismiss one rule hit it shows to be a quoted mention, a comment or a test fixture, and mark added source lines as security-relevant. Seal checks every answer. Dismissals are advice unless the operator sets `applyDismissals: true`, and `BLOCK` is never lowered. Code reviews only. See [Adjudicator](adjudicator.md) ([#63](https://github.com/rfcclub/seal/issues/63)).
 - `Seal.withTrustMemory(mem)` sets the trust memory.
 
 In a long-lived process, or in tests, set these once at start-up and do not assume a clean slate between modules that import Seal. `Seal.withLLM(null)` resets the reviewer.

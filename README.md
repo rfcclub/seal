@@ -173,6 +173,7 @@ The reviewer's finding is listed but the verdict is unchanged (see [what the rev
 | [CLI reference](docs/cli.md) | Every command, option, exit code and the JSON output |
 | [Rules](docs/rules.md) | Every rule id, what it checks, deduction and effect |
 | [LLM overlay](docs/llm-overlay.md) | Endpoint configuration, key handling, modes, exactly what is sent, a local demo |
+| [Adjudicator](docs/adjudicator.md) | Optional decision model that confirms or sets aside rule hits, under checks Seal verifies |
 | [Library API](docs/api.md) | `Seal`, `TrustMemory`, extensions, types, what is and is not public |
 | [Mandatory Property evidence](docs/property-evidence.md) | The blocking policy for Property blocks in specs |
 | [Agent execution policy](docs/execution-policy.md) | `ExecutionGate`: pre-action checks for tool-using agents and the hash-chained receipt |

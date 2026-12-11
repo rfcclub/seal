@@ -44,6 +44,18 @@ function firstToken(line: string): string | null {
   return m ? m[0] : null
 }
 
+/** The HIGH-risk token a line would match (RK-HIGH), or null. Used to check an adjudicator's answer (#63). */
+export function highRiskToken(line: string): string | null {
+  return firstToken(line)
+}
+
+/** One line whose RK-HIGH match is set aside: an added diff line an adjudicator showed is a comment or a test fixture (#63). */
+export interface RiskLineExclusion {
+  source: RiskMatch['source']
+  file?: string
+  line: number
+}
+
 function scanProse(text: string, source: RiskMatch['source']): RiskMatch[] {
   const out: RiskMatch[] = []
   text.split(/\r?\n/).forEach((line, i) => {
@@ -124,8 +136,8 @@ function riskText(text: string): string {
 }
 
 export class RiskClassifier {
-  static classify(params: { output: string; diff: string; risk_hint: RiskLevel | null; scope_files?: string[]; operator_low_risk?: boolean }): RiskResult {
-    const { output, diff, risk_hint, scope_files, operator_low_risk = false } = params
+  static classify(params: { output: string; diff: string; risk_hint: RiskLevel | null; scope_files?: string[]; operator_low_risk?: boolean; exclude?: RiskLineExclusion[] }): RiskResult {
+    const { output, diff, risk_hint, scope_files, operator_low_risk = false, exclude = [] } = params
     // Issue #30: unchanged context lines of a diff (in output or diff) do not set CRITICAL or MEDIUM.
     const text = riskText(output) + '\n' + riskText(diff)
     let risk_level: RiskLevel = 'MEDIUM'
@@ -136,7 +148,10 @@ export class RiskClassifier {
     // author's own description and is scanned as prose unless it is itself a unified diff.
     const fromOutput = scanHigh(output, 'output', scope_files, true)
     const fromDiff = scanHigh(diff, 'diff', scope_files, false)
-    const high_matches = [...fromOutput.added, ...fromDiff.added]
+    // Issue #63: an excluded line drops out of RK-HIGH only; every other rule still reads it.
+    const excluded = (m: RiskMatch): boolean =>
+      m.kind === 'added' && exclude.some(e => e.source === m.source && e.file === m.file && e.line === m.line)
+    const high_matches = [...fromOutput.added, ...fromDiff.added].filter(m => !excluded(m))
     const removed_high_matches = [...fromOutput.removed, ...fromDiff.removed]
 
     if (CRITICAL_PATTERN.test(text)) {

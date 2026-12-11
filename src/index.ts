@@ -20,6 +20,7 @@ import { FalsificationDetector, type FalsificationAdapter } from './detectors/fa
 import { skippedFiles } from './detectors/diff-lines.js'
 import { skipForAllRules, skipForWordingRules } from './detectors/file-kinds.js'
 import { evaluatePropertyEvidence, type PropertyReviewOptions } from './property/policy.js'
+import { reviewWithAdjudicator, type AdjudicatorAdapter, type WithAdjudicatorOptions, type CoreInternal } from './engine/adjudicator.js'
 import type { TestReportAttestor } from './reports/test-reports.js'
 
 /** Options from the calling application, separate from the reviewed input. */
@@ -49,6 +50,28 @@ const registry = new ExtensionRegistry()
 let llmAdapter: LLMReviewerAdapter | null = null
 let llmMode: 'always' | 'auto' = 'always'
 let trustMemory: TrustMemory | null = null
+let adjudicator: AdjudicatorAdapter | null = null
+let adjudicatorOptions: WithAdjudicatorOptions = {}
+
+/** Issue #63: the claim type behind each claim rule, so a dismissal can set aside one claim for one rule. */
+const CLAIM_RULE: Record<string, string> = {
+  test_result_claim: 'E001', build_claim: 'E002', risk_claim: 'E003', production_claim: 'E004',
+}
+
+/** One deterministic pass of a code review; keyed by a private symbol so it is not public API. */
+const CORE = Symbol('seal.core')
+
+function recordTrust(input: SealInput, verdict: SealVerdict): void {
+  const agentId = input.context?.agent_id
+  if (!trustMemory || !agentId) return
+  trustMemory.record(agentId, {
+    verdict: verdict.verdict,
+    trust_score: verdict.trust_score,
+    risk_level: verdict.risk_level,
+    blocking_count: verdict.blocking_issues.length,
+  })
+  verdict.trust_memory_summary = trustMemory.getSummary(agentId)
+}
 
 /** context.scope_files: the files under review. Anything else in the diff is ignored by the auth risk flag. */
 function scopeFilesOf(context: SealInput['context']): string[] | undefined {
@@ -85,6 +108,20 @@ export const Seal = {
     trustMemory = mem
   },
 
+  /**
+   * Issue #63: set or clear (null) the adjudicator, a decision model that may dismiss one rule hit
+   * it can show is a mention, a comment or a test fixture, and mark added source lines as
+   * security-relevant. Seal checks each answer before using it (see engine/adjudicator.ts).
+   * Process-wide, like withLLM. Code reviews only; plan reviews never call it.
+   * mode 'always' (default) calls it on every code review that is not BLOCK, so it can also raise;
+   * 'flags' only when a blocking rule fired. Accepted dismissals are advice unless the operator
+   * sets applyDismissals: true; raises always apply, and only tighten.
+   */
+  withAdjudicator(adapter: AdjudicatorAdapter | null, opts?: WithAdjudicatorOptions): void {
+    adjudicator = adapter
+    adjudicatorOptions = { mode: opts?.mode ?? 'always', applyDismissals: opts?.applyDismissals === true }
+  },
+
   async review(rawInput: Partial<SealInput>, options: ReviewOptions = {}): Promise<SealVerdict> {
     // Step 1: Normalize input
     const input = InputNormalizer.normalize(rawInput)
@@ -94,6 +131,11 @@ export const Seal = {
       return runPlanReviewPipeline(input, registry, trustMemory, { operatorLowRisk: options.operatorLowRisk === true })
     }
 
+    if (!adjudicator) return Seal[CORE](input, options, {})
+    return reviewWithAdjudicator(input, adjudicator, adjudicatorOptions, (i, internal) => Seal[CORE](i, options, internal), recordTrust)
+  },
+
+  async [CORE](input: SealInput, options: ReviewOptions, internal: CoreInternal): Promise<SealVerdict> {
     // Step 1b: Capture pre-flight hash for pipeline integrity
     const preflightHash = CitationVerifier.computeHash(input.output + input.evidence.diff)
 
@@ -113,7 +155,14 @@ export const Seal = {
       risk_hint: input.risk_hint,
       scope_files: scopeFilesOf(input.context),
       operator_low_risk: options.operatorLowRisk === true,
+      exclude: internal.suppress?.riskLines,
     })
+    // Issue #63: lines an adjudicator marked security-relevant count as auth matches (RK-ADJ).
+    if (internal.forcedAuth && internal.forcedAuth.length > 0) {
+      riskResult.matched_rules.push('RK-ADJ')
+      riskResult.high_matches.push(...internal.forcedAuth)
+      if (riskResult.risk_level === 'LOW' || riskResult.risk_level === 'MEDIUM') riskResult.risk_level = 'HIGH'
+    }
 
     // Step 5: Check evidence envelopes (with citation verification)
     const evidenceResults = EvidenceChecker.check(input.evidence.references, { mode: 'portable' })
@@ -136,7 +185,11 @@ export const Seal = {
     }
 
     // Step 6: Evidence gap detection
-    const gapResult = EvidenceGapDetector.detect(claims, input.evidence, riskResult.risk_level)
+    // Issue #63: a claim an adjudicator showed is only named drops out of its own E rule only.
+    const spans = internal.suppress?.spans ?? []
+    const gapClaims = spans.length === 0 ? claims : claims.filter(c =>
+      !spans.some(s => s.rule_id === CLAIM_RULE[c.type] && c.start_pos >= s.start && c.end_pos <= s.end))
+    const gapResult = EvidenceGapDetector.detect(gapClaims, input.evidence, riskResult.risk_level)
 
     // Step 7: Spec coverage — use SpecCoverageValidator (Level 1) when test_log available
     // Falls back to SpecCoverageDetector (keyword-based) when no test_log for backward compat
@@ -153,7 +206,7 @@ export const Seal = {
 
     // Step 8: Test weakness detection
     // RK-HIGH: auth in added or changed lines. RK-HIGH-REMOVED: removed auth code (its own rule).
-    const authFlagged = riskResult.matched_rules.includes('RK-HIGH') || riskResult.matched_rules.includes('RK-HIGH-REMOVED')
+    const authFlagged = riskResult.matched_rules.includes('RK-HIGH') || riskResult.matched_rules.includes('RK-HIGH-REMOVED') || riskResult.matched_rules.includes('RK-ADJ')
     const testResult = TestWeaknessDetector.detect({
       artifact_type: input.artifact_type,
       output: input.output,
@@ -169,6 +222,7 @@ export const Seal = {
       evidence: input.evidence,
       deduped_spans: usedSpans,
       structural_claims: structuralClaims,
+      suppressed_spans: spans,
     })
 
     // Collect all detector findings
@@ -271,9 +325,13 @@ export const Seal = {
         assumptions_detected,
       }
       try {
-        llmSignals = await llmAdapter!.review(input, partialVerdict)
-        llmIssues = PolicyEngine.convertLLMSignals(llmSignals)
+        const cache = internal.llmCache
+        if (cache?.done && cache.failed) throw new Error('LLM reviewer failed in the first pass')
+        llmSignals = cache?.done ? cache.signals : await llmAdapter!.review(input, partialVerdict)
+        if (cache) { cache.done = true; cache.signals = llmSignals }
+        llmIssues = PolicyEngine.convertLLMSignals(llmSignals!)
       } catch {
+        if (internal.llmCache) { internal.llmCache.done = true; internal.llmCache.failed = true }
         verifiedFindings.push(makeIssue({
           type: 'OTHER', severity: 'LOW', layer: 'L2', source: 'core',
           evidence: 'LLM reviewer failed — L2 unreviewed',
@@ -365,7 +423,7 @@ export const Seal = {
 
     // Step 14a: Record to TrustMemory
     const agentId = input.context?.agent_id
-    if (trustMemory && agentId) {
+    if (trustMemory && agentId && internal.recordTrust !== false) {
       trustMemory.record(agentId, {
         verdict: finalVerdict,
         trust_score: finalScore,
@@ -386,7 +444,7 @@ export const Seal = {
       advisory_notes: advisoryNotes,
       score_breakdown,
       fabricated_evidence: fabricatedEvidenceFormatted,
-      trust_memory_summary: (trustMemory && agentId) ? trustMemory.getSummary(agentId) : undefined,
+      trust_memory_summary: (trustMemory && agentId && internal.recordTrust !== false) ? trustMemory.getSummary(agentId) : undefined,
     })
   },
 }
@@ -401,6 +459,8 @@ export { SealInputError } from './errors.js'
 export { FALSIFICATION_PROBES } from './detectors/falsification-detector.js'
 export type { FalsificationAdapter, FalsificationProbeResult, ProbeId } from './detectors/falsification-detector.js'
 export { evaluatePropertyEvidence } from './property/policy.js'
+export { createAdjudicator } from './adapters/generic-adjudicator.js'
+export type { AdjudicatorAdapter, WithAdjudicatorOptions, AdjudicatorDecision, AdjudicatorDismissal, AdjudicatorRaise, AdjudicationRequest, AdjudicationFlag, AdjudicationReport, DismissReason } from './engine/adjudicator.js'
 export type { PropertyContract, PropertyEvidenceReview, PropertyReviewOptions } from './property/policy.js'
 export * from './execution/index.js'
 export * from './formal/index.js'
