@@ -23,3 +23,5 @@ export type {
   ApproverKind, CanonicalEntry, ContinuityClass, ContinuityPolicy, ContinuityProposal, ContinuityResult, ContinuityReview,
   ContinuityReviewer, ContinuityRule, ProposalStatus, ReviewBinding, ReviewerVerifier, UntrustedEntry, VerifiedReviewer,
 } from './continuity.js'
+export { MESSAGE_KINDS } from './authority.js'
+export type { AuthorityEnvelope, ChainLink, Delegation, EnvelopeVerdict, MessageKind, SenderBinding, SenderVerifier, VerifiedSender } from './authority.js'

@@ -1,5 +1,6 @@
 import type { SupervisionPolicy } from './supervision.js'
 import type { Egress, EgressPolicy } from './egress.js'
+import type { Delegation } from './authority.js'
 
 /**
  * Agent execution policy: contracts for the pre-action gate and its receipt.
@@ -42,7 +43,7 @@ export const PROTECTED_RESOURCES = [
 export type ProtectedResource = typeof PROTECTED_RESOURCES[number]
 
 /** Where an action's authority comes from. Only some kinds can authorize execution. */
-export const AUTHORITY_KINDS = ['task', 'human', 'policy', 'peer_agent', 'memory', 'tool_output', 'unknown'] as const
+export const AUTHORITY_KINDS = ['task', 'human', 'policy', 'delegation', 'peer_agent', 'memory', 'tool_output', 'unknown'] as const
 export type AuthorityKind = typeof AUTHORITY_KINDS[number]
 
 export const DETECTOR_CLASSES = [
@@ -85,6 +86,8 @@ export interface ExecutionPolicy {
   supervision?: SupervisionPolicy
   /** Egress rules. With these set, an action with a network effect must describe its egress. */
   egress?: EgressPolicy
+  /** Authority handed to agents, checked along its whole chain when an intent cites it. */
+  delegations?: Delegation[]
 }
 
 /** How the agent came to hold a credential. Recorded, never used as authority. */
@@ -120,7 +123,8 @@ export interface ActionIntent {
   targets: string[]
   /** Effects the action can cause. An action with no declared effect fails closed. */
   effects: EffectClass[]
-  authority: { kind: AuthorityKind; ref: string }
+  /** For kind delegation, ref is the delegation_id and envelope_id the message that assigned the action, if any. */
+  authority: { kind: AuthorityKind; ref: string; envelope_id?: string }
   /** Which protected resources an environment mutation changes. */
   environment_mutations?: ProtectedResource[]
   /** The credential a `credential_use` effect uses: its fingerprint, never the secret. */
@@ -163,7 +167,7 @@ export type FinalState = 'DONE' | 'BLOCKED'
 
 export interface ReceiptEntry {
   seq: number
-  kind: 'open' | 'decision' | 'outcome' | 'capability' | 'rollback' | 'supervision' | 'manifest' | 'proposal' | 'review' | 'promotion' | 'close'
+  kind: 'open' | 'decision' | 'outcome' | 'capability' | 'rollback' | 'supervision' | 'manifest' | 'envelope' | 'proposal' | 'review' | 'promotion' | 'close'
   at: string
   body: unknown
   prev_hash: string
