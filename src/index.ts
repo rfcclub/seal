@@ -468,3 +468,4 @@ export { readTestReport, bindScenarios, attestTestReportsByDigest, TEST_REPORT_F
 export type {
   TestReportInput, TestReport, TestReportFormat, TestReportError, TestCaseResult, TestOutcome, ScenarioBinding, ScenarioStatus, TestReportAttestor,
 } from './reports/test-reports.js'
+export * from './workflow/api-trace.js'
