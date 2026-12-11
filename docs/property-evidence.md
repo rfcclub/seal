@@ -43,6 +43,8 @@ If the spec has no mandatory Properties and `context.property_contracts` is not 
      fresh: boolean,
      runs_actual: number,
      seed: number,                            // 32-bit integer
+     result?: 'passed' | 'failed',            // 'failed' when a sample falsified the property
+     counterexample_ref?: string,             // where the harness stored the counterexample
      mutants: Array<{
        id: string,
        outcome: 'killed' | 'survived' | 'equivalent' | 'invalid' | 'unavailable',
@@ -60,9 +62,11 @@ All findings are HIGH, blocking, type `SPEC_UNTESTED`, and any of them forces th
 | Rule | Raised when |
 |---|---|
 | `PMUST-01` | The contracts are missing or malformed; there are fewer `MUST` contracts than mandatory Properties in the spec; no verifier was passed; the verifier threw; or it did not return exactly one review per `MUST` contract. |
-| `PMUST-02` | For a contract: the review's digest differs from the contract's, `status` is not `verified`, `fresh` is not `true`, `runs_actual` is less than `runs`, or `seed` is not a 32-bit integer. |
+| `PMUST-02` | For a contract: the review's digest differs from the contract's, `status` is not `verified`, `fresh` is not `true`, `runs_actual` is less than `runs`, `result` is `failed`, or `seed` is not a 32-bit integer. |
 | `PMUST-03` | The mutant list is missing, empty, has an empty or duplicate id, or some mutant is not resolved. A mutant is resolved if its outcome is `killed`, or `equivalent` with `equivalence_verified === true`. Survived, invalid and unavailable outcomes, and unverified equivalence claims, are unresolved. |
 | `PMUST-04` | No mutant was `killed`. A property whose mutants are all "equivalent" remains untested. |
+
+Each finding also has a typed diagnosis in `verdict.diagnostics` that tells these cases apart, for example too few runs from a counterexample, and a survived mutant from an unverified equivalence claim. See [Typed diagnostics](diagnostics.md).
 
 What the flags mean is up to your verifier. A sound one should run the actual property runner, check that the source, test, generator and corpus match the contract, rerun the mutations in isolation, and set `equivalence_verified` only after checking an independent reviewer's signature (for example one made with a key that is pinned outside the project). Seal reads only the `equivalence_verified` boolean; it does not look at keys or signatures.
 

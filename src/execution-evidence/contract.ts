@@ -1,5 +1,6 @@
 import { canonicalJson, sha256Json } from '../execution/receipt.js'
 import { makeIssue, type SealInput, type SealIssue } from '../types.js'
+import { diagnostic, withDiagnostics, type DiagnosticCause } from '../diagnostics/diagnostics.js'
 
 /**
  * Trusted execution evidence for build, test, regression, static analysis and benchmark
@@ -228,11 +229,14 @@ const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length
 const sd = (xs: number[]) => { const m = mean(xs); return Math.sqrt(xs.reduce((a, x) => a + (x - m) ** 2, 0) / (xs.length - 1)) }
 const pct = (n: number) => `${Math.round(n * 10) / 10}%`
 
-function judgeBenchmark(o: ExecutionObligation, r: ExecutionEvidenceReview): { outcome: ObligationOutcome; detail: string } {
+/** Issue #29: a judgment can name its cause when the outcome alone does not; see diagnose(). */
+type Judgment = { outcome: ObligationOutcome; detail: string; cause?: DiagnosticCause; expected?: Record<string, unknown>; observed?: Record<string, unknown> }
+
+function judgeBenchmark(o: ExecutionObligation, r: ExecutionEvidenceReview): Judgment {
   const spec = o.benchmark!
   const b = r.benchmark
   if (!b || !Array.isArray(b.baseline) || !Array.isArray(b.candidate) || ![...b.baseline, ...b.candidate].every(x => typeof x === 'number' && Number.isFinite(x))) {
-    return { outcome: 'invalid', detail: 'the receipt has no usable baseline and candidate samples' }
+    return { outcome: 'invalid', detail: 'the receipt has no usable baseline and candidate samples', cause: 'MALFORMED' }
   }
   if (b.candidate_source_sha256 !== o.binding.source_sha256) return { outcome: 'mismatch', detail: 'the candidate samples were not measured on the source tree under review' }
   if (b.baseline_source_sha256 !== spec.baseline_source_sha256) return { outcome: 'mismatch', detail: 'the baseline samples were not measured on the declared baseline source tree' }
@@ -240,7 +244,10 @@ function judgeBenchmark(o: ExecutionObligation, r: ExecutionEvidenceReview): { o
     return { outcome: 'benchmark_inconclusive', detail: 'incomparable: the run measured another metric or workload than the obligation declares' }
   }
   if (b.baseline.length < spec.min_repetitions || b.candidate.length < spec.min_repetitions) {
-    return { outcome: 'benchmark_inconclusive', detail: `too few repetitions: ${b.baseline.length} baseline and ${b.candidate.length} candidate, ${spec.min_repetitions} required` }
+    return {
+      outcome: 'benchmark_inconclusive', detail: `too few repetitions: ${b.baseline.length} baseline and ${b.candidate.length} candidate, ${spec.min_repetitions} required`,
+      cause: 'INSUFFICIENT_RUNS', expected: { repetitions_min: spec.min_repetitions }, observed: { baseline_repetitions: b.baseline.length, candidate_repetitions: b.candidate.length },
+    }
   }
   const mb = mean(b.baseline), mc = mean(b.candidate)
   if (mb === 0) return { outcome: 'benchmark_inconclusive', detail: 'incomparable: the baseline mean is zero' }
@@ -261,7 +268,10 @@ function judgeBenchmark(o: ExecutionObligation, r: ExecutionEvidenceReview): { o
     return { outcome: 'satisfied', detail: `${spec.metric} changed ${pct(change)}, and at 95% confidence it is at most ${pct(upper)} worse, within ${pct(spec.threshold_pct)}` }
   }
   if (lower > spec.threshold_pct) {
-    return { outcome: 'benchmark_regression', detail: `${spec.metric} is ${pct(worse)} worse than the baseline, and at 95% confidence at least ${pct(lower)} worse, more than the ${pct(spec.threshold_pct)} allowed` }
+    return {
+      outcome: 'benchmark_regression', detail: `${spec.metric} is ${pct(worse)} worse than the baseline, and at 95% confidence at least ${pct(lower)} worse, more than the ${pct(spec.threshold_pct)} allowed`,
+      expected: { worse_pct_max: spec.threshold_pct }, observed: { worse_pct_lower_bound: Math.round(lower * 10) / 10 },
+    }
   }
   return { outcome: 'benchmark_inconclusive', detail: `${spec.metric} changed ${pct(change)}, but the 95% interval of how much worse it is, ${pct(lower)} to ${pct(upper)}, straddles the ${pct(spec.threshold_pct)} allowed` }
 }
@@ -271,13 +281,15 @@ const T95 = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.2
   2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042]
 const tCritical = (df: number) => { const d = Math.floor(df); return d >= 1 && d <= 30 ? T95[d - 1] : d < 1 ? T95[0] : 1.96 }
 
-function judge(o: ExecutionObligation, r: ExecutionEvidenceReview, contractSha: string, now: number, contractMaxAge?: number): { outcome: ObligationOutcome; detail: string } {
+function judge(o: ExecutionObligation, r: ExecutionEvidenceReview, contractSha: string, now: number, contractMaxAge?: number): Judgment {
   if (r.status === 'unavailable') return { outcome: 'unavailable', detail: 'the verifier could not check a receipt for this obligation' }
   if (r.status === 'invalid') return { outcome: 'invalid', detail: 'the verifier found the receipt not authentic or not from this run' }
-  if (r.contract_sha256 !== contractSha) return { outcome: 'mismatch', detail: 'the receipt was checked against another contract' }
+  if (r.contract_sha256 !== contractSha) {
+    return { outcome: 'mismatch', detail: 'the receipt was checked against another contract', cause: 'STALE', expected: { contract_sha256: contractSha }, observed: { contract_sha256: String(r.contract_sha256) } }
+  }
   for (const k of ['source_sha256', 'tests_sha256', 'config_sha256', 'parameters_sha256', 'environment_sha256'] as const) {
     if (o.binding[k] !== undefined && r.binding[k] !== o.binding[k]) {
-      return { outcome: 'mismatch', detail: `${k.replace('_sha256', '')} digest differs from the one this obligation is bound to` }
+      return { outcome: 'mismatch', detail: `${k.replace('_sha256', '')} digest differs from the one this obligation is bound to`, expected: { [k]: o.binding[k] }, observed: { [k]: String(r.binding[k] ?? '') } }
     }
   }
   if (canonicalJson(r.binding.tool) !== canonicalJson(o.binding.tool)) {
@@ -289,12 +301,14 @@ function judge(o: ExecutionObligation, r: ExecutionEvidenceReview, contractSha: 
   if (maxAge !== undefined && age > maxAge) return { outcome: 'stale', detail: `the run is ${age} ms old, at most ${maxAge} ms allowed` }
 
   const notRun = (o.tests ?? []).filter(t => !r.scope.tests.includes(t))
-  if (notRun.length) return { outcome: 'failed', detail: `required tests did not run: ${notRun.join(', ')}` }
+  if (notRun.length) {
+    return { outcome: 'failed', detail: `required tests did not run: ${notRun.join(', ')}`, cause: 'NOT_RUN', expected: { required_tests: (o.tests ?? []).length }, observed: { required_tests_not_run: notRun.length } }
+  }
 
   if (o.kind === 'REGRESSION') {
     const spec = o.regression!
     const g = r.regression
-    if (!obj(g) || !obj(g.baseline) || !obj(g.fixed)) return { outcome: 'regression_invalid', detail: 'the receipt has no baseline and fixed runs' }
+    if (!obj(g) || !obj(g.baseline) || !obj(g.fixed)) return { outcome: 'regression_invalid', detail: 'the receipt has no baseline and fixed runs', cause: 'MALFORMED' }
     if (g.test_id !== spec.test_id) return { outcome: 'regression_invalid', detail: `the receipt ran ${String(g.test_id)}, not the declared test ${spec.test_id}` }
     if (g.baseline.revision !== spec.baseline_revision || g.fixed.revision !== spec.fixed_revision) {
       return { outcome: 'regression_invalid', detail: 'the baseline or fixed revision differs from the declared ones' }
@@ -318,16 +332,16 @@ function judge(o: ExecutionObligation, r: ExecutionEvidenceReview, contractSha: 
     }
     if (canonicalJson(bb.tool) !== canonicalJson(fb.tool)) return { outcome: 'regression_invalid', detail: 'the tool differs between the baseline and fixed runs' }
     if (canonicalJson(bb.tool) !== canonicalJson(o.binding.tool)) return { outcome: 'regression_invalid', detail: 'the runs used another tool than the obligation names' }
-    if (g.baseline.outcome !== 'failure') return { outcome: 'regression_invalid', detail: 'the test passed on the baseline, so it does not show the bug' }
+    if (g.baseline.outcome !== 'failure') return { outcome: 'regression_invalid', detail: 'the test passed on the baseline, so it does not show the bug', cause: 'REGRESSION_NOT_SHOWN' }
     if (g.baseline.failure_kind !== 'assertion') {
-      return { outcome: 'regression_invalid', detail: `the baseline failed by ${g.baseline.failure_kind ?? 'an unstated cause'}, not by the test's assertion` }
+      return { outcome: 'regression_invalid', detail: `the baseline failed by ${g.baseline.failure_kind ?? 'an unstated cause'}, not by the test's assertion`, cause: 'REGRESSION_NOT_SHOWN' }
     }
-    if (g.fixed.outcome !== 'success') return { outcome: 'failed', detail: `${spec.test_id} still fails on the fixed revision` }
+    if (g.fixed.outcome !== 'success') return { outcome: 'failed', detail: `${spec.test_id} still fails on the fixed revision`, cause: 'ASSERTION_FAILED' }
   }
 
   if (r.outcome === 'failure') {
     const fs = (r.failures ?? []).map(f => `${f.test_id} (${f.kind})`)
-    return { outcome: 'failed', detail: `the run failed${fs.length ? `: ${fs.join(', ')}` : ''}` }
+    return { outcome: 'failed', detail: `the run failed${fs.length ? `: ${fs.join(', ')}` : ''}`, cause: failureCause(o, r.failures ?? []), observed: { failures: (r.failures ?? []).length } }
   }
   if (o.kind === 'BENCHMARK') return judgeBenchmark(o, r)
   return { outcome: 'satisfied', detail: 'authentic, fresh and bound to this change' }
@@ -345,13 +359,55 @@ const RULES: Record<Exclude<ObligationOutcome, 'satisfied'>, { rule: string; typ
   benchmark_inconclusive: { rule: 'EX106', type: 'TEST_GAP' },
 }
 
-function finding(rule: string, type: SealIssue['type'], mandatory: boolean, detail: string, escalateOnly = false): SealIssue {
+/** Issue #29: what the run's failures say about the cause. A real failure outranks a broken runner. */
+function failureCause(o: ExecutionObligation, failures: Array<{ kind: FailureKind }>): DiagnosticCause {
+  const kinds = new Set(failures.map(f => f.kind))
+  if (kinds.has('assertion')) return 'ASSERTION_FAILED'
+  if (kinds.has('compilation')) return 'BUILD_FAILED'
+  if (kinds.has('other') || kinds.size === 0) return o.kind === 'BUILD' ? 'BUILD_FAILED' : 'EXECUTION_FAILED'
+  if (kinds.has('timeout')) return 'TIMEOUT'
+  return 'INFRASTRUCTURE_FAILURE'
+}
+
+/** The cause an outcome has when the judgment names none. */
+const OUTCOME_CAUSE: Record<Exclude<ObligationOutcome, 'satisfied'>, DiagnosticCause> = {
+  missing: 'NOT_RUN', unavailable: 'VERIFIER_UNAVAILABLE', invalid: 'NOT_AUTHENTIC', mismatch: 'BINDING_MISMATCH',
+  stale: 'STALE', failed: 'EXECUTION_FAILED', regression_invalid: 'BINDING_MISMATCH',
+  benchmark_regression: 'PERFORMANCE_REGRESSION', benchmark_inconclusive: 'INCONCLUSIVE',
+}
+
+const CAUSE_REPAIR: Partial<Record<DiagnosticCause, 'FIX_IMPLEMENTATION' | 'STRENGTHEN_TESTS' | 'RESTORE_VERIFIER' | 'PROVIDE_CONTRACT'>> = {
+  ASSERTION_FAILED: 'FIX_IMPLEMENTATION', BUILD_FAILED: 'FIX_IMPLEMENTATION', EXECUTION_FAILED: 'FIX_IMPLEMENTATION',
+  PERFORMANCE_REGRESSION: 'FIX_IMPLEMENTATION', REGRESSION_NOT_SHOWN: 'STRENGTHEN_TESTS',
+  VERIFIER_MISSING: 'RESTORE_VERIFIER', VERIFIER_UNAVAILABLE: 'RESTORE_VERIFIER', MALFORMED: 'RESTORE_VERIFIER',
+}
+
+type ExecutionDiagnosis = {
+  cause: DiagnosticCause; obligation_id?: string; contract_sha256?: string; stage?: 'CONTRACT' | 'EVIDENCE' | 'POLICY'
+  expected?: Record<string, unknown>; observed?: Record<string, unknown>
+}
+
+const POLICY_CAUSES = new Set<DiagnosticCause>(['ASSERTION_FAILED', 'BUILD_FAILED', 'EXECUTION_FAILED', 'PERFORMANCE_REGRESSION', 'REGRESSION_NOT_SHOWN', 'INCONCLUSIVE', 'INSUFFICIENT_RUNS'])
+
+function finding(rule: string, type: SealIssue['type'], mandatory: boolean, detail: string, escalateOnly = false, d?: ExecutionDiagnosis): SealIssue {
   const severity = !mandatory ? 'LOW' : escalateOnly ? 'MEDIUM' : 'HIGH'
-  return makeIssue({
+  const f = makeIssue({
     type, severity, layer: 'L4', source: 'core', rule_id: rule, evidence: detail,
     ...(mandatory ? { required_verdict: escalateOnly ? 'ESCALATE_TO_REVIEWER' as const : 'BLOCK' as const } : {}),
     required_fix: 'Provide fresh execution evidence for this change through the trusted verifier',
   })
+  if (!d) return f
+  const stage = d.stage ?? (POLICY_CAUSES.has(d.cause) ? 'POLICY' : 'EVIDENCE')
+  return withDiagnostics(f, [diagnostic({
+    code: `SEAL_EXECUTION_${d.cause === 'MALFORMED' && stage === 'CONTRACT' ? 'CONTRACT_MALFORMED' : d.cause}`,
+    rule_id: rule, stage, cause: d.cause,
+    repair_kind: stage === 'CONTRACT' ? 'PROVIDE_CONTRACT' : CAUSE_REPAIR[d.cause] ?? 'RECOLLECT_EVIDENCE',
+    required_verification: 'EXECUTION',
+    ...(d.obligation_id !== undefined ? { obligation_id: d.obligation_id } : {}),
+    ...(d.contract_sha256 !== undefined ? { contract_sha256: d.contract_sha256 } : {}),
+    ...(d.expected ? { expected: d.expected } : {}),
+    ...(d.observed ? { observed: d.observed } : {}),
+  })])
 }
 
 /** True when a finding comes from a mandatory execution obligation and must force its verdict. */
@@ -371,7 +427,7 @@ export async function evaluateExecutionEvidence(
   }
   const problem = contractProblem(cfg.contract)
   if (problem) {
-    return { issues: [finding('EX101', 'MISSING_EVIDENCE', true, `execution contract unusable: ${problem}`)], report: null }
+    return { issues: [finding('EX101', 'MISSING_EVIDENCE', true, `execution contract unusable: ${problem}`, false, { cause: 'MALFORMED', stage: 'CONTRACT' })], report: null }
   }
   const contract = cfg.contract
   const contractSha = executionContractDigest(contract)
@@ -379,10 +435,10 @@ export async function evaluateExecutionEvidence(
   const results: ObligationResult[] = []
   const issues: SealIssue[] = []
   const base = (o: ExecutionObligation) => ({ id: o.id, kind: o.kind, mandatory: o.mandatory, ...(o.criterion_id ? { criterion_id: o.criterion_id } : {}) })
-  const allMissing = (detail: string) => {
+  const allMissing = (detail: string, cause: DiagnosticCause) => {
     for (const o of contract.obligations) {
       results.push({ ...base(o), outcome: 'unavailable', detail, artifacts: [] })
-      issues.push(finding('EX101', 'MISSING_EVIDENCE', o.mandatory, `${o.id}: ${detail}`))
+      issues.push(finding('EX101', 'MISSING_EVIDENCE', o.mandatory, `${o.id}: ${detail}`, false, { cause, obligation_id: o.id, contract_sha256: contractSha }))
     }
   }
   const report = (ignored: string[] = []): ExecutionEvidenceReport => ({
@@ -391,7 +447,7 @@ export async function evaluateExecutionEvidence(
     contract_id: contract.contract_id, contract_sha256: contractSha, obligations: results, ignored_reviews: ignored,
   })
 
-  if (typeof cfg.verifier !== 'function') { allMissing('no trusted verifier was supplied'); return { issues, report: report() } }
+  if (typeof cfg.verifier !== 'function') { allMissing('no trusted verifier was supplied', 'VERIFIER_MISSING'); return { issues, report: report() } }
   let raw: readonly unknown[]
   const timeout = cfg.timeout_ms ?? 30_000
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -401,12 +457,12 @@ export async function evaluateExecutionEvidence(
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out after ${timeout} ms`)), timeout) }),
     ])
   } catch (error) {
-    allMissing(`the verifier failed: ${String(error instanceof Error ? error.message : error).slice(0, 300)}`)
+    allMissing(`the verifier failed: ${String(error instanceof Error ? error.message : error).slice(0, 300)}`, 'VERIFIER_UNAVAILABLE')
     return { issues, report: report() }
   } finally {
     clearTimeout(timer)
   }
-  if (!Array.isArray(raw)) { allMissing('the verifier did not return a list of reviews'); return { issues, report: report() } }
+  if (!Array.isArray(raw)) { allMissing('the verifier did not return a list of reviews', 'MALFORMED'); return { issues, report: report() } }
 
   const byId = new Map<string, Record<string, unknown>[]>()
   const ignored: string[] = []
@@ -418,16 +474,16 @@ export async function evaluateExecutionEvidence(
 
   for (const o of contract.obligations) {
     const rs = byId.get(o.id) ?? []
-    let outcome: ObligationOutcome
-    let detail: string
+    let j: Judgment
     let review: ExecutionEvidenceReview | undefined
-    if (rs.length === 0) { outcome = 'missing'; detail = 'no review for this obligation' }
-    else if (rs.length > 1) { outcome = 'missing'; detail = 'the verifier returned more than one review for this obligation' }
+    if (rs.length === 0) j = { outcome: 'missing', detail: 'no review for this obligation' }
+    else if (rs.length > 1) j = { outcome: 'missing', detail: 'the verifier returned more than one review for this obligation', cause: 'MALFORMED' }
     else {
       const p = reviewProblem(rs[0])
-      if (p) { outcome = 'unavailable'; detail = p }
-      else { review = rs[0] as unknown as ExecutionEvidenceReview; ({ outcome, detail } = judge(o, review, contractSha, now, contract.max_age_ms)) }
+      if (p) j = { outcome: 'unavailable', detail: p, cause: 'MALFORMED' }
+      else { review = rs[0] as unknown as ExecutionEvidenceReview; j = judge(o, review, contractSha, now, contract.max_age_ms) }
     }
+    const { outcome, detail } = j
     const verified = review?.status === 'verified'
     results.push({
       ...base(o), outcome, detail,
@@ -436,7 +492,10 @@ export async function evaluateExecutionEvidence(
     })
     if (outcome !== 'satisfied') {
       const { rule, type } = RULES[outcome]
-      issues.push(finding(rule, type, o.mandatory, `${o.id} (${o.kind}${o.criterion_id ? `, ${o.criterion_id}` : ''}): ${detail}`, outcome === 'benchmark_inconclusive'))
+      issues.push(finding(rule, type, o.mandatory, `${o.id} (${o.kind}${o.criterion_id ? `, ${o.criterion_id}` : ''}): ${detail}`, outcome === 'benchmark_inconclusive', {
+        cause: j.cause ?? OUTCOME_CAUSE[outcome], obligation_id: o.id, contract_sha256: contractSha,
+        ...(j.expected ? { expected: j.expected } : {}), ...(j.observed ? { observed: j.observed } : {}),
+      }))
     }
   }
   return { issues, report: report(ignored) }

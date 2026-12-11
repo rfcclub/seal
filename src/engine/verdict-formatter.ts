@@ -1,5 +1,6 @@
 import { SealVerdict, SealIssue, Verdict, RiskLevel, TrustMemorySummary, NEXT_ACTION, SCHEMA_VERSION, ScoreBreakdown, FabricatedEvidence } from '../types.js'
 import { VERSION } from '../version.js'
+import { buildDiagnostics, stripDiagnostics } from '../diagnostics/diagnostics.js'
 
 export interface FormatParams {
   verdict: Verdict
@@ -40,10 +41,10 @@ export class VerdictFormatter {
       trust_score,
       risk_level,
       summary,
-      deterministic_findings,
-      llm_findings,
-      blocking_issues,
-      non_blocking_issues,
+      deterministic_findings: stripDiagnostics(deterministic_findings),
+      llm_findings: stripDiagnostics(llm_findings),
+      blocking_issues: stripDiagnostics(blocking_issues),
+      non_blocking_issues: stripDiagnostics(non_blocking_issues),
       missing_evidence,
       assumptions_detected,
       advisory_notes,
@@ -52,6 +53,7 @@ export class VerdictFormatter {
       next_action: NEXT_ACTION[verdict],
       version: VERSION,
       schema_version: SCHEMA_VERSION,
+      diagnostics: buildDiagnostics(all_for_partition),
     }
 
     if (trust_memory_summary) {

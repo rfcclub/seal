@@ -25,6 +25,7 @@ import type { TestReportAttestor } from './reports/test-reports.js'
 import { evaluateExecutionEvidence, type ExecutionEvidenceOptions } from './execution-evidence/contract.js'
 import { evaluateSemanticFindings, type SemanticOptions } from './semantic/obligations.js'
 import { evaluateExperimentEvidence, type ExperimentEvidenceOptions } from './evolution/experiment.js'
+import { stripDiagnostics } from './diagnostics/diagnostics.js'
 
 /** Options from the calling application, separate from the reviewed input. */
 export interface ReviewOptions extends PropertyReviewOptions {
@@ -342,7 +343,8 @@ export const Seal = {
       const partialVerdict = {
         trust_score: detectorScore,
         risk_level: riskResult.risk_level,
-        deterministic_findings: verifiedFindings,
+        // Findings without their internal diagnostics: the reviewer adapter is outside code.
+        deterministic_findings: stripDiagnostics(verifiedFindings),
         missing_evidence: gapResult.missing_evidence,
         assumptions_detected,
       }
@@ -502,3 +504,9 @@ export * from './execution-evidence/contract.js'
 export * from './harness-security/pack.js'
 export * from './semantic/obligations.js'
 export * from './evolution/experiment.js'
+export {
+  DIAGNOSTICS_SCHEMA_VERSION, DIAGNOSTICS_COMPATIBILITY, DIAGNOSTIC_STAGES, DIAGNOSTIC_CAUSES, REPAIR_KINDS, VERIFICATION_KINDS, MAX_DIAGNOSTIC_VALUE_LENGTH,
+} from './diagnostics/diagnostics.js'
+export type {
+  SealDiagnostic, UnmappedDiagnostic, DiagnosticItem, DiagnosticsReport, DiagnosticStage, DiagnosticCause, RepairKind, VerificationKind, DiagnosticValues,
+} from './diagnostics/diagnostics.js'

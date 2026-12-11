@@ -183,6 +183,7 @@ The reviewer's finding is listed but the verdict is unchanged (see [what the rev
 | [Harness security pack](docs/harness-security.md) | Credential, path, hook, resume, OAuth redirect and permission replay checks against your agent harness, with deterministic receipts |
 | [Semantic obligations](docs/semantic-obligations.md) | Model findings as proposals with source spans, settled only by a trusted verifier or a scoped human disposition |
 | [Evolution evidence](docs/evolution-evidence.md) | Accept a self-improvement candidate only on a trusted held-out comparison with its baseline under fixed conditions |
+| [Typed diagnostics](docs/diagnostics.md) | `verdict.diagnostics`: why each finding fired and what kind of repair resolves it, in a fixed vocabulary a harness can act on |
 | [API workflow evidence](docs/api-workflow.md) | REST workflow traces checked against a state-machine model, kept apart from model proofs, with coverage and replay |
 | [Python](docs/python.md) | Calling Seal from Python |
 | [Agent hooks and Orca](docs/agent-hooks.md) | Hooks and the agent/git workflow |

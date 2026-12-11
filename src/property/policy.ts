@@ -1,4 +1,5 @@
 import { makeIssue, type SealInput, type SealIssue } from '../types.js'
+import { diagnostic, withDiagnostics, type DiagnosticSpec } from '../diagnostics/diagnostics.js'
 
 export interface PropertyContract {
   id: string
@@ -15,6 +16,13 @@ export interface PropertyEvidenceReview {
   fresh: boolean
   runs_actual: number
   seed: number
+  /**
+   * Issue #29: 'failed' when a sample falsified the Property. A failed run never satisfies the
+   * contract, however many samples ran. Omitted means the runs that completed all passed.
+   */
+  result?: 'passed' | 'failed'
+  /** A reference to the shrunk counterexample the harness stored, kept as data. */
+  counterexample_ref?: string
   mutants: Array<{
     id: string
     outcome: 'killed' | 'survived' | 'equivalent' | 'invalid' | 'unavailable'
@@ -49,13 +57,51 @@ function mandatoryPropertyCount(spec: string | null): number {
   }, 0)
 }
 
-function issue(rule: string, detail: string): SealIssue {
-  return makeIssue({
+type PropertyDiagnosis = Omit<DiagnosticSpec, 'rule_id' | 'code'> & { code: string }
+
+function issue(rule: string, detail: string, ...diagnoses: PropertyDiagnosis[]): SealIssue {
+  const base = makeIssue({
     type: 'SPEC_UNTESTED', severity: 'HIGH', layer: 'L4', source: 'core',
     rule_id: rule, required_verdict: 'BLOCK',
     evidence: detail,
     required_fix: 'Provide fresh executable Property evidence and meaningful isolated mutation kills through the trusted harness verifier',
   })
+  return withDiagnostics(base, diagnoses.map(d => diagnostic({ ...d, code: `SEAL_PROPERTY_${d.code}`, rule_id: rule })))
+}
+
+/** Issue #29: why one Property's execution evidence did not hold, in the order the checks run. */
+function executionDiagnosis(contract: PropertyContract, review: PropertyEvidenceReview | undefined): PropertyDiagnosis | null {
+  const at = { obligation_id: contract.id, contract_sha256: contract.contract_sha256, stage: 'EVIDENCE' as const, required_verification: 'PROPERTY_EXECUTION' as const }
+  if (!review) return { ...at, code: 'NOT_RUN', cause: 'NOT_RUN', repair_kind: 'RECOLLECT_EVIDENCE' }
+  if (review.contract_sha256 !== contract.contract_sha256) {
+    return { ...at, code: 'BINDING_STALE', cause: 'STALE', repair_kind: 'RECOLLECT_EVIDENCE',
+      expected: { contract_sha256: contract.contract_sha256 }, observed: { contract_sha256: typeof review.contract_sha256 === 'string' ? review.contract_sha256 : '' } }
+  }
+  if (review.status === 'invalid') return { ...at, code: 'NOT_AUTHENTIC', cause: 'NOT_AUTHENTIC', repair_kind: 'RECOLLECT_EVIDENCE' }
+  if (review.status === 'unavailable') return { ...at, code: 'EVIDENCE_UNAVAILABLE', cause: 'VERIFIER_UNAVAILABLE', repair_kind: 'RESTORE_VERIFIER' }
+  if (review.status !== 'verified') return { ...at, code: 'REVIEW_MALFORMED', cause: 'MALFORMED', repair_kind: 'RESTORE_VERIFIER' }
+  if (review.fresh !== true) return { ...at, code: 'EVIDENCE_STALE', cause: 'STALE', repair_kind: 'RECOLLECT_EVIDENCE' }
+  if (!Number.isSafeInteger(review.runs_actual) || review.runs_actual < 0 ||
+    !Number.isInteger(review.seed) || review.seed < -2147483648 || review.seed > 2147483647 ||
+    (review.result !== undefined && review.result !== 'passed' && review.result !== 'failed')) {
+    return { ...at, code: 'REVIEW_MALFORMED', cause: 'MALFORMED', repair_kind: 'RESTORE_VERIFIER' }
+  }
+  if (review.result === 'failed') {
+    return { ...at, code: 'ASSERTION_FAILED', cause: 'ASSERTION_FAILED', repair_kind: 'FIX_IMPLEMENTATION',
+      observed: { completed_runs: review.runs_actual, ...(typeof review.counterexample_ref === 'string' ? { counterexample_ref: review.counterexample_ref } : {}) } }
+  }
+  if (review.runs_actual < contract.runs) {
+    return { ...at, code: 'RUNS_INSUFFICIENT', cause: 'INSUFFICIENT_RUNS', repair_kind: 'RECOLLECT_EVIDENCE',
+      expected: { completed_runs_min: contract.runs }, observed: { completed_runs: review.runs_actual } }
+  }
+  return null
+}
+
+const MUTANT_DIAGNOSIS: Record<string, Pick<PropertyDiagnosis, 'code' | 'cause' | 'repair_kind'>> = {
+  survived: { code: 'MUTANT_SURVIVED', cause: 'MUTANT_SURVIVED', repair_kind: 'STRENGTHEN_TESTS' },
+  equivalent: { code: 'EQUIVALENCE_UNVERIFIED', cause: 'EQUIVALENCE_UNVERIFIED', repair_kind: 'REQUEST_REVIEW' },
+  invalid: { code: 'MUTANT_INVALID', cause: 'MALFORMED', repair_kind: 'RECOLLECT_EVIDENCE' },
+  unavailable: { code: 'MUTANT_UNAVAILABLE', cause: 'VERIFIER_UNAVAILABLE', repair_kind: 'RESTORE_VERIFIER' },
 }
 
 const digestPattern = /^[a-f0-9]{64}$/
@@ -80,48 +126,66 @@ export async function evaluatePropertyEvidence(input: SealInput, options: Proper
   const raw = input.context?.property_contracts
   if (raw === undefined && count === 0) return []
   const contracts = contractsFrom(raw)
-  if (!contracts) return [issue('PMUST-01', 'Missing or malformed Property contracts; raw certification is not executable evidence')]
+  const contractStage = { stage: 'CONTRACT' as const, repair_kind: 'PROVIDE_CONTRACT' as const }
+  if (!contracts) {
+    return [issue('PMUST-01', 'Missing or malformed Property contracts; raw certification is not executable evidence',
+      raw === undefined ? { ...contractStage, code: 'CONTRACTS_MISSING', cause: 'MISSING' } : { ...contractStage, code: 'CONTRACTS_MALFORMED', cause: 'MALFORMED' })]
+  }
   const required = contracts.filter(p => p.priority === 'MUST')
-  if (required.length < count) return [issue('PMUST-01', 'Mandatory Properties are missing from the harness contract set')]
+  if (required.length < count) {
+    return [issue('PMUST-01', 'Mandatory Properties are missing from the harness contract set',
+      { ...contractStage, code: 'CONTRACTS_INCOMPLETE', cause: 'MISSING', expected: { mandatory_properties: count }, observed: { mandatory_contracts: required.length } })]
+  }
   if (!required.length) return []
+  const verifierStage = { stage: 'EVIDENCE' as const, repair_kind: 'RESTORE_VERIFIER' as const, required_verification: 'PROPERTY_EXECUTION' as const }
   if (typeof options.propertyEvidenceVerifier !== 'function') {
-    return [issue('PMUST-01', 'MUST Property evidence requires a trusted verifier, separately supplied from raw input')]
+    return [issue('PMUST-01', 'MUST Property evidence requires a trusted verifier, separately supplied from raw input',
+      { ...verifierStage, code: 'VERIFIER_MISSING', cause: 'VERIFIER_MISSING' })]
   }
 
   let reviews: readonly PropertyEvidenceReview[]
   try {
     reviews = await options.propertyEvidenceVerifier(input, required)
   } catch (error) {
-    return [issue('PMUST-01', `Property evidence verifier unavailable: ${String(error).slice(0, 500)}`)]
+    return [issue('PMUST-01', `Property evidence verifier unavailable: ${String(error).slice(0, 500)}`,
+      { ...verifierStage, code: 'VERIFIER_UNAVAILABLE', cause: 'VERIFIER_UNAVAILABLE' })]
   }
   if (!Array.isArray(reviews) || reviews.length !== required.length ||
     new Set(reviews.map(r => r?.property_id)).size !== reviews.length) {
-    return [issue('PMUST-01', 'Verifier must cover every mandatory Property exactly once')]
+    return [issue('PMUST-01', 'Verifier must cover every mandatory Property exactly once',
+      { ...verifierStage, code: 'REVIEW_MALFORMED', cause: 'MALFORMED', expected: { reviews: required.length }, observed: { reviews: Array.isArray(reviews) ? reviews.length : 0 } })]
   }
   const findings: SealIssue[] = []
   for (const contract of required) {
     const review = reviews.find(r => r?.property_id === contract.id)
-    if (!review || review.contract_sha256 !== contract.contract_sha256 ||
-      review.status !== 'verified' || review.fresh !== true ||
-      !Number.isSafeInteger(review.runs_actual) || review.runs_actual < contract.runs ||
-      !Number.isInteger(review.seed) || review.seed < -2147483648 || review.seed > 2147483647) {
-      findings.push(issue('PMUST-02', `${contract.id}: fresh seeded execution matching the current contract and RUNS was not established`))
+    const failed = executionDiagnosis(contract, review)
+    if (failed) {
+      findings.push(issue('PMUST-02', `${contract.id}: fresh seeded execution matching the current contract and RUNS was not established`, failed))
       continue
     }
-    const mutants = review.mutants
+    const at = { obligation_id: contract.id, contract_sha256: contract.contract_sha256, stage: 'EVIDENCE' as const, required_verification: 'MUTATION' as const }
+    const mutants = review!.mutants
     if (!Array.isArray(mutants) || !mutants.length ||
       mutants.some(m => !m || typeof m.id !== 'string' || !m.id.trim()) ||
       new Set(mutants.map(m => m.id)).size !== mutants.length) {
-      findings.push(issue('PMUST-03', `${contract.id}: isolated mutation evidence is missing or malformed`))
+      findings.push(issue('PMUST-03', `${contract.id}: isolated mutation evidence is missing or malformed`,
+        Array.isArray(mutants) && mutants.length
+          ? { ...at, code: 'MUTANTS_MALFORMED', cause: 'MALFORMED', repair_kind: 'RESTORE_VERIFIER' }
+          : { ...at, code: 'MUTANTS_MISSING', cause: 'MISSING', repair_kind: 'RECOLLECT_EVIDENCE' }))
       continue
     }
     const unresolved = mutants.filter(m => m.outcome !== 'killed' &&
       !(m.outcome === 'equivalent' && m.equivalence_verified === true))
     if (unresolved.length) {
-      findings.push(issue('PMUST-03', `${contract.id}: unresolved mutations ${unresolved.map(m => `${m.id} (${m.outcome})`).join(', ')}`))
+      findings.push(issue('PMUST-03', `${contract.id}: unresolved mutations ${unresolved.map(m => `${m.id} (${m.outcome})`).join(', ')}`,
+        ...unresolved.map(m => ({
+          ...at, ...(MUTANT_DIAGNOSIS[m.outcome] ?? { code: 'MUTANT_MALFORMED', cause: 'MALFORMED' as const, repair_kind: 'RESTORE_VERIFIER' as const }),
+          observed: { mutant_id: m.id, outcome: String(m.outcome) },
+        }))))
     }
     if (!mutants.some(m => m.outcome === 'killed')) {
-      findings.push(issue('PMUST-04', `${contract.id}: no meaningful mutant was killed; equivalent-only evidence remains untested`))
+      findings.push(issue('PMUST-04', `${contract.id}: no meaningful mutant was killed; equivalent-only evidence remains untested`,
+        { ...at, code: 'NO_MEANINGFUL_KILL', cause: 'NO_MEANINGFUL_KILL', repair_kind: 'STRENGTHEN_TESTS', observed: { killed: 0, mutants: mutants.length } }))
     }
   }
   return findings

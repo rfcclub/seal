@@ -1,5 +1,6 @@
 import { sha256Json } from '../execution/receipt.js'
 import { makeIssue, type SealInput, type SealIssue } from '../types.js'
+import { diagnostic, withDiagnostics, type DiagnosticCause, type DiagnosticSpec } from '../diagnostics/diagnostics.js'
 
 /**
  * Issue #24: an evidence gate for self-improvement experiments. A candidate (a changed agent,
@@ -234,12 +235,18 @@ const tCritical = (df: number) => df < T95.length ? T95[df] : 1.96
 const round = (n: number) => Math.round(n * 1e6) / 1e6
 const key = (task: string, seed: number) => `${task}\u0000${seed}`
 
-type Judged = { outcome: ExperimentOutcome; detail: string; comparison?: ExperimentEvidenceReport['comparison'] }
+/** Issue #29: a judgment can name its cause and values when the outcome alone does not; see finding(). */
+type Judged = {
+  outcome: ExperimentOutcome; detail: string; comparison?: ExperimentEvidenceReport['comparison']
+  cause?: DiagnosticCause; repair?: DiagnosticSpec['repair_kind']; expected?: Record<string, unknown>; observed?: Record<string, unknown>
+}
 
 function judge(c: ExperimentContract, r: ExperimentReceipt, contractSha: string, diff: string, now: number): Judged {
   if (r.status === 'unavailable') return { outcome: 'unavailable', detail: 'the verifier could not check a receipt for this experiment' }
   if (r.status === 'invalid') return { outcome: 'invalid', detail: 'the verifier found the receipt not authentic or not from the trusted runner' }
-  if (r.contract_sha256 !== contractSha) return { outcome: 'contract_mismatch', detail: 'the receipt was produced for another contract' }
+  if (r.contract_sha256 !== contractSha) {
+    return { outcome: 'contract_mismatch', detail: 'the receipt was produced for another contract', expected: { contract_sha256: contractSha }, observed: { contract_sha256: String(r.contract_sha256) } }
+  }
   const age = now - Date.parse(r.finished_at)
   if (age < -60_000) return { outcome: 'stale', detail: 'finished_at is in the future' }
   if (c.max_age_ms !== undefined && age > c.max_age_ms) return { outcome: 'stale', detail: `the receipt is ${age} ms old, at most ${c.max_age_ms} ms allowed` }
@@ -265,7 +272,7 @@ function judge(c: ExperimentContract, r: ExperimentReceipt, contractSha: string,
 
   const dev = new Set(c.partitions.development)
   const overlap = c.partitions.held_out.filter(t => dev.has(t))
-  if (overlap.length) return { outcome: 'leak', detail: `held-out tasks are also development tasks: ${overlap.join(', ')}` }
+  if (overlap.length) return { outcome: 'leak', detail: `held-out tasks are also development tasks: ${overlap.join(', ')}`, repair: 'PROVIDE_CONTRACT', observed: { overlapping_tasks: overlap.length } }
   const held = new Set(c.partitions.held_out)
   for (const arm of ['baseline', 'candidate'] as const) {
     const crossed = r.arms[arm].runs.filter(x => x.partition === 'development' ? held.has(x.task_id) : dev.has(x.task_id))
@@ -286,7 +293,9 @@ function judge(c: ExperimentContract, r: ExperimentReceipt, contractSha: string,
       values[arm].set(k, x.outcome === 'ok' ? x.value! : c.metric.failed_run_value)
     }
     const expected = c.partitions.held_out.length * c.seeds.length
-    if (values[arm].size < expected) return { outcome: 'missing_samples', detail: `the ${arm} reports ${values[arm].size} of ${expected} held-out runs` }
+    if (values[arm].size < expected) {
+      return { outcome: 'missing_samples', detail: `the ${arm} reports ${values[arm].size} of ${expected} held-out runs`, expected: { held_out_runs: expected }, observed: { [`${arm}_held_out_runs`]: values[arm].size } }
+    }
   }
 
   for (const arm of ['baseline', 'candidate'] as const) {
@@ -323,10 +332,12 @@ function judge(c: ExperimentContract, r: ExperimentReceipt, contractSha: string,
     return { outcome: 'improved', detail: `${c.metric.name} improved by ${comparison.improvement} on ${n} held-out tasks (${runs} runs), clearing ${need} with 95% confidence`, comparison }
   }
   if (improvement + margin < need || (n > 1 && se === 0 && improvement <= need)) {
-    return { outcome: 'not_improved', detail: `${c.metric.name} changed by ${comparison.improvement} on held-out tasks, short of the ${need} the contract requires`, comparison }
+    return { outcome: 'not_improved', detail: `${c.metric.name} changed by ${comparison.improvement} on held-out tasks, short of the ${need} the contract requires`, comparison,
+      expected: { min_improvement: need }, observed: { improvement: comparison.improvement, tasks: n } }
   }
-  if (n === 1) return { outcome: 'inconclusive', detail: `${c.metric.name} changed by ${comparison.improvement} on 1 held-out task; repeating one task under more seeds is not independent evidence`, comparison }
-  return { outcome: 'inconclusive', detail: `${c.metric.name} changed by ${comparison.improvement}, but the standard error ${comparison.stderr} over ${n} held-out tasks is too large to say it clears ${need}`, comparison }
+  const values_ = { expected: { min_improvement: need }, observed: { improvement: comparison.improvement, stderr: comparison.stderr, tasks: n } }
+  if (n === 1) return { outcome: 'inconclusive', detail: `${c.metric.name} changed by ${comparison.improvement} on 1 held-out task; repeating one task under more seeds is not independent evidence`, comparison, ...values_ }
+  return { outcome: 'inconclusive', detail: `${c.metric.name} changed by ${comparison.improvement}, but the standard error ${comparison.stderr} over ${n} held-out tasks is too large to say it clears ${need}`, comparison, ...values_ }
 }
 
 const RULES: Record<Exclude<ExperimentOutcome, 'improved'>, { rule: string; type: SealIssue['type']; escalate?: true }> = {
@@ -347,14 +358,46 @@ const RULES: Record<Exclude<ExperimentOutcome, 'improved'>, { rule: string; type
   target_mismatch: { rule: 'EV109', type: 'SPEC_MISMATCH' },
 }
 
-function finding(outcome: Exclude<ExperimentOutcome, 'improved'>, detail: string): SealIssue {
+/** Issue #29: the diagnosis of each outcome; a judgment may name a narrower cause or repair. */
+const DIAGNOSIS: Record<Exclude<ExperimentOutcome, 'improved'>, { code: string; cause: DiagnosticCause; repair: DiagnosticSpec['repair_kind']; stage: DiagnosticSpec['stage'] }> = {
+  unavailable: { code: 'VERIFIER_UNAVAILABLE', cause: 'VERIFIER_UNAVAILABLE', repair: 'RESTORE_VERIFIER', stage: 'EVIDENCE' },
+  invalid: { code: 'NOT_AUTHENTIC', cause: 'NOT_AUTHENTIC', repair: 'RECOLLECT_EVIDENCE', stage: 'EVIDENCE' },
+  contract_mismatch: { code: 'BINDING_STALE', cause: 'STALE', repair: 'RECOLLECT_EVIDENCE', stage: 'EVIDENCE' },
+  stale: { code: 'EVIDENCE_STALE', cause: 'STALE', repair: 'RECOLLECT_EVIDENCE', stage: 'EVIDENCE' },
+  protected_change: { code: 'PROTECTED_CHANGE', cause: 'PROTECTED_CHANGE', repair: 'FIX_IMPLEMENTATION', stage: 'POLICY' },
+  evaluator_changed: { code: 'EVALUATOR_CHANGED', cause: 'BINDING_MISMATCH', repair: 'RECOLLECT_EVIDENCE', stage: 'EVIDENCE' },
+  mismatched_comparison: { code: 'COMPARISON_MISMATCH', cause: 'BINDING_MISMATCH', repair: 'RECOLLECT_EVIDENCE', stage: 'EVIDENCE' },
+  leak: { code: 'DATA_LEAK', cause: 'DATA_LEAK', repair: 'RECOLLECT_EVIDENCE', stage: 'EVIDENCE' },
+  missing_samples: { code: 'SAMPLES_MISSING', cause: 'MISSING', repair: 'RECOLLECT_EVIDENCE', stage: 'EVIDENCE' },
+  selected_samples: { code: 'SAMPLES_SELECTED', cause: 'SELECTED_SAMPLES', repair: 'RECOLLECT_EVIDENCE', stage: 'EVIDENCE' },
+  over_budget: { code: 'OVER_BUDGET', cause: 'OVER_BUDGET', repair: 'FIX_IMPLEMENTATION', stage: 'POLICY' },
+  not_improved: { code: 'NOT_IMPROVED', cause: 'NOT_IMPROVED', repair: 'FIX_IMPLEMENTATION', stage: 'POLICY' },
+  inconclusive: { code: 'INCONCLUSIVE', cause: 'INCONCLUSIVE', repair: 'RECOLLECT_EVIDENCE', stage: 'POLICY' },
+  comparison_only: { code: 'TARGET_MISSING', cause: 'MISSING', repair: 'PROVIDE_TARGET', stage: 'INPUT' },
+  target_mismatch: { code: 'TARGET_MISMATCH', cause: 'TARGET_MISMATCH', repair: 'REQUEST_REVIEW', stage: 'INPUT' },
+}
+
+type Where = { contract_sha256?: string; experiment_id?: string; target_sha256?: string }
+
+function finding(outcome: Exclude<ExperimentOutcome, 'improved'>, detail: string, j: Omit<Judged, 'outcome' | 'detail'> & { code?: string; stage?: DiagnosticSpec['stage'] } = {}, where: Where = {}): SealIssue {
   const { rule, type, escalate } = RULES[outcome]
-  return makeIssue({
+  const f = makeIssue({
     type, severity: escalate ? 'MEDIUM' : 'HIGH', layer: 'L4', source: 'core', rule_id: rule,
     evidence: `experiment ${outcome.replace(/_/g, ' ')}: ${detail}`,
     required_verdict: escalate ? 'ESCALATE_TO_REVIEWER' : 'BLOCK',
     required_fix: 'Have the trusted runner compare baseline and candidate again under the contract',
   })
+  const d = DIAGNOSIS[outcome]
+  const cause = j.cause ?? d.cause
+  return withDiagnostics(f, [diagnostic({
+    code: `SEAL_EXPERIMENT_${j.code ?? (j.cause && j.cause !== d.cause ? j.cause : d.code)}`,
+    rule_id: rule, stage: j.stage ?? d.stage, cause, repair_kind: j.repair ?? d.repair, required_verification: 'EXPERIMENT',
+    ...(where.experiment_id !== undefined ? { obligation_id: where.experiment_id } : {}),
+    ...(where.contract_sha256 !== undefined ? { contract_sha256: where.contract_sha256 } : {}),
+    ...(where.target_sha256 !== undefined ? { target_sha256: where.target_sha256 } : {}),
+    ...(j.expected ? { expected: j.expected } : {}),
+    ...(j.observed ? { observed: j.observed } : {}),
+  })])
 }
 
 /** True for an experiment-gate finding, which forces its verdict. */
@@ -370,21 +413,23 @@ export async function evaluateExperimentEvidence(
   const cfg = options.experimentEvidence
   if (!cfg) return { issues: [], report: null }
   const problem = experimentContractProblem(cfg.contract)
-  if (problem) return { issues: [finding('unavailable', `experiment contract unusable: ${problem}`)], report: null }
+  if (problem) {
+    return { issues: [finding('unavailable', `experiment contract unusable: ${problem}`, { code: 'CONTRACT_MALFORMED', cause: 'MALFORMED', repair: 'PROVIDE_CONTRACT', stage: 'CONTRACT' })], report: null }
+  }
   const target = cfg.target_sha256
   if (target !== undefined && !(typeof target === 'string' && HEX64.test(target))) {
-    return { issues: [finding('unavailable', 'target_sha256 must be the 64-hex digest of the artifact under review')], report: null }
+    return { issues: [finding('unavailable', 'target_sha256 must be the 64-hex digest of the artifact under review', { code: 'TARGET_MALFORMED', cause: 'MALFORMED', repair: 'PROVIDE_TARGET', stage: 'INPUT' })], report: null }
   }
   const contract = structuredClone(cfg.contract)
   const contractSha = experimentContractDigest(contract)
   const done = (j: Judged) => ({
-    issues: j.outcome === 'improved' ? [] : [finding(j.outcome, j.detail)],
+    issues: j.outcome === 'improved' ? [] : [finding(j.outcome, j.detail, j, { experiment_id: contract.experiment_id, contract_sha256: contractSha, ...(target ? { target_sha256: target } : {}) })],
     report: {
       experiment_id: contract.experiment_id, contract_sha256: contractSha, ...(target ? { target_sha256: target } : {}), outcome: j.outcome,
       verified: j.outcome === 'improved', detail: j.detail, ...(j.comparison ? { comparison: j.comparison } : {}), limits: EXPERIMENT_LIMITS,
     },
   })
-  if (typeof cfg.verifier !== 'function') return done({ outcome: 'unavailable', detail: 'no trusted verifier was supplied' })
+  if (typeof cfg.verifier !== 'function') return done({ outcome: 'unavailable', detail: 'no trusted verifier was supplied', cause: 'VERIFIER_MISSING' })
 
   let raw: unknown
   const timeout = cfg.timeout_ms ?? 30_000
@@ -403,7 +448,7 @@ export async function evaluateExperimentEvidence(
   let receipt: unknown
   try { receipt = structuredClone(raw) } catch { receipt = undefined }
   const p = receiptProblem(receipt)
-  if (p) return done({ outcome: 'unavailable', detail: p })
+  if (p) return done({ outcome: 'unavailable', detail: p, cause: 'MALFORMED' })
   return done(bindTarget(judge(contract, receipt as ExperimentReceipt, contractSha, input.evidence?.diff ?? '', (cfg.now ?? Date.now)()), contract, target))
 }
 
@@ -413,10 +458,16 @@ export async function evaluateExperimentEvidence(
  */
 function bindTarget(j: Judged, c: ExperimentContract, target: string | undefined): Judged {
   if (target !== undefined && target !== c.candidate.artifact_sha256) {
-    return { outcome: 'target_mismatch', detail: 'the artifact under review is not the candidate the experiment compared', ...(j.comparison ? { comparison: j.comparison } : {}) }
+    return {
+      outcome: 'target_mismatch', detail: 'the artifact under review is not the candidate the experiment compared', ...(j.comparison ? { comparison: j.comparison } : {}),
+      expected: { target_sha256: c.candidate.artifact_sha256 }, observed: { target_sha256: target },
+    }
   }
   if (target === undefined && j.outcome === 'improved') {
-    return { ...j, outcome: 'comparison_only', detail: `${j.detail}, but no trusted digest of the artifact under review was given, so this does not authorize promoting it` }
+    return {
+      ...j, outcome: 'comparison_only', detail: `${j.detail}, but no trusted digest of the artifact under review was given, so this does not authorize promoting it`,
+      expected: { target_sha256: c.candidate.artifact_sha256 },
+    }
   }
   return j
 }
