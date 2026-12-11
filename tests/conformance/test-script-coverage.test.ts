@@ -26,14 +26,24 @@ function covered(file: string, filters: string[]): boolean {
   return filters.some((f) => file.includes(f.replace(/^\.\//, '')));
 }
 
-const SKIP_DIRS = new Set(['node_modules', 'dist', '.git', 'test-fixtures']);
-const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
+// Bun finds test files named *.test.*, *_test.*, *.spec.* and *_spec.* in any
+// folder except node_modules. dist/ and test-fixtures/ at the root are left out
+// because the script's filters never reach them; a fixture folder deeper down
+// (for example tests/x/test-fixtures/) is reached and counts like any other folder.
+const TEST_FILE = /[._](test|spec)\.[cm]?[jt]sx?$/;
+const ROOT_SKIP = new Set(['dist', 'test-fixtures']);
 
-function testFiles(dir: string, out: string[] = []): string[] {
+function isTestFile(path: string): boolean {
+  return TEST_FILE.test(path.split('/').pop() ?? '');
+}
+
+function testFiles(dir: string = ROOT, out: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (entry.isDirectory()) {
-      if (!SKIP_DIRS.has(entry.name) && !entry.name.startsWith('.')) testFiles(join(dir, entry.name), out);
-    } else if (TEST_FILE.test(entry.name)) {
+      if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
+      if (dir === ROOT && ROOT_SKIP.has(entry.name)) continue;
+      testFiles(join(dir, entry.name), out);
+    } else if (isTestFile(entry.name)) {
       out.push(relative(ROOT, join(dir, entry.name)).split('\\').join('/'));
     }
   }
@@ -57,14 +67,26 @@ describe('test script reaches every test file', () => {
     const filters = scriptFilters();
     for (const probe of [
       'tests/new-area/example.test.ts',
+      'tests/new-area/example_test.ts',
+      'tests/new-area/example_spec.ts',
       'tests/example.test.ts',
+      'tests/new-area/test-fixtures/example.test.ts',
       'src/new-area/__tests__/example.test.ts',
     ]) {
+      expect(isTestFile(probe)).toBe(true);
       expect({ probe, covered: covered(probe, filters) }).toEqual({ probe, covered: true });
     }
   });
 
-  test('the script does not reach the fixtures folder', () => {
+  test('a test file in a new top-level folder is one the inventory would report as missed', () => {
+    // Negative control: the script does not reach a new top-level folder, and
+    // the first check above would fail on such a file instead of skipping it.
+    const filters = scriptFilters();
+    expect(isTestFile('newpkg/example_test.ts')).toBe(true);
+    expect(covered('newpkg/example_test.ts', filters)).toBe(false);
+  });
+
+  test('the script does not reach the root fixtures folder', () => {
     const filters = scriptFilters();
     expect(filters.length).toBeGreaterThan(0);
     expect(covered('test-fixtures/example.test.ts', filters)).toBe(false);
