@@ -39,7 +39,7 @@ export interface FalsificationAdapter {
 let adapter: FalsificationAdapter | null = null
 
 export const FalsificationDetector = {
-  withAdapter(a: FalsificationAdapter): void {
+  withAdapter(a: FalsificationAdapter | null): void {
     adapter = a
   },
 

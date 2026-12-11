@@ -16,6 +16,7 @@ import { ExtensionRegistry } from './engine/extension-registry.js'
 import { VerdictFormatter } from './engine/verdict-formatter.js'
 import { CitationVerifier, AbsencePattern } from './engine/citation-verifier.js'
 import { runPlanReviewPipeline } from './engine/plan-review-pipeline.js'
+import { FalsificationDetector, type FalsificationAdapter } from './detectors/falsification-detector.js'
 import { skippedFiles } from './detectors/diff-lines.js'
 import { skipForAllRules, skipForWordingRules } from './detectors/file-kinds.js'
 import { evaluatePropertyEvidence, type PropertyReviewOptions } from './property/policy.js'
@@ -43,6 +44,14 @@ export const Seal = {
   withLLM(adapter: LLMReviewerAdapter | null, opts?: { mode?: 'always' | 'auto' }): void {
     llmAdapter = adapter
     llmMode = opts?.mode ?? 'always'
+  },
+
+  /**
+   * Issue #46: set or clear (null) the adapter that runs the four PR004 falsification probes in
+   * plan reviews. Global, like withLLM. Findings are never blocking (cap rule).
+   */
+  withFalsification(adapter: FalsificationAdapter | null): void {
+    FalsificationDetector.withAdapter(adapter)
   },
 
   withTrustMemory(mem: TrustMemory): void {
@@ -360,6 +369,8 @@ export { createReviewer, resolveReviewerOptions } from './adapters/generic-llm-r
 export { SpecCoverageValidator } from './detectors/spec-coverage-validator.js'
 export { checkTestPinsBehavior, breedMutations, DEFAULT_FAILURE_PATTERN } from './spec/mutation-probe.js'
 export { SealInputError } from './errors.js'
+export { FALSIFICATION_PROBES } from './detectors/falsification-detector.js'
+export type { FalsificationAdapter, FalsificationProbeResult, ProbeId } from './detectors/falsification-detector.js'
 export { evaluatePropertyEvidence } from './property/policy.js'
 export type { PropertyContract, PropertyEvidenceReview, PropertyReviewOptions } from './property/policy.js'
 export {
