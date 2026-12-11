@@ -23,8 +23,11 @@ const verdict = await Seal.review({
   },
   risk_hint: null,
 }, {
-  // The digests the CI job that ran the tests recorded, read from that job, not from the evidence.
-  attestTestReport: attestTestReportsByDigest(ciDigests),
+  // What the CI job that ran the tests recorded, read from that job, not from the evidence:
+  // [{ format, sha256, revision, spec_sha256, run_id }] for each report it wrote.
+  attestTestReport: attestTestReportsByDigest(ciRecords),
+  // The revision under review, from your own checkout or CI context.
+  reviewedRevision: headSha,
 })
 ```
 
@@ -32,7 +35,7 @@ const verdict = await Seal.review({
 
 Each report carries the SHA-256 of its content. Seal reads a report only when the hash is there and matches. A report with no hash, a different hash, a document type declaration, malformed XML or an unknown format is refused whole and reported as `SV102`, a blocking finding, whether or not there is a spec.
 
-That hash only shows the report arrived intact: whoever wrote the report can compute it too. So a report counts as coverage only when the calling application attests it, with the `attestTestReport` option of `Seal.review`. `attestTestReportsByDigest(list)` builds one from the `{ format, sha256 }` pairs the CI job that ran the tests recorded; both must match. An attestor that throws or answers anything but `true` attests nothing.
+That hash only shows the report arrived intact: whoever wrote the report can compute it too. So a report counts as coverage only when the calling application attests it, with the `attestTestReport` option of `Seal.review`, and integrity alone is not enough: the report must come from running the revision under review against the spec under review. Seal asks the attestor about each report with its format and digest, the `reviewedRevision` option and the SHA-256 of the spec. `attestTestReportsByDigest(list)` builds an attestor from the `{ format, sha256, revision, spec_sha256, run_id }` records the CI job that ran the tests wrote; format, digest, revision and spec must all match. Without `reviewedRevision`, no report counts as coverage. An attestor that throws or answers anything but `true` attests nothing.
 
 - An attested report covers criteria as described below.
 - A report that is readable but not attested covers nothing: its criteria fall back to the plain-text `test_log` checks, and the result's assumptions name the report.
@@ -46,10 +49,10 @@ A criterion's ids are `SC-n`, `AC-n`, `REQ-n` or `CRITERION-n`. In test names an
 
 | In the report | Seal reads |
 | --- | --- |
-| JUnit `<testcase>` with no `<failure>`, `<error>` or `<skipped>`, GUT `status="pass"` or `"risky"` | passed, with GUT's `assertions` count when present |
+| JUnit `<testcase>` with no `<failure>`, `<error>` or `<skipped>` and no status, or GUT `status="pass"` | passed, with GUT's `assertions` count when present |
 | JUnit `<failure>`, GUT `status="fail"` | failed |
 | JUnit `<error>` | error |
-| JUnit `<skipped>`, GUT `status="pending"` | skipped |
+| JUnit `<skipped>`, GUT `status="pending"` or `"risky"`, or any other status that does not say pass | skipped |
 | TRX `outcome="Passed"` | passed (TRX counts no assertions) |
 | TRX `outcome="Failed"` | failed |
 | TRX `Error`, `Timeout`, `Aborted` | error |

@@ -11,8 +11,12 @@ const input = (name: string, format: 'junit' | 'trx'): TestReportInput => {
   const content = text(name)
   return { format, content, sha256: sha(content), label: name }
 }
-// What the CI job that ran the tests recorded: the digests of the reports it wrote.
-const attested = attestTestReportsByDigest(['gut-pass.xml', 'gut-fail.xml', 'dotnet-pass.trx', 'dotnet-fail.trx'].map(n => ({ format: n.endsWith('.trx') ? 'trx' as const : 'junit' as const, sha256: sha(text(n)) })))
+// The revision under review, as the calling application knows it.
+const REV = '3f1c2a9e0b7d4c5a6e8f9a0b1c2d3e4f5a6b7c8d'
+// What the CI job that ran the tests recorded: the digests of the reports it wrote, for this revision and spec.
+const record = (spec: string, revision = REV) => ['gut-pass.xml', 'gut-fail.xml', 'dotnet-pass.trx', 'dotnet-fail.trx'].map(n => ({
+  format: n.endsWith('.trx') ? 'trx' as const : 'junit' as const, sha256: sha(text(n)), revision, spec_sha256: sha(spec), run_id: 'ci-1042',
+}))
 const read = (i: TestReportInput): TestReport => {
   const r = readTestReport(i)
   if (!('report' in r)) throw new Error(JSON.stringify(r))
@@ -22,7 +26,8 @@ const read = (i: TestReportInput): TestReport => {
 describe('readTestReport', () => {
   it('reads Godot GUT JUnit XML: names, outcomes, assertion counts and scenario ids', () => {
     const r = read(input('gut-pass.xml', 'junit'))
-    expect(r.totals).toEqual({ passed: 3, failed: 0, error: 0, skipped: 0 })
+    // The helper test is marked risky by GUT, so it is not a pass.
+    expect(r.totals).toEqual({ passed: 2, failed: 0, error: 0, skipped: 1 })
     expect(r.cases[0]).toEqual({
       name: 'test_sc_0001_door_opens_when_room_cleared', suite: 'res://test/unit/test_room_manager.gd', outcome: 'passed',
       assertions: 2, duration_ms: 11, ids: ['SC-0001'],
@@ -85,10 +90,12 @@ describe('bindScenarios', () => {
     expect(bindScenarios([gut, gutFail], ['SC-0002'])[0].status).toBe('failed')
   })
 
-  it('a GUT pass with zero assertions does not count as covered', () => {
-    const x = '<testsuites><testsuite><testcase name="test_sc_0007_nothing" assertions="0" status="risky"/></testsuite></testsuites>'
+  it('a GUT pass with zero assertions, or a risky one, does not count as covered', () => {
+    const x = '<testsuites><testsuite><testcase name="test_sc_0007_nothing" assertions="0" status="pass"/></testsuite></testsuites>'
     const r = read({ format: 'junit', content: x, sha256: sha(x) })
     expect(bindScenarios([r], ['SC-0007'])[0].status).toBe('no_assertions')
+    const y = '<testsuites><testsuite><testcase name="test_sc_0007_nothing" assertions="0" status="risky"/></testsuite></testsuites>'
+    expect(bindScenarios([read({ format: 'junit', content: y, sha256: sha(y) })], ['SC-0007'])[0].status).toBe('not_run')
   })
 })
 
@@ -97,17 +104,18 @@ const SPEC = `## Rooms
 - SC-0002: the stage advances exactly once per clear
 - SC-0003: saving then respawning restores the checkpoint
 `
+const attested = attestTestReportsByDigest(record(SPEC))
 
 describe('SV101 with test reports', () => {
   it('covers criteria from the reports, without false SV101 warnings, even with an empty test log', () => {
-    const r = SpecCoverageValidator.validate(SPEC, '', '', [input('gut-pass.xml', 'junit'), input('dotnet-pass.trx', 'trx')], attested)
+    const r = SpecCoverageValidator.validate(SPEC, '', '', [input('gut-pass.xml', 'junit'), input('dotnet-pass.trx', 'trx')], attested, REV)
     expect(r.issues).toEqual([])
     expect(r.coverage.map(c => [c.level, c.match_type])).toEqual([[1, 'test_report'], [1, 'test_report'], [1, 'test_report']])
     expect(r.coverage[0].evidence).toBe('SC-0001: 1 passing test in the test report')
   })
 
   it('a failing test for a criterion is SV103, a HIGH finding, not a coverage gap', () => {
-    const r = SpecCoverageValidator.validate(SPEC, '', '', [input('gut-fail.xml', 'junit'), input('dotnet-pass.trx', 'trx')], attested)
+    const r = SpecCoverageValidator.validate(SPEC, '', '', [input('gut-fail.xml', 'junit'), input('dotnet-pass.trx', 'trx')], attested, REV)
     const sv103 = r.issues.filter(i => i.rule_id === 'SV103')
     expect(sv103).toHaveLength(1)
     expect(sv103[0]).toMatchObject({ severity: 'HIGH', type: 'SPEC_MISMATCH', is_blocking: true })
@@ -117,7 +125,7 @@ describe('SV101 with test reports', () => {
 
   it('a tampered report is SV102, is not used, and its criteria fall back to the test log', () => {
     const t = input('gut-pass.xml', 'junit')
-    const r = SpecCoverageValidator.validate(SPEC, '', '', [{ ...t, sha256: sha('another run') }, input('dotnet-pass.trx', 'trx')], attested)
+    const r = SpecCoverageValidator.validate(SPEC, '', '', [{ ...t, sha256: sha('another run') }, input('dotnet-pass.trx', 'trx')], attested, REV)
     const sv102 = r.issues.filter(i => i.rule_id === 'SV102')
     expect(sv102).toHaveLength(1)
     expect(sv102[0].evidence).toContain('gut-pass.xml')
@@ -128,14 +136,14 @@ describe('SV101 with test reports', () => {
 
   it('a skipped test leaves its criterion uncovered and says why', () => {
     const spec = '- SC-0004: the reconstructor keeps method order\n'
-    const r = SpecCoverageValidator.validate(spec, '', '', [input('dotnet-pass.trx', 'trx')], attested)
+    const r = SpecCoverageValidator.validate(spec, '', '', [input('dotnet-pass.trx', 'trx')], attestTestReportsByDigest(record(spec)), REV)
     expect(r.issues[0].rule_id).toBe('SV101')
     expect(r.issues[0].evidence).toContain('SC-0004 was skipped, not run')
   })
 
   it('reports a tampered report even when there is no spec', () => {
     const t = input('gut-pass.xml', 'junit')
-    const r = SpecCoverageValidator.validate(null, '', '', [{ ...t, sha256: sha('x') }], attested)
+    const r = SpecCoverageValidator.validate(null, '', '', [{ ...t, sha256: sha('x') }], attested, REV)
     expect(r.issues.map(i => i.rule_id)).toEqual(['SV102'])
   })
 
@@ -152,7 +160,7 @@ describe('Seal.review with test reports', () => {
     output: 'Rooms now open their door on clear and advance the stage once.',
     evidence: { test_log: '', build_log: '', diff: '', references: [], test_reports: reports },
     risk_hint: null,
-  } as SealInput, { attestTestReport: attest })
+  } as SealInput, { attestTestReport: attest, reviewedRevision: REV })
 
   it('passing GUT and TRX reports raise no SV101', async () => {
     const v = await review([input('gut-pass.xml', 'junit'), input('dotnet-pass.trx', 'trx')])
@@ -180,7 +188,7 @@ describe('only reports the host attests count as coverage', () => {
 
   it('a forged passing report with a matching hash still covers nothing', () => {
     const forged = '<testsuites><testsuite name="s"><testcase name="test_sc_0001_door_opens" assertions="3"/></testsuite></testsuites>'
-    const r = SpecCoverageValidator.validate(SPEC, '', '', [{ format: 'junit', content: forged, sha256: sha(forged), label: 'forged' }], attested)
+    const r = SpecCoverageValidator.validate(SPEC, '', '', [{ format: 'junit', content: forged, sha256: sha(forged), label: 'forged' }], attested, REV)
     expect(r.coverage[0].level).toBe(0)
   })
 
@@ -191,15 +199,40 @@ describe('only reports the host attests count as coverage', () => {
 
   it('an attestor that throws or answers anything but true attests nothing', () => {
     for (const attest of [() => { throw new Error('down') }, () => 'yes' as never, () => 1 as never]) {
-      const r = SpecCoverageValidator.validate(SPEC, '', '', [input('gut-pass.xml', 'junit')], attest)
+      const r = SpecCoverageValidator.validate(SPEC, '', '', [input('gut-pass.xml', 'junit')], attest, REV)
       expect(r.coverage[0].level).toBe(0)
     }
   })
 
   it('a digest attests only the same format and content', () => {
-    const asTrx = attestTestReportsByDigest([{ format: 'trx', sha256: sha(text('gut-pass.xml')) }])
-    expect(SpecCoverageValidator.validate(SPEC, '', '', [input('gut-pass.xml', 'junit')], asTrx).coverage[0].level).toBe(0)
-    expect(() => attestTestReportsByDigest([{ format: 'junit', sha256: 'abc' }])).toThrow(TypeError)
+    const asTrx = attestTestReportsByDigest([{ format: 'trx', sha256: sha(text('gut-pass.xml')), revision: REV, spec_sha256: sha(SPEC) }])
+    expect(SpecCoverageValidator.validate(SPEC, '', '', [input('gut-pass.xml', 'junit')], asTrx, REV).coverage[0].level).toBe(0)
+    expect(() => attestTestReportsByDigest([{ format: 'junit', sha256: 'abc', revision: REV, spec_sha256: sha(SPEC) }])).toThrow(TypeError)
+  })
+
+  it('a report attested for another revision or another spec covers nothing', () => {
+    const pass = [input('gut-pass.xml', 'junit'), input('dotnet-pass.trx', 'trx')]
+    const otherRev = attestTestReportsByDigest(record(SPEC, 'a'.repeat(40)))
+    expect(SpecCoverageValidator.validate(SPEC, '', '', pass, otherRev, REV).coverage.map(c => c.level)).toEqual([0, 0, 0])
+    const otherSpec = attestTestReportsByDigest(record(SPEC + '\n- AC-9: an extra criterion'))
+    expect(SpecCoverageValidator.validate(SPEC, '', '', pass, otherSpec, REV).coverage.map(c => c.level)).toEqual([0, 0, 0])
+  })
+
+  it('without a trusted revision under review, no report counts as coverage', () => {
+    const r = SpecCoverageValidator.validate(SPEC, '', '', [input('gut-pass.xml', 'junit'), input('dotnet-pass.trx', 'trx')], attested)
+    expect(r.coverage.map(c => c.level)).toEqual([0, 0, 0])
+    expect(r.assumptions.join(' ')).toContain('no trusted revision')
+  })
+
+  it('the attestor is asked about the revision and the spec under review', () => {
+    const seen: unknown[] = []
+    SpecCoverageValidator.validate(SPEC, '', '', [input('gut-pass.xml', 'junit')], r => { seen.push(r); return false }, REV)
+    expect(seen[0]).toMatchObject({ format: 'junit', revision: REV, spec_sha256: sha(SPEC) })
+  })
+
+  it('a digest record needs the revision and the spec it ran for', () => {
+    expect(() => attestTestReportsByDigest([{ format: 'junit', sha256: sha('x') } as never])).toThrow(TypeError)
+    expect(() => attestTestReportsByDigest([{ format: 'junit', sha256: sha('x'), revision: REV, spec_sha256: 'nope' }])).toThrow(TypeError)
   })
 
   it('Seal.review takes the attestor from the calling application only', async () => {
@@ -209,6 +242,21 @@ describe('only reports the host attests count as coverage', () => {
       risk_hint: null,
     } as SealInput)
     expect(v.deterministic_findings.some(i => i.rule_id === 'SV101')).toBe(true)
+  })
+})
+
+describe('GUT statuses that are not a pass', () => {
+  const junit = (status: string) => {
+    const content = `<testsuites><testsuite name="s"><testcase name="test_sc_0001_door_opens" assertions="2" status="${status}"/></testsuite></testsuites>`
+    return read({ format: 'junit', content, sha256: sha(content) })
+  }
+  it('risky and unknown explicit statuses do not count as passed', () => {
+    for (const status of ['risky', 'RISKY', 'inconclusive', 'weird']) expect(junit(status).cases[0].outcome).not.toBe('passed')
+  })
+  it('pass statuses, and no status at all, still pass', () => {
+    for (const status of ['pass', 'passed', 'success']) expect(junit(status).cases[0].outcome).toBe('passed')
+    const content = '<testsuites><testsuite name="s"><testcase name="t"/></testsuite></testsuites>'
+    expect(read({ format: 'junit', content, sha256: sha(content) }).cases[0].outcome).toBe('passed')
   })
 })
 

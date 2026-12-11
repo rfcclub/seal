@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { SealIssue, makeIssue } from '../types.js'
 import { mutationSurvivorEvidence } from '../spec/mutation-probe.js'
 import { bindScenarios, idsIn, isAttested, readTestReport, type ScenarioBinding, type TestReport, type TestReportAttestor, type TestReportInput } from '../reports/test-reports.js'
@@ -123,18 +124,24 @@ export class SpecCoverageValidator {
    * Unlike SpecCoverageDetector (keyword heuristic), this validator
    * checks actual assertion and test name patterns in the test log.
    */
-  static validate(spec: string | null, testLog: string, diff: string, testReports: readonly TestReportInput[] = [], attest?: TestReportAttestor): SpecCoverageResult {
+  static validate(spec: string | null, testLog: string, diff: string, testReports: readonly TestReportInput[] = [], attest?: TestReportAttestor, revision?: string): SpecCoverageResult {
     // Structured reports are checked first: a report whose hash does not match is refused and reported, spec or no spec.
     // Every readable report can show a failing test; only one the host attests can show coverage.
     const reports: TestReport[] = []
     const attested: TestReport[] = []
     const reportIssues: SealIssue[] = []
     const reportAssumptions: string[] = []
+    // A report covers criteria only for the revision and spec it ran against, so both go to the attestor.
+    const hasRevision = typeof revision === 'string' && revision.trim() !== ''
+    const binding = { revision: hasRevision ? revision : '', spec_sha256: createHash('sha256').update(spec ?? '').digest('hex') }
+    if (attest && testReports.length > 0 && !hasRevision) {
+      reportAssumptions.push('The calling application gave no trusted revision under review, so no test report counts as coverage')
+    }
     testReports.forEach((input, index) => {
       const r = readTestReport(input)
       if ('report' in r) {
         reports.push(r.report)
-        if (isAttested(attest, r.report)) attested.push(r.report)
+        if (hasRevision && isAttested(attest, r.report, binding)) attested.push(r.report)
         else reportAssumptions.push(`Test report ${r.report.label ?? `#${index + 1}`} is not attested by the host, so its passing tests do not count as coverage`)
       } else {
         reportIssues.push(makeIssue({

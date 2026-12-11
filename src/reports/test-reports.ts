@@ -41,34 +41,62 @@ export interface TestReport {
   totals: Record<TestOutcome, number>
 }
 
-/**
- * A host adapter backed by something the reviewed input cannot write, such as the digests the CI
- * job recorded for the reports it wrote. It answers true only for a report that job produced.
- */
-export type TestReportAttestor = (report: Readonly<{ format: TestReportFormat; sha256: string; label?: string }>) => boolean
+/** What the attestor is asked: this report, for the revision and the spec under review. */
+export interface TestReportQuestion {
+  format: TestReportFormat
+  sha256: string
+  label?: string
+  /** The revision under review, from the calling application (ReviewOptions.reviewedRevision). */
+  revision: string
+  /** SHA-256 of the spec under review, whose criteria the report would cover. */
+  spec_sha256: string
+}
 
-/** Builds an attestor from the digests a trusted CI job recorded. Format and digest must both match. */
-export function attestTestReportsByDigest(list: ReadonlyArray<{ format: TestReportFormat; sha256: string }>): TestReportAttestor {
-  if (!Array.isArray(list)) throw new TypeError('test report digests must be an array')
+/**
+ * A host adapter backed by something the reviewed input cannot write, such as what the CI job
+ * recorded for the reports it wrote. It answers true only for a report that job produced by
+ * running the revision under review against the spec under review; integrity alone is not coverage.
+ */
+export type TestReportAttestor = (report: Readonly<TestReportQuestion>) => boolean
+
+/** One report a trusted CI job wrote: its digest, and the revision and spec it ran for. */
+export interface TestReportRecord {
+  format: TestReportFormat
+  sha256: string
+  revision: string
+  spec_sha256: string
+  run_id?: string
+}
+
+/** Builds an attestor from what a trusted CI job recorded. Format, digest, revision and spec must all match. */
+export function attestTestReportsByDigest(list: ReadonlyArray<TestReportRecord>): TestReportAttestor {
+  if (!Array.isArray(list)) throw new TypeError('test report records must be an array')
   const keys = new Set(list.map(d => {
-    if (!d || typeof d !== 'object' || !(TEST_REPORT_FORMATS as readonly unknown[]).includes(d.format) || typeof d.sha256 !== 'string' || !HEX64.test(d.sha256)) {
-      throw new TypeError('each test report digest needs a known format and a SHA-256 hex digest')
+    if (!d || typeof d !== 'object' || !(TEST_REPORT_FORMATS as readonly unknown[]).includes(d.format) || typeof d.sha256 !== 'string' || !HEX64.test(d.sha256) ||
+      typeof d.revision !== 'string' || d.revision.trim() === '' || typeof d.spec_sha256 !== 'string' || !HEX64.test(d.spec_sha256)) {
+      throw new TypeError('each test report record needs a known format, a SHA-256 hex digest, the revision it ran on and the SHA-256 of the spec')
     }
-    return `${d.format}:${d.sha256}`
+    return JSON.stringify([d.format, d.sha256, d.revision, d.spec_sha256])
   }))
-  return r => keys.has(`${r.format}:${r.sha256}`)
+  return r => keys.has(JSON.stringify([r.format, r.sha256, r.revision, r.spec_sha256]))
 }
 
 /** Asks the attestor. A throw or any answer but true attests nothing. */
-export function isAttested(attest: TestReportAttestor | undefined, report: TestReport): boolean {
+export function isAttested(attest: TestReportAttestor | undefined, report: TestReport, binding: { revision: string; spec_sha256: string }): boolean {
   if (!attest) return false
-  try { return attest(Object.freeze({ format: report.format, sha256: report.sha256, ...(report.label !== undefined ? { label: report.label } : {}) })) === true } catch { return false }
+  try {
+    return attest(Object.freeze({
+      format: report.format, sha256: report.sha256, ...(report.label !== undefined ? { label: report.label } : {}),
+      revision: binding.revision, spec_sha256: binding.spec_sha256,
+    })) === true
+  } catch { return false }
 }
 
 export type TestReportError = { code: 'UNSUPPORTED_FORMAT' | 'HASH_MISSING' | 'HASH_MISMATCH' | 'MALFORMED' | 'TOO_LARGE'; message: string }
 
 export const MAX_REPORT_BYTES = 32 * 1024 * 1024
 const HEX64 = /^[0-9a-f]{64}$/
+const PASS_STATUSES = new Set(['pass', 'passed', 'success', 'ok'])
 
 // ── A small XML reader. No DTDs and no external entities: a report that declares one is refused. ──
 
@@ -183,10 +211,12 @@ function junitCase(c: XmlElement, suite: string | undefined): TestCaseResult {
   const child = (n: string) => c.children.find(x => x.name === n)
   const failure = child('failure'), error = child('error'), skipped = child('skipped')
   // GUT writes status="pass" | "fail" | "pending" | "risky" as well as the usual child elements.
+  // No status is plain JUnit and passes; an explicit status passes only when it says so. Risky,
+  // or anything unknown, did not run to a clear pass and counts as skipped.
   const status = c.attrs.status?.toLowerCase()
-  const outcome: TestOutcome = failure || status === 'fail' || status === 'failed' ? 'failed'
+  const outcome: TestOutcome = failure || status === 'fail' || status === 'failed' || status === 'failure' ? 'failed'
     : error || status === 'error' ? 'error'
-      : skipped || status === 'pending' || status === 'skipped' ? 'skipped'
+      : skipped || (status !== undefined && !PASS_STATUSES.has(status)) ? 'skipped'
         : 'passed'
   const detail = failure ?? error ?? skipped
   const message = detail ? (detail.attrs.message ?? detail.text.trim()).slice(0, 500) : undefined

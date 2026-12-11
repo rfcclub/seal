@@ -37,6 +37,12 @@ export interface ReviewOptions extends PropertyReviewOptions {
    * readable report can still show a failing test. Never build it from the reviewed input.
    */
   attestTestReport?: TestReportAttestor
+  /**
+   * The revision under review (a commit or tree id), from trusted code. A test report counts as
+   * coverage only when the attestor confirms it was produced for this revision and this spec;
+   * without it, no report counts.
+   */
+  reviewedRevision?: string
 }
 
 const registry = new ExtensionRegistry()
@@ -138,7 +144,7 @@ export const Seal = {
     let specDetectorResult
     const testReports = Array.isArray(input.evidence.test_reports) ? input.evidence.test_reports : []
     if (input.evidence.test_log.trim().length > 0 || testReports.length > 0) {
-      specCoverageResult = SpecCoverageValidator.validate(input.spec, input.evidence.test_log, input.evidence.diff, testReports, options.attestTestReport)
+      specCoverageResult = SpecCoverageValidator.validate(input.spec, input.evidence.test_log, input.evidence.diff, testReports, options.attestTestReport, options.reviewedRevision)
       specDetectorResult = { issues: [], assumptions: [] }
     } else {
       specCoverageResult = { issues: [], assumptions: [], trust_deductions: 0, coverage: [] }
