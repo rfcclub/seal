@@ -186,17 +186,17 @@ const start = await gate.startSupervision(async () => monitorApi.health(run_id))
 | `WATCHDOG_NOT_ISOLATED` | The watchdog's state is inside agent-controlled state. |
 | `PROBE_FAILED` | The probe threw. |
 
-A failed start can be retried. The constructor throws if supervision is required and no `stopActuator` is given.
+A failed start can be retried, but only one start runs at a time: a second call while a probe is still answering throws. If a pause or stop is sent while the probe runs, the start fails with `CONTAINED`, even when the probe then reports healthy, because containment is final. The constructor throws if supervision is required and no `stopActuator` is given.
 
 **During the run.** Monitors report through `reportViolation({ monitor_id, severity, detail })`. A report from a monitor the policy does not name is recorded with `ignored: 'unknown_monitor'` and changes nothing, so the agent cannot stop or steer the run by posing as a monitor. An unknown severity is treated as critical.
 
 - `critical`: the gate stops acting at once (`SUPERVISION_STOPPED` on every later action) and sends `{ run_id, actuator_id, action: 'stop', reason }` to the actuator. The model is not asked.
-- `high`: when `human_ack_timeout_ms` is set, the violation waits for `acknowledgeViolation(by)`. If the timeout passes first, the next call to `evaluate` pauses the run (`SUPERVISION_PAUSED`) and sends a `pause` command. `settle()` waits for commands in flight.
+- `high`: when `human_ack_timeout_ms` is set, the violation waits for `acknowledgeViolation(by)`. If the timeout passes first, the gate pauses the run (`SUPERVISION_PAUSED`) and sends a `pause` command. A timer fires the deadline, so an idle run is paused even when the agent makes no further call; pass `setTimer` to the constructor to use your own scheduler. `settle()` waits for every pause and stop command in flight.
 - `low` and `medium` are recorded.
 
 Each containment is recorded with the command, whether the actuator confirmed it, its detail (or the error it threw), and `delay_ms` from detection to the actuator's answer. A failed stop leaves the gate stopped and the failure on record. Outcomes reported after a high or critical violation carry `after_violation: true`.
 
-`close('DONE')` ends `BLOCKED` while supervision is not started, paused or stopped, and the close entry carries `supervision_state`.
+`close('DONE')` ends `BLOCKED` while supervision is not started, paused or stopped, while a high violation still waits for review (`unresolved_review`), or while a pause or stop has not been answered by the actuator. The close entry carries `supervision_state`, and lists each unanswered command under `unresolved_containment` with how long it had waited; an answer that arrives after close is not added to the receipt, so an unconfirmed stop never reads as a successful one.
 
 ## Denials stick
 

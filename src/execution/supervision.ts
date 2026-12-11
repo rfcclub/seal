@@ -43,6 +43,8 @@ export interface Violation {
 export type StartProblem =
   | 'PROBE_FAILED' | 'MONITOR_MISSING' | 'MONITOR_UNHEALTHY' | 'MONITOR_VERSION' | 'MONITOR_SESSION'
   | 'ACTUATOR_UNREACHABLE' | 'POLICY_VERSION' | 'WATCHDOG_NOT_ISOLATED'
+  /** A pause or stop was sent while the probe ran; containment is final. */
+  | 'CONTAINED'
 
 export function validateSupervision(s: unknown, risk: unknown): void {
   if (risk !== undefined && risk !== 'low' && risk !== 'high') throw new TypeError('ExecutionPolicy.risk must be low or high')

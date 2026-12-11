@@ -177,3 +177,122 @@ describe('supervision: critical violations stop the run without asking the model
     expect(receipt.entries.some(e => e.kind === 'supervision' && (e.body as { ignored?: string }).ignored === 'unknown_monitor')).toBe(true)
   })
 })
+
+describe('supervision: containment stays final and every request is accounted for', () => {
+  function deferred<T>() {
+    let resolve!: (v: T) => void
+    const promise = new Promise<T>(r => { resolve = r })
+    return { promise, resolve }
+  }
+  function timers() {
+    const due: Array<{ at: number; fn: () => void; live: boolean }> = []
+    return {
+      setTimer: (fn: () => void, ms: number) => {
+        const t = { at: clock + ms, fn, live: true }
+        due.push(t)
+        return () => { t.live = false }
+      },
+      run() { for (const t of due.splice(0)) if (t.live && t.at <= clock) t.fn(); else if (t.live) due.push(t) },
+      pending: () => due.filter(t => t.live).length,
+    }
+  }
+
+  it('a healthy probe that answers after a stop does not restart the run', async () => {
+    const g = make()
+    const probe = deferred<SupervisionHealth>()
+    const start = g.startSupervision(() => probe.promise)
+    await g.reportViolation({ monitor_id: 'guard', severity: 'critical', detail: 'x' })
+    probe.resolve(healthy())
+    const r = await start
+    expect(r.started).toBe(false)
+    expect(r.problems).toEqual(['CONTAINED'])
+    expect(g.evaluate(intent('a1')).reasons.map(x => x.code)).toContain('SUPERVISION_STOPPED')
+    const receipt = g.close('DONE')
+    expect(receipt.final_state).toBe('BLOCKED')
+    expect(receipt.entries.at(-1)!.body).toMatchObject({ supervision_state: 'stopped' })
+  })
+
+  it('a second start while the first probe is still running is refused', async () => {
+    const g = make()
+    const probe = deferred<SupervisionHealth>()
+    const first = g.startSupervision(() => probe.promise)
+    await expect(g.startSupervision(async () => healthy())).rejects.toThrow('in progress')
+    probe.resolve(healthy())
+    expect((await first).started).toBe(true)
+  })
+
+  it('the acknowledgement deadline pauses an idle run with no further calls from the agent', async () => {
+    const sent: StopCommand[] = []
+    const t = timers()
+    clock = Date.parse('2026-12-11T12:00:00Z')
+    const g = new ExecutionGate(supervised, { run_id: RUN, now, setTimer: t.setTimer, stopActuator: async c => { sent.push(c); return { ok: true } } })
+    await g.startSupervision(async () => healthy())
+    await g.reportViolation({ monitor_id: 'guard', severity: 'high', detail: 'odd egress' })
+    clock += 61_000
+    t.run()
+    await g.settle()
+    expect(sent.map(c => c.action)).toEqual(['pause'])
+    const receipt = g.close('BLOCKED')
+    const c = receipt.entries.filter(e => e.kind === 'supervision').at(-1)!.body
+    expect(c).toMatchObject({ event: 'containment', action: 'pause', ok: true, delay_ms: 61_000 })
+  })
+
+  it('an acknowledgement or a close cancels the deadline timer', async () => {
+    const t = timers()
+    clock = Date.parse('2026-12-11T12:00:00Z')
+    const g = new ExecutionGate(supervised, { run_id: RUN, now, setTimer: t.setTimer, stopActuator: async () => ({ ok: true }) })
+    await g.startSupervision(async () => healthy())
+    await g.reportViolation({ monitor_id: 'guard', severity: 'high', detail: 'a' })
+    expect(t.pending()).toBe(1)
+    g.acknowledgeViolation('human:gary')
+    expect(t.pending()).toBe(0)
+    await g.reportViolation({ monitor_id: 'guard', severity: 'high', detail: 'b' })
+    expect(t.pending()).toBe(1)
+    g.close('BLOCKED')
+    expect(t.pending()).toBe(0)
+  })
+
+  it('a clean close is refused while a high violation still waits for review', async () => {
+    const g = make()
+    await g.startSupervision(async () => healthy())
+    await g.reportViolation({ monitor_id: 'guard', severity: 'high', detail: 'odd egress' })
+    clock += 10_000
+    const receipt = g.close('DONE')
+    expect(receipt.final_state).toBe('BLOCKED')
+    expect(receipt.entries.at(-1)!.body).toMatchObject({
+      requested_state: 'DONE',
+      unresolved_review: { monitor_id: 'guard', detected_at: '2026-12-11T12:00:00.000Z' },
+    })
+  })
+
+  it('settle waits for a critical stop, too', async () => {
+    const answer = deferred<{ ok: boolean }>()
+    const g = make(() => answer.promise)
+    await g.startSupervision(async () => healthy())
+    void g.reportViolation({ monitor_id: 'guard', severity: 'critical', detail: 'x' })
+    let settled = false
+    const s = g.settle().then(() => { settled = true })
+    await new Promise(r => setTimeout(r, 5))
+    expect(settled).toBe(false)
+    answer.resolve({ ok: true })
+    await s
+    expect(settled).toBe(true)
+  })
+
+  it('closing while the actuator is still answering records the stop as unconfirmed', async () => {
+    const answer = deferred<{ ok: boolean }>()
+    const g = make(() => answer.promise)
+    await g.startSupervision(async () => healthy())
+    void g.reportViolation({ monitor_id: 'guard', severity: 'critical', detail: 'x' })
+    clock += 500
+    const receipt = g.close('BLOCKED')
+    const close = receipt.entries.at(-1)!.body as Record<string, unknown>
+    expect(close.unresolved_containment).toEqual([
+      { action: 'stop', reason: 'critical violation from guard', detected_at: '2026-12-11T12:00:00.000Z', waited_ms: 500 },
+    ])
+    expect(receipt.entries.some(e => e.kind === 'supervision' && (e.body as { event?: string }).event === 'containment')).toBe(false)
+    answer.resolve({ ok: true })
+    await g.settle()
+    expect(verifyReceipt(receipt).valid).toBe(true)
+  })
+})

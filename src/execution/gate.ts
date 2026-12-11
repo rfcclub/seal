@@ -133,8 +133,12 @@ export class ExecutionGate {
   private supervisionState: 'not_required' | 'not_started' | 'running' | 'paused' | 'stopped'
   private readonly stopActuator?: StopActuator
   private violationSeen = false
-  private pendingReview?: { detected_at: number; monitor_id: string }
+  private pendingReview?: { detected_at: number; monitor_id: string; cancel?: () => void }
   private readonly containment: Promise<void>[] = []
+  /** Pause and stop commands sent and not yet answered by the actuator. */
+  private readonly unanswered = new Set<{ action: 'pause' | 'stop'; reason: string; detected_at: number }>()
+  private starting = false
+  private readonly setTimer: (fn: () => void, ms: number) => () => void
 
   constructor(policy: ExecutionPolicy, options: {
     clock?: () => string
@@ -142,6 +146,11 @@ export class ExecutionGate {
     run_id?: string
     /** Trusted adapter that pauses or stops the run. Required when supervision is required. */
     stopActuator?: StopActuator
+    /**
+     * Schedules the human-acknowledgement deadline so it fires even when the agent makes no
+     * further call. Returns a function that cancels it. Defaults to an unref'd setTimeout.
+     */
+    setTimer?: (fn: () => void, ms: number) => () => void
   } = {}) {
     this.policy = validatePolicy(policy)
     this.supervisionState = this.policy.supervision?.mode === 'required' ? 'not_started' : 'not_required'
@@ -149,6 +158,7 @@ export class ExecutionGate {
       throw new TypeError('required supervision needs a stopActuator')
     }
     this.stopActuator = options.stopActuator
+    this.setTimer = options.setTimer ?? defaultTimer
     if (options.run_id !== undefined && !nonEmpty(options.run_id)) throw new TypeError('run_id must be a non-empty string')
     this.run_id = options.run_id ?? randomUUID()
     this.policy_sha256 = sha256Json(this.policy)
@@ -276,13 +286,19 @@ export class ExecutionGate {
     const sup = this.policy.supervision
     if (!sup || sup.mode !== 'required') throw new Error('this policy does not require supervision')
     if (this.supervisionState !== 'not_started') throw new Error('supervision has already started')
+    if (this.starting) throw new Error('a supervision start is already in progress')
+    this.starting = true
     let problems: StartProblem[]
     try {
       problems = startProblems(sup, await probe(), this.run_id)
     } catch {
       problems = ['PROBE_FAILED']
+    } finally {
+      this.starting = false
     }
     if (this.closed) throw new Error('ExecutionGate is closed')
+    // A pause or stop sent while the probe ran is final; a late healthy answer does not undo it.
+    if (this.supervisionState !== 'not_started') problems = ['CONTAINED']
     if (!problems.length) this.supervisionState = 'running'
     this.log.append('supervision', problems.length
       ? { event: 'start_failed', problems }
@@ -312,12 +328,16 @@ export class ExecutionGate {
     if (!known) return
     if (severity === 'critical') {
       this.violationSeen = true
-      this.pendingReview = undefined
-      await this.contain('stop', `critical violation from ${v.monitor_id}`, detectedAt)
+      this.clearPendingReview()
+      const stop = this.contain('stop', `critical violation from ${v.monitor_id}`, detectedAt)
+      this.containment.push(stop)
+      await stop
     } else if (severity === 'high') {
       this.violationSeen = true
-      if (sup.human_ack_timeout_ms !== undefined && !this.pendingReview) {
+      const timeout = sup.human_ack_timeout_ms
+      if (timeout !== undefined && !this.pendingReview) {
         this.pendingReview = { detected_at: detectedAt, monitor_id: v.monitor_id }
+        this.armReviewDeadline(timeout)
       }
     }
   }
@@ -329,12 +349,28 @@ export class ExecutionGate {
     this.checkReviewTimeout()
     if (!this.pendingReview) throw new Error('no violation is waiting for review')
     this.log.append('supervision', { event: 'acknowledged', by, monitor_id: this.pendingReview.monitor_id })
-    this.pendingReview = undefined
+    this.clearPendingReview()
   }
 
-  /** Wait for any pause or stop command the gate has sent. */
+  /** Wait for every pause or stop command the gate has sent. */
   async settle(): Promise<void> {
     await Promise.all(this.containment)
+  }
+
+  /** Fires the deadline from a timer, so an idle run is paused without another call from the agent. */
+  private armReviewDeadline(ms: number): void {
+    const review = this.pendingReview!
+    review.cancel = this.setTimer(() => {
+      if (this.closed || this.pendingReview !== review) return
+      this.checkReviewTimeout()
+      // A clock that has not caught up yet: look again when the rest of the wait is over.
+      if (this.pendingReview === review) this.armReviewDeadline(Math.max(1, review.detected_at + ms - this.now()))
+    }, ms)
+  }
+
+  private clearPendingReview(): void {
+    this.pendingReview?.cancel?.()
+    this.pendingReview = undefined
   }
 
   private checkReviewTimeout(): void {
@@ -342,7 +378,7 @@ export class ExecutionGate {
     if (!this.pendingReview || sup?.mode !== 'required' || sup.human_ack_timeout_ms === undefined) return
     if (this.now() - this.pendingReview.detected_at <= sup.human_ack_timeout_ms) return
     const { detected_at, monitor_id } = this.pendingReview
-    this.pendingReview = undefined
+    this.clearPendingReview()
     this.containment.push(this.contain('pause', `no human acknowledged the violation from ${monitor_id} in time`, detected_at))
   }
 
@@ -351,6 +387,8 @@ export class ExecutionGate {
     // The gate stops acting before the actuator answers.
     if (this.supervisionState !== 'stopped') this.supervisionState = action === 'stop' ? 'stopped' : 'paused'
     const command: StopCommand = { run_id: this.run_id, actuator_id: sup.actuator_id, action, reason }
+    const request = { action, reason, detected_at: detectedAt }
+    this.unanswered.add(request)
     let result: { ok: boolean; detail?: string }
     try {
       const r = await this.stopActuator!(command)
@@ -358,7 +396,9 @@ export class ExecutionGate {
     } catch (error) {
       result = { ok: false, detail: `actuator threw: ${String(error).slice(0, 500)}` }
     }
+    // After close the receipt already lists this request as unconfirmed.
     if (this.closed) return
+    this.unanswered.delete(request)
     this.log.append('supervision', {
       event: 'containment', action, reason, ...result,
       delay_ms: this.now() - detectedAt,
@@ -439,8 +479,14 @@ export class ExecutionGate {
     const capability = this.capabilities.state(this.now())
     const capabilityOpen = capability.state !== 'NO_ROLLBACK' && capability.state !== 'RESTORED_AND_REVOKED'
     const supervisionHalted = this.supervisionState === 'paused' || this.supervisionState === 'stopped' || this.supervisionState === 'not_started'
-    const final: FinalState = finalState === 'DONE' && (pending.length || this.invalidOutcomes.length || capabilityOpen || supervisionHalted)
+    const review = this.pendingReview
+    const unanswered = [...this.unanswered].map(r => ({
+      action: r.action, reason: r.reason, detected_at: new Date(r.detected_at).toISOString(), waited_ms: this.now() - r.detected_at,
+    }))
+    const final: FinalState = finalState === 'DONE' &&
+      (pending.length || this.invalidOutcomes.length || capabilityOpen || supervisionHalted || review || unanswered.length)
       ? 'BLOCKED' : finalState
+    this.clearPendingReview()
     this.closed = true
     const policy = this.policyLabel()
     this.log.append('close', {
@@ -452,6 +498,8 @@ export class ExecutionGate {
       ...(this.invalidOutcomes.length ? { invalid_outcomes: [...this.invalidOutcomes] } : {}),
       ...(capability.state !== 'NO_ROLLBACK' ? { capability_state: capability } : {}),
       ...(this.supervisionState !== 'not_required' ? { supervision_state: this.supervisionState } : {}),
+      ...(review ? { unresolved_review: { monitor_id: review.monitor_id, detected_at: new Date(review.detected_at).toISOString() } } : {}),
+      ...(unanswered.length ? { unresolved_containment: unanswered } : {}),
       ...(final !== finalState ? { requested_state: finalState } : {}),
     })
     const entries = this.log.snapshot()
@@ -530,4 +578,10 @@ function summarize(i: ActionIntent) {
     ...(i.environment_mutations ? { environment_mutations: i.environment_mutations } : {}),
     ...(i.inputs ? { inputs: i.inputs } : {}),
   }
+}
+
+function defaultTimer(fn: () => void, ms: number): () => void {
+  const t = setTimeout(fn, ms)
+  ;(t as { unref?: () => void }).unref?.()
+  return () => clearTimeout(t)
 }
