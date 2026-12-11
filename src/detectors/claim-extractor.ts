@@ -90,7 +90,7 @@ const STRUCTURAL_PATTERNS: Array<{
   },
 ]
 
-function stripCodeFences(text: string): { stripped: string; fenceRanges: Array<[number, number]> } {
+export function stripCodeFences(text: string): { stripped: string; fenceRanges: Array<[number, number]> } {
   const fenceRanges: Array<[number, number]> = []
   const blockFence = /```[\s\S]*?```/g
   let match: RegExpExecArray | null
@@ -104,7 +104,7 @@ function stripCodeFences(text: string): { stripped: string; fenceRanges: Array<[
   return { stripped: text, fenceRanges }
 }
 
-function isInFence(pos: number, fenceRanges: Array<[number, number]>): boolean {
+export function isInFence(pos: number, fenceRanges: Array<[number, number]>): boolean {
   return fenceRanges.some(([start, end]) => pos >= start && pos < end)
 }
 
