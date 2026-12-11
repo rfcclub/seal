@@ -1,6 +1,10 @@
 export { ExecutionGate, targetInScope } from './gate.js'
 export { verifyReceipt, canonicalJson, sha256Json } from './receipt.js'
 export type { ReceiptCheck } from './receipt.js'
+export { CAPABILITY_KINDS, CAPABILITY_EVENTS } from './capabilities.js'
+export type {
+  CapabilityKind, CapabilityEvent, CapabilityRecord, CapabilityState, CapabilityStateName, RevocationCheck, RevocationVerifier,
+} from './capabilities.js'
 export { CREDENTIAL_PROVENANCE } from './types.js'
 export {
   EFFECT_CLASSES, PROTECTED_RESOURCES, AUTHORITY_KINDS, DETECTOR_CLASSES,
