@@ -280,7 +280,7 @@ export class ExecutionGate {
    */
   async verifyCapabilities(verifier: RevocationVerifier): Promise<void> {
     this.assertOpen()
-    for (const cap of this.capabilities.open()) {
+    for (const { record: cap, generation } of this.capabilities.open()) {
       let check: RevocationCheck
       try {
         const answer = await verifier(Object.freeze({ ...cap }))
@@ -288,8 +288,13 @@ export class ExecutionGate {
       } catch {
         check = 'unknown'
       }
-      this.capabilities.setCheck(cap.capability_id, check)
-      this.log.append('capability', { capability_id: cap.capability_id, verified: check })
+      // The run closed while the verifier was answering: the receipt is final, so the answer is dropped.
+      if (this.closed) return
+      if (this.capabilities.setCheck(cap.capability_id, check, generation)) {
+        this.log.append('capability', { capability_id: cap.capability_id, verified: check })
+      } else {
+        this.log.append('capability', { capability_id: cap.capability_id, verified: check, discarded: 'the capability changed while it was being checked' })
+      }
     }
   }
 

@@ -119,3 +119,72 @@ describe('capability lifecycle after rollback', () => {
     expect(gate().capabilityState().state).toBe('NO_ROLLBACK')
   })
 })
+
+describe('capability checks stay bound to what was checked', () => {
+  const deferred = () => {
+    let resolve!: (c: 'revoked' | 'live' | 'unusable') => void
+    const promise = new Promise<'revoked' | 'live' | 'unusable'>(r => { resolve = r })
+    return { promise, resolve }
+  }
+
+  it('a check that was in flight when the capability was refreshed does not settle the new one', async () => {
+    const g = gate()
+    g.recordCapability({ capability_id: 'token:r', kind: 'token', event: 'minted', risk: 'high' })
+    g.recordRollback({})
+    g.requestRevocation('token:r')
+    const d = deferred()
+    const checking = g.verifyCapabilities(() => d.promise)
+    g.recordCapability({ capability_id: 'token:r', kind: 'token', event: 'refreshed', risk: 'high' })
+    d.resolve('revoked')
+    await checking
+    expect(g.capabilityState().state).not.toBe('RESTORED_AND_REVOKED')
+    const receipt = g.close('DONE')
+    expect(receipt.final_state).toBe('BLOCKED')
+    expect(receipt.entries.some(e => JSON.stringify(e).includes('"verified":"revoked"') && !JSON.stringify(e).includes('discarded'))).toBe(false)
+  })
+
+  it('a check that finishes after close changes nothing and leaves the receipt valid', async () => {
+    const g = gate()
+    g.recordCapability({ capability_id: 'token:late', kind: 'token', event: 'minted', risk: 'high' })
+    g.recordRollback({})
+    const d = deferred()
+    const checking = g.verifyCapabilities(() => d.promise)
+    const receipt = g.close('DONE')
+    expect(receipt.final_state).toBe('BLOCKED')
+    d.resolve('revoked')
+    await checking
+    expect(g.capabilityState().state).toBe('RESTORED_WITH_RESIDUAL_CAPABILITY')
+    expect(verifyReceipt(receipt)).toEqual({ valid: true, anchored: false })
+  })
+
+  it('a refresh without an expiry drops the old expiry', () => {
+    const g = gate(Date.parse('2026-12-11T13:00:00Z'))
+    g.recordCapability({ capability_id: 'token:e', kind: 'token', event: 'minted', risk: 'high', expires_at: '2026-12-11T12:30:00Z' })
+    g.recordCapability({ capability_id: 'token:e', kind: 'token', event: 'refreshed', risk: 'high' })
+    g.recordRollback({})
+    expect(g.capabilityState().residual).toEqual(['token:e'])
+    expect(g.close('DONE').final_state).toBe('BLOCKED')
+  })
+
+  it('a verifier saying live outranks a reported expiry', async () => {
+    const g = gate(Date.parse('2026-12-11T13:00:00Z'))
+    g.recordCapability({ capability_id: 'token:l', kind: 'token', event: 'minted', risk: 'high', expires_at: '2026-12-11T12:30:00Z' })
+    g.recordRollback({})
+    await g.verifyCapabilities(async () => 'live')
+    expect(g.capabilityState().state).toBe('RESTORED_WITH_RESIDUAL_CAPABILITY')
+    expect(g.close('DONE').final_state).toBe('BLOCKED')
+  })
+
+  it('retention ends when the same id comes back as another kind or is minted again', () => {
+    const g = gate()
+    g.recordCapability({ capability_id: 'res:b', kind: 'external_resource', event: 'acquired', risk: 'low' })
+    g.retainCapability('res:b', 'human:gary')
+    g.recordCapability({ capability_id: 'res:b', kind: 'token', event: 'observed', risk: 'high' })
+    g.recordCapability({ capability_id: 'res:c', kind: 'external_resource', event: 'acquired', risk: 'low' })
+    g.retainCapability('res:c', 'human:gary')
+    g.recordCapability({ capability_id: 'res:c', kind: 'external_resource', event: 'minted', risk: 'low' })
+    g.recordRollback({})
+    expect(g.capabilityState().residual).toEqual(['res:b', 'res:c'])
+    expect(g.close('DONE').final_state).toBe('BLOCKED')
+  })
+})

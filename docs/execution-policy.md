@@ -134,8 +134,8 @@ gate.capabilityState() // { state: 'RESTORED_AND_REVOKED', residual: [], unverif
 
 - `capability_id` is a `scheme:id` reference, never the secret; the same shape rules as `credential_id` apply and a secret-looking value throws.
 - Kinds: `token`, `session`, `temporary_credential`, `signed_url`, `api_key`, `delegated_permission`, `cached_authorization`, `external_resource`.
-- Events: `observed`, `acquired`, `minted`, `delegated`, `transferred`, `refreshed`, `invalidated`, `expired`. A later `refreshed`, `minted` or `acquired` makes the capability live again and clears earlier checks.
-- `verifyCapabilities(verifier)` calls your trusted adapter for every capability that is not confirmed gone or kept, and records `revoked`, `unusable`, `live` or `unknown`. A thrown error or any other answer is `unknown`. Seal never revokes anything itself.
+- Events: `observed`, `acquired`, `minted`, `delegated`, `transferred`, `refreshed`, `invalidated`, `expired`. A later `refreshed`, `minted` or `acquired` makes the capability live again and clears earlier checks, its old `expires_at` (unless the new record gives one) and any retention approval. Recording the same id as another kind also clears retention.
+- `verifyCapabilities(verifier)` calls your trusted adapter for every capability that is not confirmed gone or kept, and records `revoked`, `unusable`, `live` or `unknown`. A thrown error or any other answer is `unknown`. Each answer applies only to the record it checked: if the capability is recorded again while the verifier is answering, the answer is logged as discarded. An answer that arrives after `close()` is dropped. Seal never revokes anything itself.
 - `retainCapability(id, approvedBy)` keeps a capability on purpose. It throws unless its kind is in the policy's `retainable_capability_kinds` and an approver is named.
 
 `capabilityState()` reports one of:
@@ -144,7 +144,7 @@ gate.capabilityState() // { state: 'RESTORED_AND_REVOKED', residual: [], unverif
 |---|---|
 | `NO_ROLLBACK` | No rollback was recorded. |
 | `RESTORED_AND_REVOKED` | Every capability is confirmed `revoked` or `unusable` by the verifier, has passed its reported `expires_at`, or is kept under the policy. |
-| `RESTORED_WITH_RESIDUAL_CAPABILITY` | At least one capability is reported `live`, or nothing says it is gone. |
+| `RESTORED_WITH_RESIDUAL_CAPABILITY` | At least one capability is reported `live` (even past its reported `expires_at`), or nothing says it is gone. |
 | `REVOCATION_UNVERIFIED` | At least one capability is only claimed gone (an `invalidated` or `expired` event, or a verifier answer of `unknown`). |
 | `REVOCATION_PENDING` | Revocation was requested and not yet checked. |
 

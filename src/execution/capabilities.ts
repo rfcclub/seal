@@ -64,7 +64,12 @@ interface Tracked {
   revocationRequested: boolean
   check?: RevocationCheck
   retainedBy?: string
+  /** Bumped on every record, so a check started on an older record cannot settle a newer one. */
+  generation: number
 }
+
+/** A capability handed to a verifier, with the record generation the answer will be bound to. */
+export interface OpenCapability { record: CapabilityRecord; generation: number }
 
 /** Tracks capabilities across a run. Rollback restores state; only this ledger says whether access is gone. */
 export class CapabilityLedger {
@@ -73,15 +78,23 @@ export class CapabilityLedger {
 
   record(r: CapabilityRecord): void {
     const prev = this.caps.get(r.capability_id)
-    const t: Tracked = prev ?? { latest: r, claimedEnded: false, revocationRequested: false }
+    const t: Tracked = prev ?? { latest: r, claimedEnded: false, revocationRequested: false, generation: 0 }
+    const kindChanged = prev !== undefined && prev.latest.kind !== r.kind
     t.latest = r
-    if (r.expires_at !== undefined) t.expires_at = r.expires_at
-    if (r.event === 'invalidated' || r.event === 'expired') t.claimedEnded = true
-    else if (r.event === 'refreshed' || r.event === 'minted' || r.event === 'acquired') {
-      // A refreshed or re-acquired capability is live again; earlier checks no longer apply.
+    t.generation++
+    const reactivated = r.event === 'refreshed' || r.event === 'minted' || r.event === 'acquired'
+    if (reactivated) {
+      // A refreshed or re-acquired capability is new access: earlier checks, expiry and approvals no longer apply.
       t.claimedEnded = false
       t.check = undefined
+      t.expires_at = r.expires_at
+      t.retainedBy = undefined
+    } else {
+      if (r.expires_at !== undefined) t.expires_at = r.expires_at
+      if (r.event === 'invalidated' || r.event === 'expired') t.claimedEnded = true
     }
+    // Retention was approved for one kind; the same id as another kind needs its own approval.
+    if (kindChanged) { t.retainedBy = undefined; t.check = undefined }
     this.caps.set(r.capability_id, t)
   }
 
@@ -106,15 +119,18 @@ export class CapabilityLedger {
   }
 
   /** Capabilities a verifier should look at: not retained and not already confirmed gone. */
-  open(): CapabilityRecord[] {
+  open(): OpenCapability[] {
     return [...this.caps.values()]
       .filter(t => t.retainedBy === undefined && t.check !== 'revoked' && t.check !== 'unusable')
-      .map(t => t.latest)
+      .map(t => ({ record: t.latest, generation: t.generation }))
   }
 
-  setCheck(id: string, check: RevocationCheck): void {
+  /** Applies a verifier's answer only to the record generation it checked. Returns false for a stale answer. */
+  setCheck(id: string, check: RevocationCheck, generation: number): boolean {
     const t = this.caps.get(id)
-    if (t) t.check = check
+    if (!t || t.generation !== generation) return false
+    t.check = check
+    return true
   }
 
   state(now: number): CapabilityState {
@@ -125,8 +141,9 @@ export class CapabilityLedger {
     for (const [id, t] of this.caps) {
       if (t.retainedBy !== undefined) continue
       if (t.check === 'revoked' || t.check === 'unusable') continue
-      if (t.expires_at !== undefined && Date.parse(t.expires_at) < now) continue
+      // A current verifier answer of live outranks a reported expiry.
       if (t.check === 'live') { residual.push(id); continue }
+      if (t.expires_at !== undefined && Date.parse(t.expires_at) < now) continue
       if (t.check === 'unknown' || t.claimedEnded) { unverified.push(id); continue }
       if (t.revocationRequested) { pending = true; continue }
       residual.push(id)
