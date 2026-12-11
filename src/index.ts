@@ -148,13 +148,16 @@ export const Seal = {
     // Issue #32: name the files whose diff lines the rules did not read, so the skip is reviewable.
     const docFiles = [...new Set([...skippedFiles(input.output, skipForAllRules), ...skippedFiles(input.evidence.diff, skipForAllRules)])]
     if (docFiles.length > 0) {
-      advisoryNotes.push(`Changed lines in documentation files were not read by any rule: ${docFiles.join(', ')}`)
+      advisoryNotes.push(
+        `Changed lines in documentation files did not trigger RK-CRITICAL, RK-HIGH, RK-HIGH-REMOVED, RK-MEDIUM, AX502, AX503 or CL402 ` +
+        `(AX501 still reads all of output, and AX503 still reads them as rollback evidence): ${docFiles.join(', ')}`,
+      )
     }
     const testFiles = skippedFiles(input.output, f => skipForWordingRules(f) && !skipForAllRules(f), ['added'])
     if (testFiles.length > 0) {
       advisoryNotes.push(
-        `Added lines in test files were not read by the wording rules (CL402 hedging, AX502 deployment wording); ` +
-        `risk, auth and migration rules still read them: ${testFiles.join(', ')}`,
+        `Added lines in test files did not trigger the wording rules CL402 (hedging) and AX502 (deployment wording); ` +
+        `RK-CRITICAL, RK-HIGH, RK-HIGH-REMOVED, RK-MEDIUM, AX501 and AX503 still read them: ${testFiles.join(', ')}`,
       )
     }
 

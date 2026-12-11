@@ -49,14 +49,14 @@ const classify = (output: string, d = '') => RiskClassifier.classify({ output, d
 
 describe('file kinds', () => {
   test.each([
-    'docs/rules.md', 'README.md', 'CHANGELOG.md', 'docs/guide.mdx', 'docs/api.rst', 'notes/plan.adoc', 'LICENSE.txt',
+    'docs/rules.md', 'README.md', 'CHANGELOG.md', 'docs/api.rst', 'notes/plan.adoc', 'LICENSE.txt',
     'tests/fixtures/sample.md',
   ])('%s is documentation', p => expect(isDocPath(p)).toBe(true))
 
   test.each([
     'src/index.ts', 'CLAUDE.md', 'AGENTS.md', 'GEMINI.md', 'skills/review/SKILL.md', '0_SOUL/SOUL.md', 'AXIOMS.md',
     '.claude/commands/ship.md', '.github/copilot-instructions.md', '.github/pull_request_template.md', '.cursor/rules/a.md',
-    'requirements.txt', 'requirements-dev.txt', 'constraints.txt', 'CMakeLists.txt', 'docs/conf.py',
+    'docs/guide.mdx', 'requirements.txt', 'requirements-dev.txt', 'constraints.txt', 'CMakeLists.txt', 'docs/conf.py',
   ])('%s is not documentation', p => expect(isDocPath(p)).toBe(false))
 
   test.each([
@@ -110,6 +110,11 @@ describe('documentation lines set no rule', () => {
     const note = (v.advisory_notes ?? []).find(n => n.includes('docs/rules.md'))
     expect(note).toBeDefined()
     expect(note).toContain('documentation')
+    // The note names the skipped triggers and the reads that remain, not "any rule".
+    for (const id of ['RK-CRITICAL', 'RK-HIGH', 'RK-MEDIUM', 'AX502', 'AX503', 'CL402']) expect(note).toContain(id)
+    expect(note).toContain('AX501 still reads')
+    expect(note).toContain('rollback evidence')
+    expect(note).not.toContain('any rule')
   })
 })
 
@@ -143,6 +148,8 @@ describe('test file lines skip only the wording rules', () => {
     const note = (v.advisory_notes ?? []).find(n => n.includes('tests/detectors/a.test.ts'))
     expect(note).toBeDefined()
     expect(note).toContain('CL402')
+    expect(note).toContain('AX502')
+    expect(note).toContain('RK-CRITICAL, RK-HIGH, RK-HIGH-REMOVED, RK-MEDIUM, AX501 and AX503 still read them')
   })
 })
 
@@ -173,7 +180,12 @@ describe('fail closed', () => {
     expect(classify(MESSAGE, added('CLAUDE.md', 'Clean up with rm -rf build/ before every run.')).matched_rules).toContain('RK-CRITICAL')
   })
 
-  test('requirements.txt is not documentation: "session" there sets RK-MEDIUM', () => {
+  test('MDX is not documentation: an auth change in an .mdx file sets RK-HIGH', () => {
+    const d = added('docs/login.mdx', "export const session = await auth.check(user)")
+    expect(classify(MESSAGE, d).matched_rules).toContain('RK-HIGH')
+  })
+
+    test('requirements.txt is not documentation: "session" there sets RK-MEDIUM', () => {
     expect(classify(MESSAGE, added('requirements.txt', 'flask-session==0.8.0')).matched_rules).toContain('RK-MEDIUM')
   })
 

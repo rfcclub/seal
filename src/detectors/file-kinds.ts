@@ -9,7 +9,8 @@
  * with no file header) is never skipped.
  */
 
-const DOC_EXTENSION = /\.(?:md|mdx|markdown|rst|adoc|txt)$/i
+// .mdx is left out: it carries JavaScript expressions and imports that a site build runs.
+const DOC_EXTENSION = /\.(?:md|markdown|rst|adoc|txt)$/i
 
 // Files with a documentation extension that are not documentation: agent instructions an agent
 // acts on, and build or dependency lists.

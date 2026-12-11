@@ -64,11 +64,11 @@ Rules that read the changed lines of a unified diff, in `output` or `evidence.di
 | Documentation | every rule below: RK-CRITICAL, RK-HIGH, RK-HIGH-REMOVED (so TW205), RK-MEDIUM, AX502, the AX503 trigger, CL402 | none of them |
 | Test file | the wording rules: CL402 (hedging) and AX502 (production deployment wording) | RK-CRITICAL, RK-HIGH, RK-HIGH-REMOVED, RK-MEDIUM and the AX503 trigger, because test code runs in CI |
 
-- **Documentation** is a file ending in `.md`, `.mdx`, `.markdown`, `.rst`, `.adoc` or `.txt`, except files an agent or build acts on: `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `GEMINI.md`, `SKILL.md`, `SOUL.md`, `AXIOMS.md`, `PRIME.md`, `copilot-instructions.md`, `requirements*.txt`, `constraints*.txt`, `CMakeLists.txt`, and anything under `.claude/`, `.cursor/`, `.windsurf/`, `.github/` or `0_SOUL/`.
+- **Documentation** is a file ending in `.md`, `.markdown`, `.rst`, `.adoc` or `.txt` (not `.mdx`, which carries JavaScript that a site build runs), except files an agent or build acts on: `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `GEMINI.md`, `SKILL.md`, `SOUL.md`, `AXIOMS.md`, `PRIME.md`, `copilot-instructions.md`, `requirements*.txt`, `constraints*.txt`, `CMakeLists.txt`, and anything under `.claude/`, `.cursor/`, `.windsurf/`, `.github/` or `0_SOUL/`.
 - **Test file** is a file under a `test/`, `tests/`, `__tests__/`, `test-fixtures/` or `__fixtures__/` folder, a `.test.` or `.spec.` JS or TS file, a Go `_test.go` file, or a Python `test_*.py` or `*_test.py` file.
 - Only lines whose file is named by a diff header are skipped. Prose outside a diff, a hunk with no file header, and text where a hunk is cut short are read whole.
-- The skipped files are listed in `advisory_notes`, so the skip can be reviewed.
-- AX501 is not changed here; it still reads the whole `output`.
+- The skipped files are listed in `advisory_notes`, with the rules they did not trigger, so the skip can be reviewed.
+- AX501 is not changed here; it still reads the whole `output`. AX503 still reads documentation and test lines as rollback evidence (a rollback plan written in a docs file counts).
 
 ## Overconfidence-language rules (code mode)
 
