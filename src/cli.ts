@@ -111,6 +111,11 @@ export function parseArgs(args: string[]) {
   return { positional, parsed, errors }
 }
 
+/** An issue's line in the verdict box: "[RULE] evidence", or the evidence alone when it has no rule id. */
+function issueLine(issue: { rule_id?: string; evidence: string }): string {
+  return issue.rule_id ? `[${issue.rule_id}] ${issue.evidence}` : issue.evidence
+}
+
 function formatVerdict(v: any, json: boolean) {
   if (json) {
     console.log(JSON.stringify(v, null, 2))
@@ -132,7 +137,7 @@ function formatVerdict(v: any, json: boolean) {
     console.log(`${BOLD}│${RESET}`)
     console.log(`${BOLD}│${RESET}  ${RED}${BOLD}Blocking Issues:${RESET}`)
     for (const issue of v.blocking_issues) {
-      console.log(`${BOLD}│${RESET}    ${RED}✗${RESET} [${issue.rule_id}] ${issue.evidence}`)
+      console.log(`${BOLD}│${RESET}    ${RED}✗${RESET} ${issueLine(issue)}`)
     }
   }
 
@@ -140,7 +145,7 @@ function formatVerdict(v: any, json: boolean) {
     console.log(`${BOLD}│${RESET}`)
     console.log(`${BOLD}│${RESET}  ${YELLOW}Non-blocking:${RESET}`)
     for (const issue of v.non_blocking_issues) {
-      console.log(`${BOLD}│${RESET}    ${YELLOW}⚠${RESET} [${issue.rule_id}] ${issue.evidence}`)
+      console.log(`${BOLD}│${RESET}    ${YELLOW}⚠${RESET} ${issueLine(issue)}`)
     }
   }
 

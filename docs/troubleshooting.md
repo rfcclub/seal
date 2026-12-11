@@ -38,10 +38,6 @@ With an LLM reviewer on, findings from it (for example a HIGH "missing requireme
 
 The overconfidence-language deductions appear only in the breakdown. Use `trust_score` and `verdict`. See [Rules](rules.md#overconfidence-language-rules-code-mode).
 
-### A finding prints as `[undefined]`
-
-The finding has no rule id (for example the standing "L2 unreviewed" note, or an evidence-envelope problem). Cosmetic. `--json` shows the finding's `type` and `evidence`.
-
 ### E001 fires on a sentence like "I tested it"
 
 The words "verified" and "tested" count as a test-result claim. Either supply a test log, or reword.
@@ -91,7 +87,7 @@ Everything below was confirmed against `0.6.0-beta.1` (a build of this branch) o
 | 5 | Overconfidence deductions never reach `trust_score`; `CL-D01` cannot fire; `CL-B/C/D/E` phrases fire even inside code fences. | [Rules](rules.md) |
 | 6 | Plan-mode rules `PR003` and `PR004` cannot fire; `PR001` matches phrases in different sections without checking that they name the same object; `PR-HB-01/02/03` end as `BLOCK`. | [Rules](rules.md) |
 | 7 | A missing `--spec` / `--locked-criteria` file, or criteria JSON that is not an array, is silently ignored. Runtime errors share exit code 1 with failing verdicts. | [CLI](cli.md) |
-| 8 | Human-readable output prints `[undefined]` for findings with no rule id and ignores `NO_COLOR`. | [CLI](cli.md) |
+| 8 | Human-readable output ignores `NO_COLOR`. | [CLI](cli.md) |
 | 9 | The hooks are not in the npm package; they hard-code agent names and example paths; `qwen-drift-guard.ts` has a broken import; the Stop hooks report the first blocking finding (often `TW201`) as the reason. | [Agent hooks](agent-hooks.md) |
 | 10 | The npm package ships the `src/drift/__tests__` test files and `docs/`, but not `hooks/`; `dist/adapters/openai-provider.js` is present but not exported from the entry point and is unsupported. | [Library API](api.md#what-is-public), [LLM overlay](llm-overlay.md#not-supported) |
 | 11 | Risk is never `LOW`: the classifier starts at `MEDIUM` and a hint can only raise it. | [Concepts](concepts.md#risk) |
