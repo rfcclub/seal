@@ -44,8 +44,10 @@ In a long-lived process, or in tests, set these once at start-up and do not assu
 Returns `Promise<SealVerdict>`.
 
 ```ts
-Seal.review(input: Partial<SealInput>, options?: { propertyEvidenceVerifier?: ... }): Promise<SealVerdict>
+Seal.review(input: Partial<SealInput>, options?: { propertyEvidenceVerifier?: ..., operatorLowRisk?: boolean }): Promise<SealVerdict>
 ```
+
+`options` comes from the calling application, not from the reviewed input. `operatorLowRisk: true` declares the artifact low risk: `risk_level` becomes `LOW` when no risk pattern matched, and any match still wins. `LOW` turns off the rules that apply at `MEDIUM` or higher (`CL403`, `TW202`, the production-claim evidence gap), so set it only from trusted code or an operator's command line ([#47](https://github.com/rfcclub/seal/issues/47)). `seal --risk low` sets it.
 
 `input`:
 
@@ -55,7 +57,7 @@ Seal.review(input: Partial<SealInput>, options?: { propertyEvidenceVerifier?: ..
 | `output` | string | yes | Non-empty after trimming. |
 | `spec` | string \| null | no | Default `null`. |
 | `evidence` | `{ test_log, build_log, diff: string, references: EvidenceEnvelope[], red_green?: { red, green } }` | no | Missing fields default to empty. `red_green` is optional structured fail-before/pass-after evidence for `TW203`: `{ red: { test, exit_code, output }, green: { test, exit_code, output } }` (see [Rules](rules.md#what-satisfies-tw203)). |
-| `risk_hint` | `'LOW' \| 'MEDIUM' \| 'HIGH' \| 'CRITICAL' \| null` | no | Upper case. Can only raise risk. |
+| `risk_hint` | `'LOW' \| 'MEDIUM' \| 'HIGH' \| 'CRITICAL' \| null` | no | Upper case. Can only raise risk: `LOW` here does not lower it, because the reviewed agent may fill this field. Use the `operatorLowRisk` option for that ([#47](https://github.com/rfcclub/seal/issues/47)). |
 | `context` | object | no | See below. |
 
 `context` keys Seal reads: `agent_id` (trust memory), `agent_role` (the bundled extensions), `locked_criteria` (plan reviews: `{ id, text, source_file?, source_line? }[]`), `artifact_file` (plan reviews: the file name used in findings, default `artifact.md`), `scope_files` (code reviews: an array of the paths under review; the auth risk flag ignores other files in `evidence.diff`, see [Rules](rules.md#what-sets-the-auth-flag-tw205)), `property_contracts` ([Mandatory Property evidence](property-evidence.md)), and the extension keys `aria_axioms`, `aria_pattern_memory` and `context_guard`. Any other keys are passed through to extensions.

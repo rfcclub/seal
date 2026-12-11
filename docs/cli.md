@@ -29,7 +29,7 @@ Running `seal` with no arguments, an unknown command that is not an existing fil
 |---|---|---|---|
 | `--spec <file>` | path | all | Requirements text. Bullet lines (`- ...` or `* ...`) are treated as acceptance criteria. An empty path, a path that does not exist, or one that is not a readable file exits 2 and reviews nothing. |
 | `--locked-criteria <file>` | path | plan reviews | JSON array of `{ "id": "AC-1", "text": "...", "source_file"?: "...", "source_line"?: 1 }`. An empty path, a missing or unreadable file, malformed JSON or JSON that is not an array exits 2 and reviews nothing. An empty array means no criteria (the plan then escalates with `PR002`). |
-| `--risk <level>` | `low`, `medium`, `high`, `critical` (any case) | code reviews and plan reviews | Risk hint. An unknown value exits 2. A hint can only raise the detected risk. |
+| `--risk <level>` | `low`, `medium`, `high`, `critical` (any case) | code reviews and plan reviews | Risk hint. An unknown value exits 2. `high` and `critical` raise the detected risk. `low` is the operator's word that the file is low risk: risk becomes `LOW` when no risk words matched, which turns off rules that apply at `MEDIUM` or higher ([#47](https://github.com/rfcclub/seal/issues/47)). |
 | `--agent-id <id>` | string | all | Sets `context.agent_id`. **No effect in the CLI**: trust memory is not wired in, so no `trust_memory_summary` is produced and nothing is stored. |
 | `--artifact-type <type>` | `llm_response`, `code_diff`, `test_plan`, `design`, `migration`, `plan_review` | `review` only | Ignored by every other command (`seal code f --artifact-type design` still reviews as `code_diff`). An invalid value exits 2. |
 | `--llm` | none | code reviews | Registers the LLM reviewer. **Sends your text to the endpoint you name.** Takes no value (`--llm <name>` exits 2). Needs `--llm-base-url` and `--llm-model` (or the `SEAL_LLM_*` variables); there is no default provider. Read [LLM overlay](llm-overlay.md) first. Plan reviews never call the reviewer. |
@@ -86,7 +86,7 @@ If you pass `--llm` and the reviewer failed, the CLI also prints a tip: "the LLM
 |---|---|---|
 | `verdict` | string | One of the five verdicts. |
 | `trust_score` | number | 0 to 100. |
-| `risk_level` | string | `MEDIUM`, `HIGH` or `CRITICAL` in practice (see [Concepts](concepts.md#risk)). |
+| `risk_level` | string | `MEDIUM`, `HIGH` or `CRITICAL`; `LOW` only with `--risk low` and no risk words (see [Concepts](concepts.md#risk)). |
 | `summary` | string | One-line summary. |
 | `deterministic_findings` | array | Findings from the built-in rules and policy. |
 | `llm_findings` | array | Findings from the LLM reviewer (plan mode: from the falsification stage). |

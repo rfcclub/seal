@@ -21,6 +21,17 @@ import { skippedFiles } from './detectors/diff-lines.js'
 import { skipForAllRules, skipForWordingRules } from './detectors/file-kinds.js'
 import { evaluatePropertyEvidence, type PropertyReviewOptions } from './property/policy.js'
 
+/** Options from the calling application, separate from the reviewed input. */
+export interface ReviewOptions extends PropertyReviewOptions {
+  /**
+   * Issue #47: the operator declares the artifact low risk. Risk becomes LOW when no risk pattern
+   * matched; any match still wins. LOW turns off rules that apply at MEDIUM or higher (CL403,
+   * TW202, the production-claim evidence gap). Set it only from trusted code or an operator's
+   * command line, never from the reviewed input: `input.risk_hint: 'LOW'` does not lower risk.
+   */
+  operatorLowRisk?: boolean
+}
+
 const registry = new ExtensionRegistry()
 let llmAdapter: LLMReviewerAdapter | null = null
 let llmMode: 'always' | 'auto' = 'always'
@@ -61,13 +72,13 @@ export const Seal = {
     trustMemory = mem
   },
 
-  async review(rawInput: Partial<SealInput>, options: PropertyReviewOptions = {}): Promise<SealVerdict> {
+  async review(rawInput: Partial<SealInput>, options: ReviewOptions = {}): Promise<SealVerdict> {
     // Step 1: Normalize input
     const input = InputNormalizer.normalize(rawInput)
 
     // plan_review mode: dedicated 4-stage pipeline (unchanged)
     if (input.artifact_type === 'plan_review') {
-      return runPlanReviewPipeline(input, registry, trustMemory)
+      return runPlanReviewPipeline(input, registry, trustMemory, { operatorLowRisk: options.operatorLowRisk === true })
     }
 
     // Step 1b: Capture pre-flight hash for pipeline integrity
@@ -88,6 +99,7 @@ export const Seal = {
       diff: input.evidence.diff,
       risk_hint: input.risk_hint,
       scope_files: scopeFilesOf(input.context),
+      operator_low_risk: options.operatorLowRisk === true,
     })
 
     // Step 5: Check evidence envelopes (with citation verification)

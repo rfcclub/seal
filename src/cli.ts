@@ -325,7 +325,7 @@ async function run(args: string[]) {
     evidence,
     risk_hint: riskHint,
     context: Object.keys(context).length > 0 ? context : undefined,
-  })
+  }, { operatorLowRisk: riskHint === 'LOW' })
 
   formatVerdict(verdict, jsonOutput)
 
