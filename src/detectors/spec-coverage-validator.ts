@@ -260,6 +260,7 @@ export class SpecCoverageValidator {
       test_file: string
       run_command: [string, string[]]
       workdir: string
+      assertion_evidence?: 'auto' | 'bun' | 'output-text'
       _runTest?: (workdir: string, cmd: string, args: string[]) => Promise<{ exit_code: number; output: string }>
     }>,
   ): Promise<SpecCoverageResult> {

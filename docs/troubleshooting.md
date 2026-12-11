@@ -76,7 +76,7 @@ Everything below was confirmed against `0.6.0-beta.1` (a build of this branch) o
 
 | # | Problem | Where documented |
 |---|---|---|
-| 1 | Mutation-probe kills are judged from output text, so assertion failures cannot be attributed exactly. [#10](https://github.com/rfcclub/seal/issues/10) (open) | [API](api.md#spec-coverage-and-mutation-probe-helpers) |
+| 1 | Mutation-probe kills are judged from output text for runners other than `bun test`, so assertion failures cannot be attributed exactly there. For `bun test` the probe marks the test's own `expect` failures (`assertion_evidence: 'bun'`). | [API](api.md#spec-coverage-and-mutation-probe-helpers) |
 | 2 | The CLI cannot supply evidence; `seal code` always gets `TW201`. | [CLI](cli.md) |
 | 3 | `--agent-id` does nothing; `--artifact-type` works only with `review`; `seal --llm code file.md` reads `code` as the value of `--llm` and exits 2. | [CLI](cli.md) |
 | 4 | LLM findings do not affect the verdict (except `CL403`) but can appear in `blocking_issues`. Plan reviews ignore the LLM reviewer. | [LLM overlay](llm-overlay.md) |

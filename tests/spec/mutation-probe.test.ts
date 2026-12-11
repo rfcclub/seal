@@ -93,6 +93,7 @@ describe('mutation-probe: checkTestPinsBehavior', () => {
       test_file: testFile,
       run_command: ['bun', ['test', testFile]],
       workdir: dir,
+      assertion_evidence: 'output-text',
       _runTest: killRunner,
     })
     expect(res).toEqual({ pinned: true, survivors: [] })
@@ -150,7 +151,7 @@ describe('SpecCoverageValidator.validateWithProbe', () => {
       spec,
       testLog,
       '',
-      [{ criterion: 'Auth returns JWT', test_file: testFile, run_command: ['bun', ['test', testFile]], workdir: dir, _runTest: killRunner }],
+      [{ criterion: 'Auth returns JWT', test_file: testFile, run_command: ['bun', ['test', testFile]], workdir: dir, assertion_evidence: 'output-text', _runTest: killRunner }],
     )
 
     const criterion = result.coverage.find(c => c.criterion.includes('Auth returns JWT'))
@@ -266,7 +267,7 @@ process.exit(127)
   it('baseline-then-kills: a passing baseline with killed mutations pins', async () => {
     const { dir, testFile } = probeFile()
     const { runs, runTest } = discriminating(testFile)
-    const res = await checkTestPinsBehavior({ test_file: testFile, run_command: ['bun', ['test', testFile]], workdir: dir, _runTest: runTest })
+    const res = await checkTestPinsBehavior({ test_file: testFile, run_command: ['bun', ['test', testFile]], workdir: dir, assertion_evidence: 'output-text', _runTest: runTest })
     expect(res).toEqual({ pinned: true, survivors: [] })
     expect(runs.baseline).toBe(1)
     expect(runs.mutation).toBeGreaterThan(0)

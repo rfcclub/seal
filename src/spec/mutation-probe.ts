@@ -1,5 +1,8 @@
-import { existsSync, readFileSync, writeFileSync } from 'fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs'
 import { execFile } from 'child_process'
+import { randomUUID } from 'crypto'
+import { tmpdir } from 'os'
+import { basename, join, resolve } from 'path'
 import { promisify } from 'util'
 
 const execFileAsync = promisify(execFile)
@@ -35,11 +38,21 @@ export interface MutationProbeOpts {
   cap?: number
   /** optional: per-run timeout for the default runner (default 60s) */
   timeout_ms?: number
-  /** optional: output that proves a failing run was an assertion failure (default: DEFAULT_FAILURE_PATTERN) */
+  /** optional: output that proves a failing run was an assertion failure (default: DEFAULT_FAILURE_PATTERN); only used for `output-text` evidence */
   failure_pattern?: RegExp
+  /**
+   * optional: how a failing mutation run is shown to be an assertion failure of the test itself.
+   * `bun` loads a preload that marks failures of the test's own `expect` matchers with a fresh
+   * nonce for every run, and counts a kill only when Bun reports a failed test whose error is such
+   * a marked failure. `output-text` reads the output for `failure_pattern`. The default, `auto`, is
+   * `bun` when `run_command` is `bun test …` and `output-text` otherwise.
+   */
+  assertion_evidence?: AssertionEvidence
   /** override exec for tests (inject a fake runTest); `error` marks a runner failure, not a test failure */
   _runTest?: (workdir: string, cmd: string, args: string[]) => Promise<RunResult>
 }
+
+export type AssertionEvidence = 'auto' | 'bun' | 'output-text'
 
 interface RunResult { exit_code: number; output: string; error?: string }
 
@@ -51,7 +64,8 @@ const stripAnsi = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, '')
  * whose. A failing mutation run counts as a kill if any line matches, including assertion text the
  * test prints only on the mutated path and assertion failures inside a tool the test runs (a child
  * process whose own `AssertionError` is forwarded to the output). Exact attribution needs a
- * structured per-assertion report from the runner (seal-gate#14).
+ * structured per-assertion report from the runner; for `bun test` the probe gets one from its
+ * preload (`assertion_evidence: 'bun'`, the default there), see `bunAssertionPreload`.
  *
  * A diagnostic line of a failed assertion: node:assert and Vitest print `AssertionError: …`,
  * Bun prints `error: expect(received)…` and Jest `expect(received)…`. Anchored to the line start,
@@ -59,6 +73,102 @@ const stripAnsi = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, '')
  * (`2| …`) are not evidence; neither is a runner's generic failure line such as Bun's `(fail)`.
  */
 export const DEFAULT_FAILURE_PATTERN = /^\s*(?:error: )?(?:AssertionError\b|expect\(received\))/m
+
+/**
+ * Source of the Bun preload the probe loads in `bun` mode. It wraps every matcher of `expect(x)`
+ * and `expect(x).not` (and through them `.resolves` and `.rejects`, and matchers added later with
+ * `expect.extend`) so that a failed check's message starts with `mark`, then `target` when the
+ * failing expect was called from `target` (by the error's stack) or `elsewhere`. Errors evaluating a
+ * check, such as matcher misuse or an error a custom matcher throws, are left unmarked. The mark is a fresh nonce for every run and appears nowhere but in
+ * this file, which lives in a temporary directory that is removed after the run, so a child process
+ * the test starts, or text the test prints, cannot produce it unless an `expect` of this test process
+ * failed.
+ */
+export function bunAssertionPreload(mark: string, target?: string): string {
+  return `import { expect } from 'bun:test';
+const mark = ${JSON.stringify(mark)};
+const target = ${JSON.stringify(target ?? null)};
+// Only an evaluated expectation that failed is marked: Bun words those \`expect(received)…\`, built-in
+// and custom matchers alike. Misuse (a value without a length, a non-function for toThrow) and an
+// error a custom matcher throws are errors evaluating the check, not a failed check, and stay unmarked.
+// The mark says whether the failing expect was called from the probed file, by the error's own stack.
+const tag = error => {
+  if (!(error instanceof Error)) return;
+  const message = String(error.message);
+  if (message.startsWith(mark) || !message.startsWith('expect(')) return;
+  const where = target !== null && String(error.stack).includes(target) ? 'target' : 'elsewhere';
+  error.message = mark + ' ' + where + ' ' + message;
+};
+const wrapped = Symbol('seal-assert');
+const wrap = proto => {
+  if (!proto) return;
+  for (const key of Object.getOwnPropertyNames(proto)) {
+    const d = Object.getOwnPropertyDescriptor(proto, key);
+    if (!d || typeof d.value !== 'function' || key === 'constructor' || d.value[wrapped]) continue;
+    const matcher = d.value;
+    const value = function (...args) {
+      try {
+        const out = Reflect.apply(matcher, this, args);
+        return out && typeof out.then === 'function' ? out.then(v => v, e => { tag(e); throw e; }) : out;
+      } catch (e) { tag(e); throw e; }
+    };
+    value[wrapped] = true;
+    Object.defineProperty(proto, key, { ...d, value });
+  }
+};
+const wrapAll = () => { const probe = expect(0); wrap(Object.getPrototypeOf(probe)); wrap(Object.getPrototypeOf(probe.not)); };
+wrapAll();
+// Matchers added by expect.extend are wrapped too, so their failed checks count like built-in ones.
+const extend = expect.extend.bind(expect);
+expect.extend = matchers => { const out = extend(matchers); wrapAll(); return out; };
+`
+}
+
+export interface BunFailure {
+  test: string
+  /** The test file Bun names above the failure, as Bun prints it (relative to the run's directory). */
+  file?: string
+  error: string
+  /** The reported error is a marked failed check of this run. */
+  own_assertion: boolean
+  /** ...and the failing expect was called from the probed file, by the error's stack. */
+  in_target: boolean
+}
+
+/**
+ * Reads the failed tests of a `bun test` run from its output. Bun prints each failing test's error
+ * after everything the test printed, and then the test's `(fail) name` line, so the last `error:`
+ * line before a `(fail)` line is the error that failed that test. The failure is the test's own
+ * assertion only if that line starts with the run's mark. A marked error the test caught and printed
+ * comes earlier in the block, so it is not mistaken for the reason the test failed.
+ */
+export function bunFailures(output: string, mark: string): BunFailure[] {
+  const failures: BunFailure[] = []
+  let lastError: string | undefined
+  let file: string | undefined
+  for (const raw of stripAnsi(output).split('\n')) {
+    const line = raw.replace(/\r$/, '')
+    // Bun names each test file on a line of its own before that file's results.
+    const header = /^(\S+\.(?:test|spec|_test|_spec)\.[cm]?[jt]sx?):$/.exec(line) ?? /^(\S+\.[cm]?[jt]sx?):$/.exec(line)
+    if (header) { file = header[1]; lastError = undefined; continue }
+    if (line.startsWith('error: ')) { lastError = line.slice('error: '.length); continue }
+    const result = /^\((pass|fail|skip|todo)\) (.*?)(?: \[[\d.]+m?s\])?$/.exec(line)
+    if (!result) continue
+    if (result[1] === 'fail') {
+      const error = lastError ?? ''
+      failures.push({
+        test: result[2], ...(file !== undefined ? { file } : {}), error,
+        own_assertion: error.startsWith(`${mark} `), in_target: error.startsWith(`${mark} target `),
+      })
+    }
+    lastError = undefined
+  }
+  return failures
+}
+
+const realpathOr = (p: string) => { try { return realpathSync(p) } catch { return p } }
+
+const isBunTest = (cmd: string, args: string[]) => /^bun(?:\.exe)?$/i.test(basename(cmd)) && args[0] === 'test'
 
 /** Single-point mutation operators. Each returns a list of mutated sources. */
 export function breedMutations(source: string): string[] {
@@ -106,9 +216,10 @@ async function defaultRunTest(
   cmd: string,
   args: string[],
   timeoutMs = 60_000,
+  env?: NodeJS.ProcessEnv,
 ): Promise<RunResult> {
   try {
-    const { stdout, stderr } = await execFileAsync(cmd, args, { cwd: workdir, timeout: timeoutMs })
+    const { stdout, stderr } = await execFileAsync(cmd, args, { cwd: workdir, timeout: timeoutMs, env })
     return { exit_code: 0, output: `${stdout}\n${stderr}` }
   } catch (e) {
     const err = e as { code?: number | string; killed?: boolean; signal?: string | null; stdout?: string; stderr?: string; message?: string }
@@ -142,7 +253,18 @@ export async function checkTestPinsBehavior(opts: MutationProbeOpts): Promise<Mu
     return { skipped: true, reason: `workdir does not exist: ${workdir}` }
   }
 
-  const runTest = _runTest ?? ((dir: string, c: string, a: string[]) => defaultRunTest(dir, c, a, opts.timeout_ms))
+  const [cmd, args] = run_command
+  const mode = opts.assertion_evidence ?? 'auto'
+  if (mode !== 'auto' && mode !== 'bun' && mode !== 'output-text') {
+    return { skipped: true, reason: `unknown assertion_evidence: ${String(mode)}` }
+  }
+  const bunMode = mode === 'bun' || (mode === 'auto' && isBunTest(cmd, args))
+  if (bunMode && args[0] !== 'test') {
+    return { skipped: true, reason: "assertion_evidence 'bun' needs run_command to be bun test …" }
+  }
+  // Bun's GitHub Actions annotations change its output, so they are turned off for the probe's runs.
+  const bunEnv = { ...process.env, GITHUB_ACTIONS: undefined }
+  const runTest = _runTest ?? ((dir: string, c: string, a: string[]) => defaultRunTest(dir, c, a, opts.timeout_ms, bunMode ? bunEnv : undefined))
   const original = readFileSync(test_file, 'utf-8')
   const mutations = breedMutations(original)
 
@@ -150,9 +272,25 @@ export async function checkTestPinsBehavior(opts: MutationProbeOpts): Promise<Mu
     return { skipped: true, reason: 'no mutation operators applied to this test source' }
   }
 
-  const [cmd, args] = run_command
+  // The probed file as Bun names it in stacks (its real path) and above its results (relative to workdir).
+  const targetPath = realpathOr(resolve(workdir, test_file))
+  const isTarget = (file: string | undefined) => file !== undefined && realpathOr(resolve(workdir, file)) === targetPath
+  // In bun mode every run gets its own preload and nonce, in a directory removed right after it.
+  const run = async (): Promise<RunResult & { mark?: string }> => {
+    if (!bunMode) return runTest(workdir, cmd, args)
+    const temp = mkdtempSync(join(tmpdir(), 'seal-assert-'))
+    const mark = `SEAL-ASSERT-${randomUUID()}`
+    const preload = join(temp, 'seal-assert-preload.js')
+    writeFileSync(preload, bunAssertionPreload(mark, targetPath), 'utf-8')
+    try {
+      return { ...(await runTest(workdir, cmd, [args[0], '--preload', preload, ...args.slice(1)])), mark }
+    } finally {
+      rmSync(temp, { recursive: true, force: true })
+    }
+  }
+
   // A kill only means something if the unmutated test runs and passes.
-  const baseline = await runTest(workdir, cmd, args)
+  const baseline = await run()
   if (baseline.error) return { skipped: true, reason: `inconclusive: baseline ${baseline.error}` }
   if (baseline.exit_code !== 0) {
     return { skipped: true, reason: `inconclusive: baseline test fails unmutated (exit ${baseline.exit_code})` }
@@ -160,7 +298,7 @@ export async function checkTestPinsBehavior(opts: MutationProbeOpts): Promise<Mu
   // If the passing test already prints text that looks like an assertion failure, that text in a
   // failing mutation run proves nothing: the probe cannot tell a kill from logged output.
   const failurePattern = opts.failure_pattern ?? DEFAULT_FAILURE_PATTERN
-  if (failurePattern.test(stripAnsi(baseline.output))) {
+  if (!bunMode && failurePattern.test(stripAnsi(baseline.output))) {
     return { skipped: true, reason: 'inconclusive: the passing baseline already prints assertion-failure text' }
   }
 
@@ -170,9 +308,9 @@ export async function checkTestPinsBehavior(opts: MutationProbeOpts): Promise<Mu
 
   for (const mutated of mutations) {
     writeFileSync(test_file, mutated, 'utf-8') // swap in the mutation
-    let probe: RunResult
+    let probe: RunResult & { mark?: string }
     try {
-      probe = await runTest(workdir, cmd, args)
+      probe = await run()
     } finally {
       writeFileSync(test_file, original, 'utf-8') // always restore, even on throw
     }
@@ -184,6 +322,16 @@ export async function checkTestPinsBehavior(opts: MutationProbeOpts): Promise<Mu
     }
     // A failing run is a kill only if it looks like a failed assertion. A missing tool, a crash
     // or a mutation that breaks the syntax also exits nonzero; such runs are not counted.
+    if (bunMode) {
+      // A kill needs a failed test of the probed file, by Bun's file line and by the failing expect's
+      // stack, whose own reported error is a marked failed check. A marked failure anywhere else in a
+      // run of several files does not credit this file.
+      const failed = probe.exit_code === 1 ? bunFailures(probe.output, probe.mark!) : []
+      if (failed.some(f => f.own_assertion && f.in_target && isTarget(f.file))) kills++
+      else if (failed.some(f => f.own_assertion)) unproven.push(`exit ${probe.exit_code}, a failed check came only from another test file`)
+      else unproven.push(failed.length > 0 ? `exit ${probe.exit_code}, no failed test failed on its own assertion` : `exit ${probe.exit_code}`)
+      continue
+    }
     if (probe.exit_code === 1 && failurePattern.test(stripAnsi(probe.output))) kills++
     else unproven.push(`exit ${probe.exit_code}`)
   }
