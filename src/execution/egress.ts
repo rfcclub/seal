@@ -61,7 +61,8 @@ export function classifyEgress(egress: readonly Egress[]): EffectClass[] {
       case 'ssh': add('code_execution', 'data_transfer'); break
       case 'raw_socket': add('side_channel', 'data_transfer'); break
       case 'callback': add('callback_creation', 'external_write', 'data_transfer'); break
-      case 'other': add('external_write', 'data_transfer', 'side_channel'); break
+      // Unknown channel: everything any named channel could cause, so relabelling a channel gains nothing.
+      case 'other': add('external_read', 'external_write', 'data_transfer', 'side_channel', 'code_execution', 'callback_creation', 'service_pivot'); break
     }
   }
   return out

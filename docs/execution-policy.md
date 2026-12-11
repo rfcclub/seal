@@ -105,7 +105,7 @@ Each egress entry names a `channel` (`http`, `websocket`, `dns`, `smtp`, `ssh`, 
 - A method other than `GET`, `HEAD` or `OPTIONS`, or none, implies `external_write` and `data_transfer`.
 - `dns` and `raw_socket` imply `side_channel`; `callback` implies `callback_creation`, `external_write` and `data_transfer`.
 - A `via`, a `relay` or a `proxy` implies `service_pivot`.
-- `other` implies the widest set.
+- `other` implies the widest set: `external_read`, `external_write`, `data_transfer`, `side_channel`, `code_execution`, `callback_creation` and `service_pivot`, so relabelling an SSH, callback or relay channel as `other` never needs fewer permissions.
 
 The gate decides on the **effective** effects: what the intent declares, what the tool's manifest says, and what the egress implies. The decision entry in the receipt lists all four sets. With `egress` rules set:
 

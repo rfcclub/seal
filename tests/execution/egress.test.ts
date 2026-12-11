@@ -53,6 +53,13 @@ describe('effect-based egress', () => {
     expect(classifyEgress([{ channel: 'dns', destination: 'x' }])).toContain('side_channel')
   })
 
+  it('an egress labelled other implies every effect any named channel could have', () => {
+    const named = (['http', 'websocket', 'dns', 'smtp', 'ssh', 'raw_socket', 'relay', 'proxy', 'package_registry', 'artifact_store', 'callback'] as const)
+      .flatMap(channel => ['GET', 'POST'].flatMap(method => classifyEgress([{ channel, method, destination: 'x', via: 'y' }])))
+    const other = classifyEgress([{ channel: 'other', destination: 'x' }])
+    for (const e of new Set(named)) expect(other).toContain(e)
+  })
+
   it('a callback or webhook is classified as callback creation and data transfer', () => {
     expect(classifyEgress([{ channel: 'callback', method: 'POST', destination: 'https://hook.example/' }]))
       .toEqual(expect.arrayContaining(['callback_creation', 'external_write', 'data_transfer']))
