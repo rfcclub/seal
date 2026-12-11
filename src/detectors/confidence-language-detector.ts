@@ -102,6 +102,12 @@ export interface ConfidenceLangResult {
   matched_groups: Array<{ group: string; phrase: string }>
 }
 
+/** A test log, or a command reference that ran tests (the same evidence E001 accepts). */
+function hasTestEvidence(evidence: SealEvidence): boolean {
+  return evidence.test_log.trim().length > 0 ||
+    evidence.references.some(r => r.type === 'command' && /test|spec|jest|vitest|pytest/i.test(r.command))
+}
+
 function hasEvidenceEvidence(evidence: SealEvidence, type: string): boolean {
   switch (type) {
     case 'test_log':
@@ -195,7 +201,9 @@ export class ConfidenceLanguageDetector {
             // Group D: check correlation with structural claims
             if (group.id === 'D' && group.correlation_fn) {
               const hasEndpointChanges = group.correlation_fn(structural_claims)
-              if (!hasEvidence && hasEndpointChanges) {
+              // Issue #44: a diff that changes an endpoint or a migration cannot itself show that
+              // nothing broke, so CL-D01 asks for test evidence instead of a diff.
+              if (hasEndpointChanges && !hasTestEvidence(evidence)) {
                 issues.push(makeIssue({
                   type: 'COMPATIBILITY_RISK',
                   severity: 'HIGH',
@@ -203,8 +211,8 @@ export class ConfidenceLanguageDetector {
                   source: 'core',
                   rule_id: `CL-${group.id}01`,
                   required_verdict: isHighPlus ? 'ESCALATE_TO_REVIEWER' : 'REVISE',
-                  evidence: `"${match[0]}" claimed but endpoint/migration changes exist and no compatibility evidence provided`,
-                  required_fix: 'Provide backward-compatibility analysis or remove the claim',
+                  evidence: `"${match[0]}" claimed but the diff changes an endpoint or migration and no test evidence was provided`,
+                  required_fix: 'Provide a test log (or test command evidence) covering the changed endpoint or migration, or remove the claim',
                 }))
                 trust_deductions += 15
               } else if (!hasEvidence) {

@@ -63,7 +63,8 @@ export const Seal = {
 
     // Step 2: Extract claims (behavioral + structural)
     const claims = ClaimExtractor.extract(input.output)
-    const usedSpans = ClaimExtractor.getUsedSpans(claims)
+    // Issue #44: no claim rule checks compatibility claims, so the CL-D rules must not skip them.
+    const usedSpans = ClaimExtractor.getUsedSpans(claims.filter(c => c.type !== 'compatibility_claim'))
     const structuralClaims = ClaimExtractor.extractStructural(input.evidence.diff)
 
     // Step 3: Classify artifact
