@@ -1,0 +1,72 @@
+{
+  "note": "Hand-written outputs in the shapes of gdp-wired 0.66.0's `check --json` (core/cli.ts RuleOut and LawOut) and `gdp-wired-check --json` (interchange/check.ts Report). Not captured from a live run; the live test runs only when GDP_WIRED_BIN is set. {CERT} stands for the run's certificate directory.",
+  "laws": {
+    "counted": "a counted add raises used by its amount",
+    "cap": "used never passes the cap"
+  },
+  "scenarios": {
+    "proven": {
+      "check": {
+        "exit": 0,
+        "stdout": {"rules": [{"file": "Counter.java", "lang": "java", "entry": "Counter", "ok": true, "refusals": [], "notes": [], "names": [], "proposed": [], "laws": [
+          {"name": "a counted add raises used by its amount", "expr": "result implies used == old(used) + amount", "kind": "step", "verdict": "proven", "assumes": ["amount is a 32-bit int read as an integer"], "cert": "{CERT}/Counter.a-counted-add-raises-used-by-its-amount.json", "ms": 41},
+          {"name": "used never passes the cap", "expr": "used <= cap", "kind": "law", "verdict": "proven", "cert": "{CERT}/Counter.used-never-passes-the-cap.json", "ms": 37}
+        ]}], "exit": 0}
+      },
+      "certs": {
+        "Counter.a-counted-add-raises-used-by-its-amount.json": {"exit": 0, "stdout": {"kind": "law", "accepted": true, "claims": [{"name": "a counted add raises used by its amount", "accepted": true}]}},
+        "Counter.used-never-passes-the-cap.json": {"exit": 0, "stdout": {"kind": "law", "accepted": true, "claims": [{"name": "used never passes the cap", "accepted": true}]}}
+      }
+    },
+    "broken": {
+      "check": {
+        "exit": 1,
+        "stdout": {"rules": [{"file": "CounterBroken.java", "lang": "java", "entry": "CounterBroken", "ok": true, "refusals": [], "notes": [], "names": [], "proposed": [], "laws": [
+          {"name": "a counted add raises used by its amount", "expr": "result implies used == old(used) + amount", "kind": "step", "verdict": "proven", "cert": "{CERT}/CounterBroken.a-counted-add-raises-used-by-its-amount.json", "ms": 40},
+          {"name": "used never passes the cap", "expr": "used <= cap", "kind": "law", "verdict": "broken", "run": ["made with cap = 1", "add(amount=2)"], "replayed": "replayed on the code: add returned true, used = 2, cap = 1", "ms": 12}
+        ]}], "exit": 1}
+      },
+      "certs": {
+        "CounterBroken.a-counted-add-raises-used-by-its-amount.json": {"exit": 0, "stdout": {"kind": "law", "accepted": true, "claims": [{"name": "a counted add raises used by its amount", "accepted": true}]}}
+      }
+    },
+    "not_replayed": {
+      "check": {
+        "exit": 1,
+        "stdout": {"rules": [{"file": "CounterBroken.java", "lang": "java", "ok": true, "refusals": [], "notes": [], "names": [], "proposed": [], "laws": [
+          {"name": "used never passes the cap", "expr": "used <= cap", "kind": "law", "verdict": "broken", "run": ["made with cap = 1", "add(amount=2)"], "ms": 12}
+        ]}], "exit": 1}
+      },
+      "certs": {}
+    },
+    "invalid_certificate": {
+      "check": {
+        "exit": 0,
+        "stdout": {"rules": [{"file": "Counter.java", "lang": "java", "ok": true, "refusals": [], "notes": [], "names": [], "proposed": [], "laws": [
+          {"name": "used never passes the cap", "expr": "used <= cap", "kind": "law", "verdict": "proven", "cert": "{CERT}/Counter.used-never-passes-the-cap.json", "ms": 37}
+        ]}], "exit": 0}
+      },
+      "certs": {
+        "Counter.used-never-passes-the-cap.json": {"exit": 1, "stdout": {"kind": "law", "accepted": false, "claims": [{"name": "used never passes the cap", "accepted": false, "why": "the tree for the step goal does not check"}]}}
+      }
+    },
+    "timeout": {
+      "check": {
+        "exit": 2,
+        "stdout": {"rules": [{"file": "Counter.java", "lang": "java", "ok": true, "refusals": [], "notes": [], "names": [], "proposed": [], "laws": [
+          {"name": "used never passes the cap", "expr": "used <= cap", "kind": "law", "verdict": "unknown", "stopped": true, "termination": {"kind": "wall-deadline", "phase": "induction"}, "why": "wall deadline reached (induction)", "ms": 10000}
+        ]}], "exit": 2}
+      },
+      "certs": {}
+    },
+    "unsupported": {
+      "check": {
+        "exit": 2,
+        "stdout": {"rules": [{"file": "Counter.java", "lang": "java", "ok": false, "refusals": [{"where": "Counter.java:14", "what": "a call to a method of another class the rule cannot answer"}], "notes": [], "names": [], "proposed": [], "laws": [
+          {"name": "used never passes the cap", "expr": "used <= limit", "kind": "law", "verdict": "not read", "why": "the law reads limit, which the rule does not have", "ms": 0}
+        ]}], "exit": 2}
+      },
+      "certs": {}
+    }
+  }
+}
