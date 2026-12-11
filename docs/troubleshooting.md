@@ -52,7 +52,7 @@ TW203 wants fail-before/pass-after evidence, and the finding lists which piece i
 
 ### TW205 fires and looks wrong
 
-The finding names the matched token and its line. The flag looks only at added or changed lines (and removed non-comment lines, as `RK-HIGH-REMOVED`), not at unchanged context. If your diff holds unrelated files, name the files under review in `context.scope_files`. A documentation line that uses "release authorization" (or deployment, budget, spending, purchase authorization) in the sense of an approval does not set the flag, and the skip is listed in `advisory_notes`. A diff that is not in unified format is scanned whole. A unified diff pasted into `output` after a description is read the same way as `evidence.diff`, so its context lines do not count either; the description itself is still read as prose. See [Rules](rules.md#what-sets-the-auth-flag-tw205).
+The finding names the matched token and its line. The flag looks only at added or changed lines (and removed non-comment lines, as `RK-HIGH-REMOVED`), not at unchanged context. If your diff holds unrelated files, name the files under review in `context.scope_files`. Changed lines of documentation files do not set the flag (or any other rule), and the skipped files are listed in `advisory_notes`; see [Documentation and test files](rules.md#documentation-and-test-files). A diff that is not in unified format is scanned whole. A unified diff pasted into `output` after a description is read the same way as `evidence.diff`, so its context lines do not count either; the description itself is still read as prose. See [Rules](rules.md#what-sets-the-auth-flag-tw205).
 
 ### My `--spec` or `--locked-criteria` file seems ignored
 

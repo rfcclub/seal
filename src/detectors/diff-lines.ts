@@ -232,10 +232,33 @@ export function splitDiffRows(text: string): { unified: boolean; rows: DiffRow[]
  * The text a reviewer would read as the change itself (issue #27): prose outside any unified diff,
  * plus the added lines of the diff (without their '+'). Unchanged context, removed lines, file
  * headers and hunk headers are dropped. Text with no "@@" hunk header is returned unchanged, so a
- * diff that cannot be split into lines is still scanned whole (fail closed).
+ * diff that cannot be split into lines is still scanned whole (fail closed). Issue #32: `skip`
+ * drops the added lines of files it returns true for (documentation, tests); prose is always kept.
  */
-export function changedText(text: string): string {
+export function changedText(text: string, skip?: (file: string | undefined) => boolean): string {
   const { unified, rows } = splitDiffRows(text)
   if (!unified) return text
-  return rows.filter(r => r.kind === 'prose' || r.kind === 'added').map(r => r.text).join('\n')
+  return rows
+    .filter(r => r.kind === 'prose' || (r.kind === 'added' && !(skip && skip(r.file))))
+    .map(r => r.text)
+    .join('\n')
+}
+
+/**
+ * Files of a text's unified diff whose added or removed lines `skip` drops (issue #32), in order of
+ * first appearance. Empty when the text has no hunk or a hunk is cut short, since such text is
+ * then read whole and nothing is skipped.
+ */
+export function skippedFiles(
+  text: string,
+  skip: (file: string | undefined) => boolean,
+  kinds: Array<'added' | 'removed'> = ['added', 'removed'],
+): string[] {
+  const { unified, rows } = splitDiffRows(text)
+  if (!unified) return []
+  const files: string[] = []
+  for (const r of rows) {
+    if ((r.kind === 'added' || r.kind === 'removed') && kinds.includes(r.kind) && r.file !== undefined && skip(r.file) && !files.includes(r.file)) files.push(r.file)
+  }
+  return files
 }

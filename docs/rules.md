@@ -51,9 +51,24 @@ The HIGH-risk pattern is auth, authentication, authorization, JWT, OAuth, sudo, 
 - **Removed lines** that are not comment-only (and every line of a deleted file) set a separate rule, `RK-HIGH-REMOVED`, with the same HIGH risk and escalation: removing auth code is still a change to look at, but it is reported on its own rule and as a removed line.
 - **`output`**, the author's own text, is scanned as prose. When there is no `evidence.diff` (the CLI never passes one) it is the only source. When `output` carries a unified diff, also after a description such as a commit message followed by its diff, the diff part is read like `evidence.diff` (added lines, removed non-comment lines, files in scope) and only the prose around it is scanned as prose ([#30](https://github.com/rfcclub/seal/issues/30)). File and hunk headers are not read.
 - A `diff` that is not in unified format (no `@@` hunk header) cannot be split into lines, so it is scanned whole. That keeps the check fail-closed.
-- **Approval-sense "authorization" in documentation** ([#19](https://github.com/rfcclub/seal/issues/19)): in a changed line of a documentation file (`.md`, `.mdx`, `.markdown`, `.rst`, `.txt`, `.adoc`), the word `authorization` directly after `release`, `deployment`, `budget`, `spending` or `purchase` is read as an approval, not access control, and does not set the flag. It still counts when a security noun follows it (`release authorization token`, `... header`, `... check`, `... policy`, `... role` and similar), when any other HIGH word is on the same line, in source files, and in `output` prose with no diff. Each skipped line is listed in `advisory_notes` with its file and line, so the skip is visible.
+- **Documentation files** ([#32](https://github.com/rfcclub/seal/issues/32)): changed lines of documentation files set no rule, this flag included. See [Documentation and test files](#documentation-and-test-files). This replaces the narrower approval-sense "authorization" skip of [#19](https://github.com/rfcclub/seal/issues/19).
 
 The CRITICAL and MEDIUM risk patterns (`RK-CRITICAL`, `RK-MEDIUM`) read the prose of `output`, and of any unified diff in `output` or `diff` its added and removed lines (comments included), never context lines or headers ([#30](https://github.com/rfcclub/seal/issues/30)). Unlike HIGH they are not restricted to `scope_files`. Text with no `@@` hunk header is read whole, and so is text where a hunk is cut short and followed by a row that cannot be a hunk line (a truncated paste followed by prose); the same holds for the diff in `output` for AX502, CL402, AX503 and the auth flag.
+
+### Documentation and test files
+
+Rules that read the changed lines of a unified diff, in `output` or `evidence.diff`, look at the file each line belongs to ([#32](https://github.com/rfcclub/seal/issues/32)):
+
+| File | Not read by | Still read by |
+|---|---|---|
+| Documentation | every rule below: RK-CRITICAL, RK-HIGH, RK-HIGH-REMOVED (so TW205), RK-MEDIUM, AX502, the AX503 trigger, CL402 | none of them |
+| Test file | the wording rules: CL402 (hedging) and AX502 (production deployment wording) | RK-CRITICAL, RK-HIGH, RK-HIGH-REMOVED, RK-MEDIUM and the AX503 trigger, because test code runs in CI |
+
+- **Documentation** is a file ending in `.md`, `.markdown`, `.rst`, `.adoc` or `.txt` (not `.mdx`, which carries JavaScript that a site build runs), except files an agent or build acts on: `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `GEMINI.md`, `SKILL.md`, `SOUL.md`, `AXIOMS.md`, `PRIME.md`, `copilot-instructions.md`, `requirements*.txt`, `constraints*.txt`, `CMakeLists.txt`, and anything under `.claude/`, `.cursor/`, `.windsurf/`, `.github/` or `0_SOUL/`.
+- **Test file** is a file under a `test/`, `tests/`, `__tests__/`, `test-fixtures/` or `__fixtures__/` folder, a `.test.` or `.spec.` JS or TS file, a Go `_test.go` file, or a Python `test_*.py` or `*_test.py` file.
+- Only lines whose file is named by a diff header are skipped. Prose outside a diff, a hunk with no file header, and text where a hunk is cut short are read whole.
+- The skipped files are listed in `advisory_notes`, with the rules they did not trigger, so the skip can be reviewed.
+- AX501 is not changed here; it still reads the whole `output`. AX503 still reads documentation and test lines as rollback evidence (a rollback plan written in a docs file counts).
 
 ## Overconfidence-language rules (code mode)
 
