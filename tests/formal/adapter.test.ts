@@ -287,7 +287,7 @@ describe('runVerifier', () => {
 describe('the capability matrix', () => {
   it('lists every adapter with honest status, and claims nothing for C#', () => {
     const ids = VERIFIER_CAPABILITIES.map(c => c.adapter_id)
-    expect(ids).toEqual(['gdp-wired', 'openjml', 'csharp-direct'])
+    expect(ids).toEqual(['gdp-wired', 'openjml', 'csharp-direct', 'godot-gdscript'])
     expect(capabilityOf('gdp-wired')).toMatchObject({ evidence_kind: 'model_proof', proof_checking: 'independent_checker', status: 'external' })
     expect(capabilityOf('openjml')).toMatchObject({ status: 'unsupported', proof_checking: 'proof_search_only' })
     const cs = capabilityOf('csharp-direct')!

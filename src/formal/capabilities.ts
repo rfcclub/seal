@@ -43,6 +43,20 @@ export const VERIFIER_CAPABILITIES: readonly VerifierCapability[] = [
     ],
     limitations: ['C# formal verification is not available in Seal'],
   },
+  {
+    adapter_id: 'godot-gdscript',
+    tool: 'none selected',
+    evidence_kind: 'model_proof',
+    languages: ['gdscript'],
+    status: 'unsupported',
+    proof_checking: 'none',
+    supported_constructs: [],
+    unsupported_constructs: [
+      'gdp-wired 0.66 reads no GDScript (.gd) or C# (.cs); a Godot or C# state machine has to be restated in a language it reads before it can be proven',
+      'GUT and dotnet test reports are execution evidence, read by readTestReport, not proofs',
+    ],
+    limitations: ['Godot state-machine verification is not available in Seal'],
+  },
 ]
 
 export function capabilityOf(adapterId: string): VerifierCapability | undefined {

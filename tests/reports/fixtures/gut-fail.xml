@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="GutTests" failures="1" tests="3">
+      <testsuite name="res://test/unit/test_room_manager.gd" assertions="5" passed="3" tests="3" failures="0" skipped="0" time="0.042">
+            <testcase name="test_sc_0001_door_opens_when_room_cleared" assertions="2" status="pass" classname="res://test/unit/test_room_manager.gd" time="0.011">
+            </testcase>
+            <testcase name="test_sc_0002_stage_advances_once" assertions="3" status="fail" classname="res://test/unit/test_room_manager.gd" time="0.020">
+                  <failure message="failed">[Failed]:  [2] expected to equal [1]: stage advanced twice</failure>
+            </testcase>
+            <testcase name="test_helper_builds_room" assertions="0" status="risky" classname="res://test/unit/test_room_manager.gd" time="0.001">
+            </testcase>
+      </testsuite>
+</testsuites>

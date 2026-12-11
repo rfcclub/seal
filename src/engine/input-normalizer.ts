@@ -26,6 +26,8 @@ export class InputNormalizer {
         references: input.evidence?.references ?? [],
         // Passed through untouched; TW203 validates it and fails closed on a malformed record.
         ...(input.evidence?.red_green !== undefined ? { red_green: input.evidence.red_green } : {}),
+        // Passed through untouched; SV102 refuses any report that is not an array entry with a matching hash.
+        ...(input.evidence?.test_reports !== undefined ? { test_reports: Array.isArray(input.evidence.test_reports) ? input.evidence.test_reports : [input.evidence.test_reports] } : {}),
       },
       risk_hint: input.risk_hint ?? null,
       context: input.context,

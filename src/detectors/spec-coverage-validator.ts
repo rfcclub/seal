@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto'
 import { SealIssue, makeIssue } from '../types.js'
 import { mutationSurvivorEvidence } from '../spec/mutation-probe.js'
+import { bindScenarios, idsIn, isAttested, readTestReport, type ScenarioBinding, type TestReport, type TestReportAttestor, type TestReportInput } from '../reports/test-reports.js'
 
 export interface SpecCoverageResult {
   issues: SealIssue[]
@@ -11,10 +13,12 @@ export interface SpecCoverageResult {
 export interface SpecCriterionResult {
   criterion: string
   level: 0 | 1           // 0 = not covered, 1 = covered at assertion/execution level
-  match_type: 'none' | 'assertion' | 'test_name' | 'keyword'
+  match_type: 'none' | 'assertion' | 'test_name' | 'keyword' | 'test_report'
   evidence?: string       // which test/assertion covered it
   /** Level 2b: does the covering test actually pin this behavior? (mutation-probe) */
   pinned?: boolean
+  /** What the structured test reports say about the criterion's ids, when it has ids and reports were given. */
+  scenarios?: ScenarioBinding[]
 }
 
 /** Default stop words for keyword extraction */
@@ -120,11 +124,38 @@ export class SpecCoverageValidator {
    * Unlike SpecCoverageDetector (keyword heuristic), this validator
    * checks actual assertion and test name patterns in the test log.
    */
-  static validate(spec: string | null, testLog: string, diff: string): SpecCoverageResult {
+  static validate(spec: string | null, testLog: string, diff: string, testReports: readonly TestReportInput[] = [], attest?: TestReportAttestor, revision?: string): SpecCoverageResult {
+    // Structured reports are checked first: a report whose hash does not match is refused and reported, spec or no spec.
+    // Every readable report can show a failing test; only one the host attests can show coverage.
+    const reports: TestReport[] = []
+    const attested: TestReport[] = []
+    const reportIssues: SealIssue[] = []
+    const reportAssumptions: string[] = []
+    // A report covers criteria only for the revision and spec it ran against, so both go to the attestor.
+    const hasRevision = typeof revision === 'string' && revision.trim() !== ''
+    const binding = { revision: hasRevision ? revision : '', spec_sha256: createHash('sha256').update(spec ?? '').digest('hex') }
+    if (attest && testReports.length > 0 && !hasRevision) {
+      reportAssumptions.push('The calling application gave no trusted revision under review, so no test report counts as coverage')
+    }
+    testReports.forEach((input, index) => {
+      const r = readTestReport(input)
+      if ('report' in r) {
+        reports.push(r.report)
+        if (hasRevision && isAttested(attest, r.report, binding)) attested.push(r.report)
+        else reportAssumptions.push(`Test report ${r.report.label ?? `#${index + 1}`} is not attested by the host, so its passing tests do not count as coverage`)
+      } else {
+        reportIssues.push(makeIssue({
+          type: 'MISSING_EVIDENCE', severity: 'HIGH', layer: 'L1', source: 'core', rule_id: 'SV102',
+          evidence: `Test report ${input?.label ?? `#${index + 1}`} was not used (${r.error.code}): ${r.error.message}`,
+          required_fix: 'Supply the report exactly as the test run wrote it, with the SHA-256 recorded at that run',
+        }))
+      }
+    })
+
     if (!spec || spec.trim() === '') {
       return {
-        issues: [],
-        assumptions: ['No spec provided — L1 (spec compliance) skipped'],
+        issues: reportIssues,
+        assumptions: ['No spec provided — L1 (spec compliance) skipped', ...reportAssumptions],
         trust_deductions: 0,
         coverage: [],
       }
@@ -133,25 +164,59 @@ export class SpecCoverageValidator {
     const criteria = parseCriteria(spec)
     if (criteria.length === 0) {
       return {
-        issues: [],
-        assumptions: ['Spec has no parseable acceptance criteria'],
+        issues: reportIssues,
+        assumptions: ['Spec has no parseable acceptance criteria', ...reportAssumptions],
         trust_deductions: 0,
         coverage: [],
       }
     }
 
     const coverage: SpecCriterionResult[] = []
-    const issues: SealIssue[] = []
+    const issues: SealIssue[] = [...reportIssues]
     let trust_deductions = 0
 
     for (const criterion of criteria) {
-      const result = isCoveredAtLevel1(criterion, testLog, diff)
+      const ids = idsIn(criterion)
+      const short = criterion.slice(0, 120) + (criterion.length > 120 ? '…' : '')
+      const anyBound = reports.length > 0 && ids.length > 0 ? bindScenarios(reports, ids) : []
+      const failed = anyBound.filter(b => b.status === 'failed')
+
+      if (failed.length > 0) {
+        // An executed test for this criterion failed: that is a finding about the code, not a coverage gap.
+        const names = failed.flatMap(b => b.cases.filter(c => c.outcome === 'failed' || c.outcome === 'error').map(c => `${b.id} ${c.name} (${c.outcome})`))
+        coverage.push({ criterion: short, level: 0, match_type: 'test_report', evidence: names.join('; ').slice(0, 300), scenarios: anyBound })
+        issues.push(makeIssue({
+          type: 'SPEC_MISMATCH', severity: 'HIGH', layer: 'L1', source: 'core', rule_id: 'SV103',
+          evidence: `Test report shows a failing test for acceptance criterion "${criterion.slice(0, 80)}": ${names.join('; ').slice(0, 200)}`,
+          required_fix: 'Fix the implementation so the failing test passes, then rerun the tests and supply the new report',
+        }))
+        continue
+      }
+
+      const bound = attested.length > 0 && ids.length > 0 ? bindScenarios(attested, ids) : []
+      const fromReports = bound.length > 0 && !bound.every(b => b.status === 'missing')
+      let result: { covered: boolean; matchType: SpecCriterionResult['match_type']; evidence?: string }
+      let gap: string | undefined
+      if (fromReports) {
+        const notPassed = bound.filter(b => b.status !== 'passed')
+        if (notPassed.length === 0) {
+          const n = bound.reduce((k, b) => k + b.cases.filter(c => c.outcome === 'passed').length, 0)
+          result = { covered: true, matchType: 'test_report', evidence: `${bound.map(b => b.id).join(', ')}: ${n} passing test${n === 1 ? '' : 's'} in the test report` }
+        } else {
+          const why = (b: ScenarioBinding) => b.status === 'no_assertions' ? 'passed with no assertions' : b.status === 'not_run' ? 'was skipped, not run' : 'has no test in the reports'
+          gap = notPassed.map(b => `${b.id} ${why(b)}`).join('; ')
+          result = { covered: false, matchType: 'test_report', evidence: gap }
+        }
+      } else {
+        result = isCoveredAtLevel1(criterion, testLog, diff)
+      }
 
       coverage.push({
-        criterion: criterion.slice(0, 120) + (criterion.length > 120 ? '…' : ''),
+        criterion: short,
         level: result.covered ? 1 : 0,
         match_type: result.matchType,
         evidence: result.evidence,
+        ...(bound.length > 0 ? { scenarios: bound } : {}),
       })
 
       if (!result.covered) {
@@ -164,7 +229,7 @@ export class SpecCoverageValidator {
             source: 'core',
             rule_id: 'SV101',
             trust_deduction: deduction,
-            evidence: `Acceptance criterion not covered at execution level: "${criterion.slice(0, 80)}"`,
+            evidence: `Acceptance criterion not covered at execution level: "${criterion.slice(0, 80)}"${gap ? ` (${gap})` : ''}`,
             suggested_fix: `Add a test or assertion covering: ${criterion.slice(0, 80)}`,
           }))
           trust_deductions += deduction
@@ -172,7 +237,7 @@ export class SpecCoverageValidator {
       }
     }
 
-    return { issues, assumptions: [], trust_deductions, coverage }
+    return { issues, assumptions: reportAssumptions, trust_deductions, coverage }
   }
 
   /**
