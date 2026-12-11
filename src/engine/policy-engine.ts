@@ -86,7 +86,8 @@ export class PolicyEngine {
       }
 
       // AX502: explicit production deployment for HIGH/CRITICAL
-      if (PRODUCTION_DEPLOY_PATTERN.test(input.output) && riskIdx(riskLevelSafe) >= riskIdx('HIGH')) {
+      // Issue #30: a diff in output contributes only its added lines, not context or removed lines.
+      if (PRODUCTION_DEPLOY_PATTERN.test(changedText(input.output)) && riskIdx(riskLevelSafe) >= riskIdx('HIGH')) {
         injected.push(makeIssue({
           type: 'SECURITY_RISK', severity: 'HIGH', layer: 'L4', source: 'core',
           rule_id: 'AX502',

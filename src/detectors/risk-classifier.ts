@@ -1,5 +1,5 @@
 import { RiskLevel } from '../types.js'
-import { parseUnifiedDiff, startsLikeDiff, fileInScope } from './diff-lines.js'
+import { parseUnifiedDiff, startsLikeDiff, fileInScope, splitDiffRows, ChangedLine } from './diff-lines.js'
 
 const RISK_ORDER: RiskLevel[] = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']
 
@@ -87,20 +87,12 @@ function scanProse(text: string, source: RiskMatch['source']): RiskMatch[] {
   return out
 }
 
-/**
- * HIGH-risk matches in one text. A unified diff contributes only its added or changed lines
- * (RK-HIGH) and its removed non-comment lines (RK-HIGH-REMOVED), restricted to scope files when
- * given. Text that is not a unified diff is scanned whole, so a prose diff cannot hide auth code.
- */
-function scanHigh(text: string, source: RiskMatch['source'], scope: string[] | undefined, requireDiffStart: boolean): { added: RiskMatch[]; removed: RiskMatch[]; exempt: RiskMatch[] } {
-  if (text.trim() === '') return { added: [], removed: [], exempt: [] }
-  const parsed = !requireDiffStart || startsLikeDiff(text) ? parseUnifiedDiff(text) : null
-  // Prose is scanned whole with no exemption, so a description cannot talk its way out of the flag.
-  if (!parsed || !parsed.unified) return { added: scanProse(text, source), removed: [], exempt: [] }
+/** HIGH-risk matches among the changed lines of a unified diff, restricted to scope files. */
+function scanChanged(lines: ChangedLine[], source: RiskMatch['source'], scope: string[] | undefined): { added: RiskMatch[]; removed: RiskMatch[]; exempt: RiskMatch[] } {
   const added: RiskMatch[] = []
   const removed: RiskMatch[] = []
   const exempt: RiskMatch[] = []
-  for (const cl of parsed.lines) {
+  for (const cl of lines) {
     if (!fileInScope(cl.file, scope)) continue
     if (cl.kind === 'removed' && COMMENT_LINE.test(cl.text)) continue
     const { token, exempt: skipped } = changedLineToken(cl.text, cl.file)
@@ -113,6 +105,51 @@ function scanHigh(text: string, source: RiskMatch['source'], scope: string[] | u
     else removed.push(m)
   }
   return { added, removed, exempt }
+}
+
+/**
+ * HIGH-risk matches in one text. A unified diff contributes only its added or changed lines
+ * (RK-HIGH) and its removed non-comment lines (RK-HIGH-REMOVED), restricted to scope files when
+ * given. Text that is not a unified diff is scanned whole, so a prose diff cannot hide auth code.
+ * Issue #30: output that carries a diff after a description (a commit message followed by its
+ * diff) has its prose scanned as prose and its diff by changed lines, never by context lines.
+ */
+function scanHigh(text: string, source: RiskMatch['source'], scope: string[] | undefined, requireDiffStart: boolean): { added: RiskMatch[]; removed: RiskMatch[]; exempt: RiskMatch[] } {
+  if (text.trim() === '') return { added: [], removed: [], exempt: [] }
+  if (!requireDiffStart || startsLikeDiff(text)) {
+    const parsed = parseUnifiedDiff(text)
+    // Prose is scanned whole with no exemption, so a description cannot talk its way out of the flag.
+    if (!parsed.unified) return { added: scanProse(text, source), removed: [], exempt: [] }
+    return scanChanged(parsed.lines, source, scope)
+  }
+  const split = splitDiffRows(text)
+  if (!split.unified) return { added: scanProse(text, source), removed: [], exempt: [] }
+  const prose: RiskMatch[] = []
+  const changed: ChangedLine[] = []
+  for (const r of split.rows) {
+    if (r.kind === 'prose') {
+      const token = firstToken(r.text)
+      if (token) prose.push({ token, line: r.row + 1, text: r.text.trim(), kind: 'text', source })
+    } else if (r.kind === 'added' || r.kind === 'removed') {
+      changed.push({ file: r.file, line: r.line!, text: r.text, kind: r.kind })
+    }
+  }
+  const fromDiff = scanChanged(changed, source, scope)
+  return { added: [...prose, ...fromDiff.added], removed: fromDiff.removed, exempt: fromDiff.exempt }
+}
+
+/**
+ * The text the CRITICAL and MEDIUM patterns read (issue #30): prose outside any unified diff, the
+ * diff's added lines and its removed non-comment lines, the same lines the HIGH pattern reads.
+ * Unchanged context and headers are dropped. Text with no "@@" hunk header is read whole.
+ */
+function riskText(text: string): string {
+  const { unified, rows } = splitDiffRows(text)
+  if (!unified) return text
+  return rows
+    .filter(r => r.kind === 'prose' || r.kind === 'added' || (r.kind === 'removed' && !COMMENT_LINE.test(r.text)))
+    .map(r => r.text)
+    .join('\n')
 }
 
 /** The same line can reach the classifier twice (output and diff); report it once. */
@@ -129,7 +166,8 @@ function dedupe(matches: RiskMatch[]): RiskMatch[] {
 export class RiskClassifier {
   static classify(params: { output: string; diff: string; risk_hint: RiskLevel | null; scope_files?: string[] }): RiskResult {
     const { output, diff, risk_hint, scope_files } = params
-    const text = output + '\n' + diff
+    // Issue #30: unchanged context lines of a diff (in output or diff) do not set CRITICAL or MEDIUM.
+    const text = riskText(output) + '\n' + riskText(diff)
     let risk_level: RiskLevel = 'MEDIUM'
     let trust_deduction = 0
     const matched_rules: string[] = []
