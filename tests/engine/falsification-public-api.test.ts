@@ -66,3 +66,49 @@ describe('Issue #46: PR004 reachable from the public API', () => {
     expect(called).toBe(false)
   })
 })
+
+describe('PR004 findings cap the plan verdict at REVISE (review on #53)', () => {
+  function adapterWith(n: number, located: boolean) {
+    return {
+      runProbes: async () => Array.from({ length: n }, (_, i) => ({
+        probe: 'failure_mode' as const,
+        finding: `Finding number ${i} about the backfill step`,
+        confidence: 0.9,
+        ...(located ? { evidence_file: 'plan.md', evidence_lines: [3] } : {}),
+      })),
+    }
+  }
+
+  it('the plan passes with no adapter', async () => {
+    const v = await Seal.review(planInput())
+    expect(v.verdict).toBe('PASS')
+  })
+
+  it('many cited findings lower the score but end at REVISE, not ESCALATE or BLOCK', async () => {
+    Seal.withFalsification(adapterWith(8, true))
+    const v = await Seal.review(planInput())
+    expect(v.trust_score).toBeLessThan(50)
+    expect(v.verdict).toBe('REVISE')
+
+    Seal.withFalsification(adapterWith(14, true))
+    const w = await Seal.review(planInput())
+    expect(w.trust_score).toBeLessThan(30)
+    expect(w.verdict).toBe('REVISE')
+    expect(w.blocking_issues).toEqual([])
+  })
+
+  it('on a HIGH-risk plan, advisory findings do not push the score into the escalate band', async () => {
+    Seal.withFalsification(adapterWith(7, false))
+    const v = await Seal.review({ ...planInput(), risk_hint: 'HIGH' as const })
+    expect(v.risk_level).toBe('HIGH')
+    expect(v.trust_score).toBeLessThan(90)
+    expect(v.verdict).not.toBe('ESCALATE_TO_REVIEWER')
+    expect(['PASS', 'PASS_WITH_WARNINGS', 'REVISE']).toContain(v.verdict)
+  })
+
+  it('a deterministic escalation is kept: the cap only limits what PR004 adds', async () => {
+    Seal.withFalsification(adapterWith(1, false))
+    const v = await Seal.review({ ...planInput(), context: {} })
+    expect(v.verdict).toBe('ESCALATE_TO_REVIEWER')
+  })
+})

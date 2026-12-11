@@ -46,6 +46,11 @@ function planReviewVerdict(score: number, hasBlocking: boolean, riskLevel: strin
   return 'BLOCK'
 }
 
+/** The verdict, or REVISE when it is worse: the most a falsification finding may cost a plan. */
+function capAtRevise(v: Verdict): Verdict {
+  return worstOf(v, 'REVISE') === 'REVISE' ? v : 'REVISE'
+}
+
 function evidenceBonus(issues: SealIssue[]): number {
   // +5 per confirmed-strong field (from CriteriaCoverageDetector), capped at +15
   const strongCount = issues
@@ -119,16 +124,20 @@ export async function runPlanReviewPipeline(
     .filter(f => (f.trust_deduction ?? 0) > 0)
     .reduce((sum, f) => sum + (f.trust_deduction ?? 0), 0)
   const baseScore = HeuristicScorer.computeDetectorScore(allDeductions)
+  // Falsification findings are advisory (cap rule: REVISE at most, never blocking).
+  // They lower the reported score, but the verdict is computed from the score
+  // without them, and their own effect on it is capped at REVISE below.
+  const deterministicScore = Math.max(0, Math.min(100, baseScore + criteriaBonus))
   const detectorScore = Math.max(0, Math.min(100, baseScore + criteriaBonus - falsificationDeductions))
 
   // Policy engine (reused)
   const hasBlocking = deterministicFindings.some(f => f.is_blocking)
-  const baseVerdict = planReviewVerdict(detectorScore, hasBlocking, riskResult.risk_level)
+  const baseVerdict = planReviewVerdict(deterministicScore, hasBlocking, riskResult.risk_level)
 
   const allForPolicy = [...deterministicFindings, ...falsificationIssues]
   const policyResult = PolicyEngine.apply({
     base_verdict: baseVerdict,
-    detector_score: detectorScore,
+    detector_score: deterministicScore,
     risk_level: riskResult.risk_level,
     input,
     all_findings: allForPolicy,
@@ -141,8 +150,9 @@ export async function runPlanReviewPipeline(
   // Combine all issues
   const allIssues = [...deterministicFindings, ...policyResult.injected_issues, ...falsificationIssues]
 
-  // Final score
+  // Final score (reported) and the score the verdict is read from
   const finalScore = HeuristicScorer.computeFinalScore(detectorScore, policyResult.policy_deductions)
+  const deterministicFinalScore = HeuristicScorer.computeFinalScore(deterministicScore, policyResult.policy_deductions)
 
   // Honor required_verdict on all findings (including non-blocking)
   const requiredVerdicts = allForPolicy
@@ -152,8 +162,12 @@ export async function runPlanReviewPipeline(
   // Final verdict
   let finalVerdict = worstOf(
     policyResult.verdict,
-    planReviewVerdict(finalScore, allIssues.some(i => i.is_blocking), riskResult.risk_level),
+    planReviewVerdict(deterministicFinalScore, allIssues.some(i => i.is_blocking), riskResult.risk_level),
   )
+  // Falsification overlay: its deductions can move the verdict down to REVISE, no further
+  if (falsificationIssues.length > 0) {
+    finalVerdict = worstOf(finalVerdict, capAtRevise(planReviewVerdict(finalScore, false, riskResult.risk_level)))
+  }
   for (const rv of requiredVerdicts) finalVerdict = worstOf(finalVerdict, rv)
 
   // Preflight escalation overrides

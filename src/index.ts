@@ -48,7 +48,10 @@ export const Seal = {
 
   /**
    * Issue #46: set or clear (null) the adapter that runs the four PR004 falsification probes in
-   * plan reviews. Global, like withLLM. Findings are never blocking (cap rule).
+   * plan reviews. Process-wide, like withLLM: every later plan review in this process receives
+   * the full SealInput through this adapter. Set it once at startup in a single-tenant process;
+   * do not swap it per request in a process that reviews plans for independent callers.
+   * Findings are never blocking, and their effect on the verdict is capped at REVISE.
    */
   withFalsification(adapter: FalsificationAdapter | null): void {
     FalsificationDetector.withAdapter(adapter)
