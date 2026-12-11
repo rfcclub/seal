@@ -91,12 +91,20 @@ export type ExperimentVerifier = (
   input: Readonly<SealInput>,
   contract: Readonly<ExperimentContract>,
   contract_sha256: string,
+  /** The trusted digest of the artifact under review, when the caller gave one. */
+  target_sha256?: string,
 ) => Promise<unknown>
 
 export interface ExperimentEvidenceOptions {
   experimentEvidence?: {
     contract: ExperimentContract
     verifier: ExperimentVerifier
+    /**
+     * The trusted digest of the artifact this review would promote, computed by caller code from the
+     * build itself, never taken from the agent's input. Only when it is the contract's candidate does an
+     * improvement authorize anything; without it the result is a comparison only (EV109).
+     */
+    target_sha256?: string
     /** How long the verifier may take before its silence counts as unavailable. Default 30000. */
     timeout_ms?: number
     now?: () => number
@@ -106,17 +114,19 @@ export interface ExperimentEvidenceOptions {
 export type ExperimentOutcome =
   | 'improved' | 'unavailable' | 'invalid' | 'contract_mismatch' | 'stale' | 'protected_change'
   | 'evaluator_changed' | 'mismatched_comparison' | 'leak' | 'missing_samples' | 'selected_samples'
-  | 'over_budget' | 'not_improved' | 'inconclusive'
+  | 'over_budget' | 'not_improved' | 'inconclusive' | 'comparison_only' | 'target_mismatch'
 
 export interface ExperimentEvidenceReport {
   experiment_id: string
   contract_sha256: string
   outcome: ExperimentOutcome
-  /** True only when the outcome is improved. */
+  /** The trusted digest of the artifact under review, when the caller gave one. */
+  target_sha256?: string
+  /** True only when the outcome is improved: the candidate improved and it is the artifact under review. */
   verified: boolean
   detail: string
   /** Held-out comparison, when the receipt got that far. Means and the paired improvement in the metric's units. */
-  comparison?: { metric: string; samples: number; baseline_mean: number; candidate_mean: number; improvement: number; stderr: number; min_improvement: number }
+  comparison?: { metric: string; samples: number; tasks: number; baseline_mean: number; candidate_mean: number; improvement: number; stderr: number; min_improvement: number }
   limits: string
 }
 
@@ -289,27 +299,34 @@ function judge(c: ExperimentContract, r: ExperimentReceipt, contractSha: string,
     }
   }
 
-  // Paired over the same task and seed, signed so that positive is better.
+  // Paired over the same task and seed, signed so that positive is better, then averaged per task:
+  // runs of one task share its difficulty, so the independent units are tasks, not task and seed pairs.
   const sign = c.metric.direction === 'higher_is_better' ? 1 : -1
-  const pairs = [...values.baseline.keys()].map(k => sign * (values.candidate.get(k)! - values.baseline.get(k)!))
-  const n = pairs.length
-  const improvement = mean(pairs)
-  const se = n > 1 ? sd(pairs) / Math.sqrt(n) : Infinity
+  const gains = c.partitions.held_out.map(t => mean(c.seeds.map(seed => {
+    const k = key(t, seed)
+    return sign * (values.candidate.get(k)! - values.baseline.get(k)!)
+  })))
+  const runs = values.baseline.size
+  const n = gains.length
+  const improvement = mean(gains)
+  const se = n > 1 ? sd(gains) / Math.sqrt(n) : Infinity
   const comparison = {
-    metric: c.metric.name, samples: n,
+    metric: c.metric.name, samples: runs, tasks: n,
     baseline_mean: round(mean([...values.baseline.values()])), candidate_mean: round(mean([...values.candidate.values()])),
     improvement: round(improvement), stderr: round(se), min_improvement: c.metric.min_improvement,
   }
   const need = c.metric.min_improvement
-  // The margin is the 95% interval of the paired mean, so a handful of samples needs a wider one.
+  // The margin is the 95% interval of the mean task gain, so a handful of tasks needs a wider one,
+  // and a single task, whatever its seeds, never decides.
   const margin = n > 1 ? tCritical(n - 1) * se : Infinity
   if (improvement - margin >= need && (need > 0 || improvement > 0)) {
-    return { outcome: 'improved', detail: `${c.metric.name} improved by ${comparison.improvement} on ${n} held-out runs, clearing ${need} with 95% confidence`, comparison }
+    return { outcome: 'improved', detail: `${c.metric.name} improved by ${comparison.improvement} on ${n} held-out tasks (${runs} runs), clearing ${need} with 95% confidence`, comparison }
   }
   if (improvement + margin < need || (n > 1 && se === 0 && improvement <= need)) {
     return { outcome: 'not_improved', detail: `${c.metric.name} changed by ${comparison.improvement} on held-out tasks, short of the ${need} the contract requires`, comparison }
   }
-  return { outcome: 'inconclusive', detail: `${c.metric.name} changed by ${comparison.improvement}, but the standard error ${comparison.stderr} on ${n} runs is too large to say it clears ${need}`, comparison }
+  if (n === 1) return { outcome: 'inconclusive', detail: `${c.metric.name} changed by ${comparison.improvement} on 1 held-out task; repeating one task under more seeds is not independent evidence`, comparison }
+  return { outcome: 'inconclusive', detail: `${c.metric.name} changed by ${comparison.improvement}, but the standard error ${comparison.stderr} over ${n} held-out tasks is too large to say it clears ${need}`, comparison }
 }
 
 const RULES: Record<Exclude<ExperimentOutcome, 'improved'>, { rule: string; type: SealIssue['type']; escalate?: true }> = {
@@ -326,6 +343,8 @@ const RULES: Record<Exclude<ExperimentOutcome, 'improved'>, { rule: string; type
   over_budget: { rule: 'EV106', type: 'SPEC_MISMATCH' },
   not_improved: { rule: 'EV107', type: 'SPEC_MISMATCH' },
   inconclusive: { rule: 'EV108', type: 'TEST_GAP', escalate: true },
+  comparison_only: { rule: 'EV109', type: 'MISSING_EVIDENCE', escalate: true },
+  target_mismatch: { rule: 'EV109', type: 'SPEC_MISMATCH' },
 }
 
 function finding(outcome: Exclude<ExperimentOutcome, 'improved'>, detail: string): SealIssue {
@@ -340,7 +359,7 @@ function finding(outcome: Exclude<ExperimentOutcome, 'improved'>, detail: string
 
 /** True for an experiment-gate finding, which forces its verdict. */
 export function isExperimentFinding(f: SealIssue): boolean {
-  return /^EV10[1-8]$/.test(f.rule_id ?? '') && f.required_verdict !== undefined
+  return /^EV10[1-9]$/.test(f.rule_id ?? '') && f.required_verdict !== undefined
 }
 
 /** Checks the trusted runner's receipt against the contract and turns every problem into a forcing finding. */
@@ -352,12 +371,16 @@ export async function evaluateExperimentEvidence(
   if (!cfg) return { issues: [], report: null }
   const problem = experimentContractProblem(cfg.contract)
   if (problem) return { issues: [finding('unavailable', `experiment contract unusable: ${problem}`)], report: null }
+  const target = cfg.target_sha256
+  if (target !== undefined && !(typeof target === 'string' && HEX64.test(target))) {
+    return { issues: [finding('unavailable', 'target_sha256 must be the 64-hex digest of the artifact under review')], report: null }
+  }
   const contract = structuredClone(cfg.contract)
   const contractSha = experimentContractDigest(contract)
   const done = (j: Judged) => ({
     issues: j.outcome === 'improved' ? [] : [finding(j.outcome, j.detail)],
     report: {
-      experiment_id: contract.experiment_id, contract_sha256: contractSha, outcome: j.outcome,
+      experiment_id: contract.experiment_id, contract_sha256: contractSha, ...(target ? { target_sha256: target } : {}), outcome: j.outcome,
       verified: j.outcome === 'improved', detail: j.detail, ...(j.comparison ? { comparison: j.comparison } : {}), limits: EXPERIMENT_LIMITS,
     },
   })
@@ -368,7 +391,7 @@ export async function evaluateExperimentEvidence(
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     raw = await Promise.race([
-      Promise.resolve().then(() => cfg.verifier(Object.freeze(structuredClone(input)), Object.freeze(structuredClone(contract)), contractSha)),
+      Promise.resolve().then(() => cfg.verifier(Object.freeze(structuredClone(input)), Object.freeze(structuredClone(contract)), contractSha, target)),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out after ${timeout} ms`)), timeout) }),
     ])
   } catch (error) {
@@ -381,5 +404,19 @@ export async function evaluateExperimentEvidence(
   try { receipt = structuredClone(raw) } catch { receipt = undefined }
   const p = receiptProblem(receipt)
   if (p) return done({ outcome: 'unavailable', detail: p })
-  return done(judge(contract, receipt as ExperimentReceipt, contractSha, input.evidence?.diff ?? '', (cfg.now ?? Date.now)()))
+  return done(bindTarget(judge(contract, receipt as ExperimentReceipt, contractSha, input.evidence?.diff ?? '', (cfg.now ?? Date.now)()), contract, target))
+}
+
+/**
+ * The experiment shows which candidate won; it authorizes promoting that candidate only. A target that
+ * is another artifact blocks whatever the result; with no target an improvement is a comparison only.
+ */
+function bindTarget(j: Judged, c: ExperimentContract, target: string | undefined): Judged {
+  if (target !== undefined && target !== c.candidate.artifact_sha256) {
+    return { outcome: 'target_mismatch', detail: 'the artifact under review is not the candidate the experiment compared', ...(j.comparison ? { comparison: j.comparison } : {}) }
+  }
+  if (target === undefined && j.outcome === 'improved') {
+    return { ...j, outcome: 'comparison_only', detail: `${j.detail}, but no trusted digest of the artifact under review was given, so this does not authorize promoting it` }
+  }
+  return j
 }

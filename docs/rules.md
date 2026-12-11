@@ -112,8 +112,9 @@ A fourth group, "completeness" ("fully implemented", "fully tested/working/funct
 | `EV104` | HIGH, blocking | none; forces `BLOCK` | A held-out task is also a development task, or an arm ran a task under the wrong partition. (run) |
 | `EV105` | HIGH, blocking | none; forces `BLOCK` | Held-out samples are missing, retried, duplicated or not declared in the contract. (run) |
 | `EV106` | HIGH, blocking | none; forces `BLOCK` | An arm used more than the contract's budget, or did not report a resource the budget limits. (run) |
-| `EV107` | HIGH, blocking | none; forces `BLOCK` | The paired held-out improvement is clearly short of `min_improvement`. (run) |
-| `EV108` | MEDIUM | none; forces `ESCALATE_TO_REVIEWER` | The improvement is within the 95% t interval of `min_improvement`, so the evidence cannot decide. (run) |
+| `EV107` | HIGH, blocking | none; forces `BLOCK` | The held-out improvement, averaged per task, is clearly short of `min_improvement`. (run) |
+| `EV108` | MEDIUM | none; forces `ESCALATE_TO_REVIEWER` | The improvement is within the 95% t interval of `min_improvement`, taken over held-out tasks, so the evidence cannot decide; one held-out task never decides. (run) |
+| `EV109` | HIGH, blocking (MEDIUM when no target is given) | none; forces `BLOCK` or `ESCALATE_TO_REVIEWER` | The artifact under review (`target_sha256`) is not the contract's candidate, which blocks; or no trusted target digest was given, so an improvement is a comparison only and escalates. (run) |
 
 ## Policy rules (code mode)
 

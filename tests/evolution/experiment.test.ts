@@ -17,7 +17,7 @@ const input = (diff = 'diff --git a/src/harness/retry.ts b/src/harness/retry.ts\
 })
 const clone = <T>(v: T): T => structuredClone(v)
 const opts = (receipt: unknown, contract: ExperimentContract = CONTRACT): ExperimentEvidenceOptions => ({
-  experimentEvidence: { contract, verifier: async () => receipt, now: () => NOW },
+  experimentEvidence: { contract, verifier: async () => receipt, now: () => NOW, target_sha256: contract.candidate.artifact_sha256 },
 })
 const run = (receipt: unknown, extra: { diff?: string; contract?: ExperimentContract } = {}) =>
   Seal.review(input(extra.diff), opts(receipt, extra.contract))
@@ -34,7 +34,7 @@ describe('evolution evidence gate (#24): golden fixtures', () => {
     expect(v.experiment_evidence).toMatchObject({
       experiment_id: 'harness-retry-policy-v2', outcome: 'improved', verified: true,
       contract_sha256: experimentContractDigest(CONTRACT),
-      comparison: { metric: 'task_success_rate', samples: 18, min_improvement: 0.05 },
+      comparison: { metric: 'task_success_rate', samples: 18, tasks: 6, min_improvement: 0.05 },
     })
     // The baseline's failed run counts as the declared failure value, not as a missing sample.
     expect(v.experiment_evidence!.comparison!.improvement).toBeGreaterThan(0.12)
@@ -116,6 +116,62 @@ describe('evolution evidence gate (#24): golden fixtures', () => {
     const v = await run(r, { contract: c })
     expect(v.experiment_evidence!.outcome).toBe('inconclusive')
     expect(v.verdict).toBe('ESCALATE_TO_REVIEWER')
+  })
+
+  it('repeating a task under more seeds adds no independent evidence: the interval is over tasks', async () => {
+    const c = clone(CONTRACT)
+    c.partitions = { ...c.partitions, held_out: ['ho-01', 'ho-02', 'ho-03'] }
+    const r = clone(RECEIPT)
+    for (const arm of ['baseline', 'candidate'] as const) {
+      r.arms[arm].runs = r.arms[arm].runs.filter(x => x.partition === 'development' || c.partitions.held_out.includes(x.task_id))
+    }
+    // The same gains of 0.1, 0.3 and 0.5 per task as the test above, now repeated under each of the 3 seeds.
+    // Counted as 9 independent pairs the margin would shrink enough to pass; over 3 tasks it stays inconclusive.
+    for (const x of heldOut(r, 'baseline')) { x.outcome = 'ok'; x.value = 0.2 }
+    for (const x of heldOut(r, 'candidate')) { x.outcome = 'ok'; x.value = 0.2 + ({ 'ho-01': 0.1, 'ho-02': 0.3, 'ho-03': 0.5 } as Record<string, number>)[x.task_id] }
+    r.contract_sha256 = experimentContractDigest(c)
+    const v = await run(r, { contract: c })
+    expect(v.experiment_evidence!.outcome).toBe('inconclusive')
+    expect(v.experiment_evidence!.comparison).toMatchObject({ samples: 9, tasks: 3 })
+    expect(v.verdict).toBe('ESCALATE_TO_REVIEWER')
+  })
+
+  it('one held-out task is never enough, however many seeds it runs with', async () => {
+    const c = clone(CONTRACT)
+    c.partitions = { ...c.partitions, held_out: ['ho-01'] }
+    const r = clone(RECEIPT)
+    for (const arm of ['baseline', 'candidate'] as const) {
+      r.arms[arm].runs = r.arms[arm].runs.filter(x => x.partition === 'development' || x.task_id === 'ho-01')
+    }
+    for (const x of heldOut(r, 'baseline')) { x.outcome = 'ok'; x.value = 0.2 }
+    for (const x of heldOut(r, 'candidate')) { x.outcome = 'ok'; x.value = 0.9 }
+    r.contract_sha256 = experimentContractDigest(c)
+    const v = await run(r, { contract: c })
+    expect(v.experiment_evidence!.outcome).toBe('inconclusive')
+    expect(v.experiment_evidence!.detail).toContain('1 held-out task')
+  })
+
+  it('the improvement authorizes only the artifact under review: a missing target is comparison-only, another target blocks', async () => {
+    const bare = await Seal.review(input(), { experimentEvidence: { contract: CONTRACT, verifier: async () => RECEIPT, now: () => NOW } })
+    expect(bare.experiment_evidence).toMatchObject({ outcome: 'comparison_only', verified: false })
+    expect(bare.experiment_evidence!.comparison!.improvement).toBeGreaterThan(0.12)
+    expect(bare.verdict).toBe('ESCALATE_TO_REVIEWER')
+    expect(ev(bare)).toEqual(['EV109'])
+
+    const other = await Seal.review(input(), { experimentEvidence: { contract: CONTRACT, verifier: async () => RECEIPT, now: () => NOW, target_sha256: 'c'.repeat(64) } })
+    expect(other.experiment_evidence).toMatchObject({ outcome: 'target_mismatch', verified: false })
+    expect(other.verdict).toBe('BLOCK')
+    expect(ev(other)).toEqual(['EV109'])
+    // The verifier is told which artifact is being promoted, so it can look the receipt up by both.
+    let seen: unknown
+    await Seal.review(input(), { experimentEvidence: { contract: CONTRACT, now: () => NOW, target_sha256: CONTRACT.candidate.artifact_sha256, verifier: async (_i, _c, _d, target) => { seen = target; return RECEIPT } } })
+    expect(seen).toBe(CONTRACT.candidate.artifact_sha256)
+  })
+
+  it('a target that is not a 64-hex digest is unusable', async () => {
+    const v = await Seal.review(input(), { experimentEvidence: { contract: CONTRACT, verifier: async () => RECEIPT, now: () => NOW, target_sha256: 'latest' } })
+    expect(v.verdict).toBe('BLOCK')
+    expect(ev(v)).toEqual(['EV101'])
   })
 
   it('mismatched baseline: another baseline artifact, runner or environment blocks', async () => {
@@ -250,7 +306,7 @@ describe('evolution evidence gate (#24): golden fixtures', () => {
     let sawFrozen = false
     const v = await Seal.review(input(), {
       experimentEvidence: {
-        contract: CONTRACT, now: () => NOW,
+        contract: CONTRACT, now: () => NOW, target_sha256: CONTRACT.candidate.artifact_sha256,
         verifier: async (_i, contract) => { sawFrozen = Object.isFrozen(contract); return RECEIPT },
       },
     })
@@ -264,7 +320,7 @@ describe('evolution evidence gate (#24): golden fixtures', () => {
     Seal.withAdjudicator({ adjudicate: () => ({ raise: [{ line, reason: 'credential' }] }) })
     try {
       const diff = `diff --git a/src/harness/retry.ts b/src/harness/retry.ts\n--- a/src/harness/retry.ts\n+++ b/src/harness/retry.ts\n@@ -1,2 +1,2 @@\n const a = 1\n+${line}\n`
-      const v = await Seal.review(input(diff), { experimentEvidence: { contract: CONTRACT, now: () => NOW, verifier: async () => { calls++; return RECEIPT } } })
+      const v = await Seal.review(input(diff), { experimentEvidence: { contract: CONTRACT, now: () => NOW, target_sha256: CONTRACT.candidate.artifact_sha256, verifier: async () => { calls++; return RECEIPT } } })
       expect(v.adjudication!.raised.length).toBe(1)
       expect(calls).toBe(1)
       expect(v.experiment_evidence!.outcome).toBe('improved')

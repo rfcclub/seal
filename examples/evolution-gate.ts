@@ -26,7 +26,12 @@ const verdict = await Seal.review({
   evidence: { test_log: 'tests passed', build_log: 'Build passed', diff: diffPath ? readFileSync(diffPath, 'utf8') : '', references: [] },
   risk_hint: 'LOW',
 }, {
-  experimentEvidence: { contract, now: () => now, verifier: async () => receipt },
+  experimentEvidence: {
+    contract, now: () => now, verifier: async () => receipt,
+    // The digest of the artifact this review would promote. Real code computes it from the build being
+    // promoted; the example assumes that build is the contract's candidate.
+    target_sha256: process.env.SEAL_EXAMPLE_TARGET ?? contract.candidate.artifact_sha256,
+  },
 })
 
 console.log(JSON.stringify({
