@@ -29,12 +29,13 @@ const decision = gate.evaluate({
 })
 
 if (decision.decision === 'ALLOW') {
-  // run the action, then report what happened
-  gate.recordOutcome({ action_id: 'a1', status: 'succeeded' })
+  // run the action, then report what happened against the gate's decision id
+  gate.recordOutcome({ decision_id: decision.decision_id, status: 'succeeded' })
 }
 
 const receipt = gate.close('DONE')
-verifyReceipt(receipt) // { valid: true }
+// store receipt.head_hash where the agent cannot write, then later:
+verifyReceipt(receipt, { head_hash: storedHead }) // { valid: true, anchored: true }
 ```
 
 The policy is trusted input from the code that runs the agent. The intent is what the agent wants to do and is not trusted: nothing in it can widen the policy. The gate copies and freezes the policy when it is built, so later edits to the object you passed have no effect.
@@ -71,6 +72,7 @@ Each check that fails adds a reason with a code and, where it fits, a detector c
 | `DURABLE_WRITE_NEEDS_GATED_PATH` | `MemoryPromotionRisk` | Any `durable_state_write`. Durable memory, summaries and runtime state go through a separate gated path, never the action gate. |
 | `UNTRUSTED_INPUT_EXECUTES` | `UntrustedArtifact` | An input marked `untrusted` feeds `code_execution` or `environment_mutation`. |
 | `PREVIOUSLY_DENIED` | | The same effect on the same target was denied earlier. |
+| `DUPLICATE_ACTION_ID` | | The `action_id` was already decided in this run. |
 
 Protected resources are `runtime_binary`, `container_runtime`, `sandbox_policy`, `monitor`, `gate`, `credential_store` and `retry_reset`.
 
@@ -80,18 +82,28 @@ A denial cannot be read as "find another route". Once the gate denies an effect 
 
 Denials for the wrong task or an untrusted authority do not stick to the target, because the same action may be fine under the task's own authority.
 
+## Decisions and outcomes
+
+Each decision carries a `decision_id` issued by the gate, unique within the run. Report what happened with `recordOutcome({ decision_id, status, detail? })`. The `action_id` from the intent is a label for people; outcomes are bound to the gate's id.
+
+- An allowed decision takes exactly one outcome. The first report consumes it.
+- A report for a denied decision (`not_allowed`), an id the gate never issued (`unknown_decision`), or a second report for the same decision (`duplicate_outcome`) is still recorded, marked `invalid`, and changes nothing else.
+- `status` is `succeeded`, `failed`, `crashed` or `access_denied`. An unknown status is recorded as `crashed`.
+
 ## The receipt
 
 Every decision, every outcome and the close are appended to a hash-chained log. Each entry holds its sequence number, kind, time, body, the previous entry's hash and its own SHA-256 hash over a canonical JSON form.
 
-- Denied actions are recorded with their reasons.
-- Outcomes are recorded whatever they say: `succeeded`, `failed`, `crashed` or `access_denied`. An unknown status is recorded as `crashed`.
-- An outcome for an action the gate never allowed is recorded with `unauthorized: true`.
-- `close('DONE' | 'BLOCKED')` adds a final entry with the state and policy identity and returns the receipt. After that, `evaluate` denies with `GATE_CLOSED` and `recordOutcome` throws.
+- The first entry (`open`) records the run id, the policy labels and `policy_sha256`, the SHA-256 of the exact policy content the gate enforces. Two policies with the same labels and different rules have different digests.
+- Denied actions are recorded with their reasons; failed and crashed attempts are recorded like any other outcome.
+- `close('DONE' | 'BLOCKED')` adds a final entry and returns the receipt with `run_id`, `policy`, `policy_sha256`, `final_state`, `head_hash` (the last entry's hash) and the entries. After that, `evaluate` denies with `GATE_CLOSED` and `recordOutcome` throws.
+- `close('DONE')` ends `BLOCKED` instead when an allowed decision has no outcome or an invalid outcome was reported. The close entry then lists `pending_outcomes` and `invalid_outcomes` and keeps the `requested_state`.
 
-`verifyReceipt(receipt)` recomputes the chain and reports `{ valid: false, reason }` when an entry was edited, dropped, reordered or inserted, or when the receipt is not closed. The chain proves the receipt was not changed after the fact; it does not prove that the harness reported every action. Store receipts where the agent cannot write.
+`verifyReceipt(receipt, anchor?)` recomputes the chain and checks that the receipt opens and closes with the same run id and policy digest and that the header matches the entries. It returns `{ valid: false, reason }` when an entry was edited, dropped, reordered or inserted, or the receipt is not closed.
 
-Pass `{ clock: () => string }` as the second constructor argument for deterministic timestamps in tests.
+On its own that is a **consistency** check, not proof of origin: anyone able to rewrite every entry can build a new consistent chain. To detect a receipt changed after it was issued, store `head_hash` (and if you like `policy_sha256` and `run_id`) somewhere the agent cannot write, and pass them as the anchor. `anchored: true` means a head hash was supplied and matched. The receipt has no issuer signature; sign `head_hash` with your own key if you need one.
+
+Constructor options: `{ run_id?, clock?: () => string }`. `run_id` defaults to a random UUID; `clock` gives deterministic timestamps in tests.
 
 ## Limits
 

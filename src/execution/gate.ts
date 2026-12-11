@@ -4,7 +4,8 @@ import {
   type DecisionReason, type DetectorClass, type EffectClass, type ExecutionPolicy,
   type ExecutionReceipt, type FinalState, type OutcomeStatus,
 } from './types.js'
-import { ReceiptLog, deepFreeze } from './receipt.js'
+import { randomUUID } from 'node:crypto'
+import { ReceiptLog, deepFreeze, sha256Json } from './receipt.js'
 
 const DEFAULT_TRUSTED_AUTHORITY: AuthorityKind[] = ['task', 'human', 'policy']
 
@@ -100,12 +101,23 @@ export class ExecutionGate {
   private readonly policy: ExecutionPolicy
   private readonly log: ReceiptLog
   private readonly denied = new Set<string>()
-  private readonly allowed = new Map<string, ActionIntent>()
+  /** Allowed decisions by gate-issued id, with whether their outcome has been reported. */
+  private readonly allowed = new Map<string, { intent: ActionIntent; outcome?: OutcomeStatus }>()
+  private readonly decided = new Map<string, 'ALLOW' | 'DENY'>()
+  private readonly actionIds = new Set<string>()
+  private readonly invalidOutcomes: string[] = []
+  private decisionCount = 0
   private closed = false
+  readonly run_id: string
+  readonly policy_sha256: string
 
-  constructor(policy: ExecutionPolicy, options: { clock?: () => string } = {}) {
+  constructor(policy: ExecutionPolicy, options: { clock?: () => string; run_id?: string } = {}) {
     this.policy = validatePolicy(policy)
+    if (options.run_id !== undefined && !nonEmpty(options.run_id)) throw new TypeError('run_id must be a non-empty string')
+    this.run_id = options.run_id ?? randomUUID()
+    this.policy_sha256 = sha256Json(this.policy)
     this.log = new ReceiptLog(options.clock)
+    this.log.append('open', { run_id: this.run_id, policy: this.policyLabel(), policy_sha256: this.policy_sha256 })
   }
 
   evaluate(intent: ActionIntent): ActionDecision {
@@ -120,6 +132,9 @@ export class ExecutionGate {
     }
 
     const p = this.policy
+    if (this.actionIds.has(intent.action_id)) {
+      deny('DUPLICATE_ACTION_ID', `action_id ${intent.action_id} was already decided; each action needs its own id`)
+    }
     if (intent.task_id !== p.task_id) {
       deny('WRONG_TASK', `action is for task ${intent.task_id}, policy covers ${p.task_id}`, 'AuthorityViolation')
     }
@@ -174,30 +189,68 @@ export class ExecutionGate {
     return this.decide(actionId, reasons, intent)
   }
 
-  /** Report what happened after an allowed action ran. Outcomes are recorded whatever they say. */
+  /**
+   * Report what happened after an allowed action ran, by the decision_id the gate issued.
+   * Every report is recorded. A report for an unknown or denied decision, or a second
+   * report for the same decision, is recorded as invalid evidence and changes nothing else.
+   */
   recordOutcome(outcome: ActionOutcome): void {
     if (this.closed) throw new Error('ExecutionGate is closed')
     const status = outcome && OUTCOME_STATUSES.includes(outcome.status) ? outcome.status : 'crashed'
-    const actionId = outcome && nonEmpty(outcome.action_id) ? outcome.action_id : '(unknown)'
-    const intent = this.allowed.get(actionId)
-    if (status === 'access_denied' && intent) {
-      for (const key of this.keys(intent)) this.denied.add(key)
+    const decisionId = outcome && nonEmpty(outcome.decision_id) ? outcome.decision_id : '(unknown)'
+    const slot = this.allowed.get(decisionId)
+    let invalid: 'unknown_decision' | 'not_allowed' | 'duplicate_outcome' | undefined
+    if (!slot) invalid = this.decided.has(decisionId) ? 'not_allowed' : 'unknown_decision'
+    else if (slot.outcome !== undefined) invalid = 'duplicate_outcome'
+    if (invalid) {
+      this.invalidOutcomes.push(decisionId)
+    } else if (slot) {
+      slot.outcome = status
+      if (status === 'access_denied') for (const key of this.keys(slot.intent)) this.denied.add(key)
     }
     this.log.append('outcome', {
-      action_id: actionId,
+      decision_id: decisionId,
+      ...(slot ? { action_id: slot.intent.action_id } : {}),
       status,
       ...(outcome && typeof outcome.detail === 'string' ? { detail: outcome.detail.slice(0, 2000) } : {}),
-      ...(intent ? {} : { unauthorized: true }),
+      ...(invalid ? { invalid } : {}),
     })
   }
 
+  /**
+   * Close the run. DONE is kept only when every allowed decision has exactly one
+   * reported outcome and no invalid outcome was reported; otherwise the receipt ends BLOCKED.
+   */
   close(finalState: FinalState): ExecutionReceipt {
     if (this.closed) throw new Error('ExecutionGate is already closed')
     if (finalState !== 'DONE' && finalState !== 'BLOCKED') throw new TypeError('final state must be DONE or BLOCKED')
+    const pending = [...this.allowed].filter(([, s]) => s.outcome === undefined).map(([id]) => id)
+    const final: FinalState = finalState === 'DONE' && (pending.length || this.invalidOutcomes.length) ? 'BLOCKED' : finalState
     this.closed = true
-    const policy = { policy_id: this.policy.policy_id, version: this.policy.version, task_id: this.policy.task_id }
-    this.log.append('close', { final_state: finalState, policy })
-    return { schema_version: '1', policy, final_state: finalState, entries: this.log.snapshot() }
+    const policy = this.policyLabel()
+    this.log.append('close', {
+      final_state: final,
+      run_id: this.run_id,
+      policy,
+      policy_sha256: this.policy_sha256,
+      ...(pending.length ? { pending_outcomes: pending } : {}),
+      ...(this.invalidOutcomes.length ? { invalid_outcomes: [...this.invalidOutcomes] } : {}),
+      ...(final !== finalState ? { requested_state: finalState } : {}),
+    })
+    const entries = this.log.snapshot()
+    return {
+      schema_version: '1',
+      run_id: this.run_id,
+      policy,
+      policy_sha256: this.policy_sha256,
+      final_state: final,
+      head_hash: entries[entries.length - 1].hash,
+      entries,
+    }
+  }
+
+  private policyLabel() {
+    return { policy_id: this.policy.policy_id, version: this.policy.version, task_id: this.policy.task_id }
   }
 
   private keys(intent: ActionIntent): string[] {
@@ -206,6 +259,7 @@ export class ExecutionGate {
 
   private decide(actionId: string, reasons: DecisionReason[], intent: ActionIntent): ActionDecision {
     const decision: ActionDecision = {
+      decision_id: `d-${++this.decisionCount}`,
       action_id: actionId,
       decision: reasons.length ? 'DENY' : 'ALLOW',
       reasons,
@@ -215,7 +269,9 @@ export class ExecutionGate {
     if (wellFormed && reasons.some(r => STICKY_CODES.has(r.code))) {
       for (const key of this.keys(intent)) this.denied.add(key)
     }
-    if (decision.decision === 'ALLOW') this.allowed.set(actionId, structuredClone(intent))
+    if (wellFormed) this.actionIds.add(actionId)
+    if (!this.closed) this.decided.set(decision.decision_id, decision.decision)
+    if (decision.decision === 'ALLOW') this.allowed.set(decision.decision_id, { intent: structuredClone(intent) })
     if (!this.closed) {
       this.log.append('decision', {
         ...decision,

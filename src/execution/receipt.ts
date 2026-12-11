@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { ExecutionReceipt, ReceiptEntry } from './types.js'
+import type { ExecutionReceipt, ReceiptAnchor, ReceiptEntry } from './types.js'
 
 export const GENESIS_HASH = '0'.repeat(64)
 
@@ -11,6 +11,10 @@ export function canonicalJson(value: unknown): string {
   return `{${Object.keys(obj).sort()
     .filter(k => obj[k] !== undefined)
     .map(k => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(',')}}`
+}
+
+export function sha256Json(value: unknown): string {
+  return createHash('sha256').update(canonicalJson(value)).digest('hex')
 }
 
 export function entryHash(entry: Omit<ReceiptEntry, 'hash'>): string {
@@ -44,9 +48,19 @@ export class ReceiptLog {
   }
 }
 
-/** Checks that no entry was edited, dropped, reordered or inserted. */
-export function verifyReceipt(receipt: ExecutionReceipt): { valid: true } | { valid: false; reason: string } {
-  if (!receipt || !Array.isArray(receipt.entries)) return { valid: false, reason: 'receipt has no entries' }
+export type ReceiptCheck = { valid: true; anchored: boolean } | { valid: false; reason: string }
+
+/**
+ * Checks that the receipt is internally consistent: the hash chain is unbroken, it opens
+ * and closes with the same run and policy digest, and the header matches the entries.
+ *
+ * On its own this proves consistency, not origin: anyone who rewrites every entry can
+ * rebuild a consistent chain. Pass an anchor (the head hash, policy digest or run id you
+ * stored where the agent cannot write) to detect a receipt changed after issuance.
+ * `anchored` is true only when a head hash was supplied and matched.
+ */
+export function verifyReceipt(receipt: ExecutionReceipt, anchor: ReceiptAnchor = {}): ReceiptCheck {
+  if (!receipt || !Array.isArray(receipt.entries) || receipt.entries.length < 2) return { valid: false, reason: 'receipt has no entries' }
   let prev = GENESIS_HASH
   for (let i = 0; i < receipt.entries.length; i++) {
     const e = receipt.entries[i]
@@ -55,16 +69,37 @@ export function verifyReceipt(receipt: ExecutionReceipt): { valid: true } | { va
     if (entryHash(e) !== e.hash) return { valid: false, reason: `entry ${i}: content changed` }
     prev = e.hash
   }
+  const first = receipt.entries[0]
   const last = receipt.entries[receipt.entries.length - 1]
-  if (!last || last.kind !== 'close') return { valid: false, reason: 'receipt is not closed' }
-  const closing = last.body as { final_state?: unknown; policy?: unknown }
-  if (closing?.final_state !== receipt.final_state) {
-    return { valid: false, reason: 'final state does not match the close entry' }
+  if (first.kind !== 'open') return { valid: false, reason: 'receipt does not start with an open entry' }
+  if (last.kind !== 'close') return { valid: false, reason: 'receipt is not closed' }
+  if (receipt.entries.slice(1, -1).some(e => e.kind === 'open' || e.kind === 'close')) {
+    return { valid: false, reason: 'open or close entry in the middle of the receipt' }
   }
-  if (canonicalJson(closing.policy) !== canonicalJson(receipt.policy)) {
-    return { valid: false, reason: 'policy does not match the close entry' }
+  const opening = first.body as { run_id?: unknown; policy?: unknown; policy_sha256?: unknown }
+  const closing = last.body as { final_state?: unknown; run_id?: unknown; policy?: unknown; policy_sha256?: unknown }
+  for (const [name, a, b] of [
+    ['run_id', opening?.run_id, receipt.run_id],
+    ['run_id', closing?.run_id, receipt.run_id],
+    ['policy_sha256', opening?.policy_sha256, receipt.policy_sha256],
+    ['policy_sha256', closing?.policy_sha256, receipt.policy_sha256],
+    ['policy', canonicalJson(opening?.policy), canonicalJson(receipt.policy)],
+    ['policy', canonicalJson(closing?.policy), canonicalJson(receipt.policy)],
+    ['final_state', closing?.final_state, receipt.final_state],
+    ['head_hash', last.hash, receipt.head_hash],
+  ] as const) {
+    if (a !== b) return { valid: false, reason: `${name} does not match the entries` }
   }
-  return { valid: true }
+  if (anchor.head_hash !== undefined && anchor.head_hash !== receipt.head_hash) {
+    return { valid: false, reason: 'head hash does not match the trusted anchor' }
+  }
+  if (anchor.policy_sha256 !== undefined && anchor.policy_sha256 !== receipt.policy_sha256) {
+    return { valid: false, reason: 'policy digest does not match the trusted anchor' }
+  }
+  if (anchor.run_id !== undefined && anchor.run_id !== receipt.run_id) {
+    return { valid: false, reason: 'run id does not match the trusted anchor' }
+  }
+  return { valid: true, anchored: anchor.head_hash !== undefined }
 }
 
 export function deepFreeze<T>(value: T): T {

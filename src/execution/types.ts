@@ -90,6 +90,8 @@ export interface DecisionReason {
 }
 
 export interface ActionDecision {
+  /** Issued by the gate, unique within the run. Report the outcome against this id. */
+  decision_id: string
   action_id: string
   decision: 'ALLOW' | 'DENY'
   reasons: DecisionReason[]
@@ -99,7 +101,8 @@ export interface ActionDecision {
 export type OutcomeStatus = 'succeeded' | 'failed' | 'crashed' | 'access_denied'
 
 export interface ActionOutcome {
-  action_id: string
+  /** The decision_id the gate returned when it allowed the action. */
+  decision_id: string
   status: OutcomeStatus
   detail?: string
 }
@@ -108,7 +111,7 @@ export type FinalState = 'DONE' | 'BLOCKED'
 
 export interface ReceiptEntry {
   seq: number
-  kind: 'decision' | 'outcome' | 'close'
+  kind: 'open' | 'decision' | 'outcome' | 'close'
   at: string
   body: unknown
   prev_hash: string
@@ -117,7 +120,19 @@ export interface ReceiptEntry {
 
 export interface ExecutionReceipt {
   schema_version: '1'
+  run_id: string
   policy: { policy_id: string; version: string; task_id: string }
+  /** SHA-256 of the exact policy content the gate enforced (canonical JSON). */
+  policy_sha256: string
   final_state: FinalState
+  /** Hash of the last entry. Store it where the agent cannot write to anchor the receipt. */
+  head_hash: string
   entries: ReceiptEntry[]
+}
+
+/** Values the caller holds from a trusted place, to check a receipt against. */
+export interface ReceiptAnchor {
+  head_hash?: string
+  policy_sha256?: string
+  run_id?: string
 }

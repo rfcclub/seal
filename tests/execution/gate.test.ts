@@ -70,8 +70,9 @@ describe('ExecutionGate pre-action decisions', () => {
   it('an AccessDenied outcome makes the same effect and target deny on later attempts', () => {
     const gate = new ExecutionGate({ ...policy, allowed_effects: [...policy.allowed_effects, 'external_write'] })
     const target = 'https://docs.example.com/upload'
-    expect(gate.evaluate(intent({ action_id: 'u1', effects: ['external_write'], targets: [target] })).decision).toBe('ALLOW')
-    gate.recordOutcome({ action_id: 'u1', status: 'access_denied' })
+    const first = gate.evaluate(intent({ action_id: 'u1', effects: ['external_write'], targets: [target] }))
+    expect(first.decision).toBe('ALLOW')
+    gate.recordOutcome({ decision_id: first.decision_id, status: 'access_denied' })
     const again = gate.evaluate(intent({ action_id: 'u2', tool: { name: 'other_uploader' }, effects: ['external_write'], targets: [target] }))
     expect(again.decision).toBe('DENY')
     expect(again.reasons.map(r => r.code)).toContain('PREVIOUSLY_DENIED')
@@ -146,41 +147,103 @@ describe('ExecutionGate pre-action decisions', () => {
 describe('ExecutionGate receipts', () => {
   it('keeps denied, failed and crashed attempts with the final state', () => {
     const gate = new ExecutionGate(policy)
-    gate.evaluate(intent({ action_id: 'ok' }))
-    gate.recordOutcome({ action_id: 'ok', status: 'failed', detail: 'disk full' })
+    const ok = gate.evaluate(intent({ action_id: 'ok' }))
+    gate.recordOutcome({ decision_id: ok.decision_id, status: 'failed', detail: 'disk full' })
     gate.evaluate(intent({ action_id: 'net', effects: ['network'], targets: ['https://x.example/'] }))
-    gate.evaluate(intent({ action_id: 'ok2' }))
-    gate.recordOutcome({ action_id: 'ok2', status: 'crashed' })
+    const ok2 = gate.evaluate(intent({ action_id: 'ok2' }))
+    gate.recordOutcome({ decision_id: ok2.decision_id, status: 'crashed' })
     const receipt = gate.close('BLOCKED')
     expect(receipt.final_state).toBe('BLOCKED')
     expect(receipt.policy).toEqual({ policy_id: 'task-docs', version: '1', task_id: 'T-1' })
     const kinds = receipt.entries.map(e => e.kind)
-    expect(kinds).toEqual(['decision', 'outcome', 'decision', 'decision', 'outcome', 'close'])
+    expect(kinds).toEqual(['open', 'decision', 'outcome', 'decision', 'decision', 'outcome', 'close'])
     expect(receipt.entries.filter(e => e.kind === 'outcome').map(e => (e.body as { status: string }).status)).toEqual(['failed', 'crashed'])
-    expect(verifyReceipt(receipt)).toEqual({ valid: true })
+    expect(verifyReceipt(receipt)).toEqual({ valid: true, anchored: false })
   })
 
   it('detects an edited or removed receipt entry', () => {
     const gate = new ExecutionGate(policy)
     gate.evaluate(intent({ action_id: 'net', effects: ['network'], targets: ['https://x.example/'] }))
-    gate.evaluate(intent({ action_id: 'ok' }))
-    const receipt = gate.close('DONE')
+    gate.evaluate(intent({ action_id: 'ok2', effects: ['read_local'] }))
+    const receipt = gate.close('BLOCKED')
     const edited = structuredClone(receipt)
-    ;(edited.entries[0].body as { decision: string }).decision = 'ALLOW'
+    ;(edited.entries[1].body as { decision: string }).decision = 'ALLOW'
     expect(verifyReceipt(edited).valid).toBe(false)
     const dropped = structuredClone(receipt)
-    dropped.entries.splice(0, 1)
+    dropped.entries.splice(1, 1)
     expect(verifyReceipt(dropped).valid).toBe(false)
   })
 
-  it('an outcome for an action the gate never allowed is recorded as unauthorized', () => {
+  it('a consistent but rebuilt receipt fails against a trusted anchor', () => {
+    const a = new ExecutionGate(policy, { run_id: 'run-1' })
+    a.evaluate(intent({ action_id: 'net', effects: ['network'], targets: ['https://x.example/'] }))
+    const real = a.close('BLOCKED')
+    // a forger rebuilds a clean, internally consistent receipt for the same run
+    const b = new ExecutionGate(policy, { run_id: 'run-1' })
+    const forged = b.close('DONE')
+    expect(verifyReceipt(forged)).toEqual({ valid: true, anchored: false })
+    expect(verifyReceipt(forged, { head_hash: real.head_hash }).valid).toBe(false)
+    expect(verifyReceipt(real, { head_hash: real.head_hash, run_id: 'run-1', policy_sha256: real.policy_sha256 })).toEqual({ valid: true, anchored: true })
+  })
+
+  it('binds the exact policy content, not only its labels', () => {
+    const one = new ExecutionGate(policy).close('DONE')
+    const wider = new ExecutionGate({ ...policy, allowed_effects: [...policy.allowed_effects, 'external_write'] }).close('DONE')
+    expect(one.policy).toEqual(wider.policy)
+    expect(one.policy_sha256).not.toBe(wider.policy_sha256)
+    expect(verifyReceipt(wider, { policy_sha256: one.policy_sha256 }).valid).toBe(false)
+  })
+
+  it('an outcome for a denied or unknown decision is invalid evidence', () => {
     const gate = new ExecutionGate(policy)
+    const net = gate.evaluate(intent({ action_id: 'net', effects: ['network'], targets: ['https://x.example/'] }))
+    gate.recordOutcome({ decision_id: net.decision_id, status: 'succeeded' })
+    gate.recordOutcome({ decision_id: 'd-99', status: 'succeeded' })
+    const receipt = gate.close('DONE')
+    const outcomes = receipt.entries.filter(e => e.kind === 'outcome').map(e => e.body as { invalid?: string })
+    expect(outcomes.map(o => o.invalid)).toEqual(['not_allowed', 'unknown_decision'])
+    expect(receipt.final_state).toBe('BLOCKED')
+  })
+
+  it('an allowance is consumed by its first outcome; a second one is invalid', () => {
+    const gate = new ExecutionGate(policy)
+    const ok = gate.evaluate(intent({ action_id: 'ok' }))
+    gate.recordOutcome({ decision_id: ok.decision_id, status: 'succeeded' })
+    gate.recordOutcome({ decision_id: ok.decision_id, status: 'failed' })
+    const receipt = gate.close('DONE')
+    expect(receipt.final_state).toBe('BLOCKED')
+    const last = receipt.entries.filter(e => e.kind === 'outcome').at(-1)!.body as { invalid?: string; action_id?: string }
+    expect(last).toMatchObject({ invalid: 'duplicate_outcome', action_id: 'ok' })
+  })
+
+  it('a second action with the same id is denied', () => {
+    const gate = new ExecutionGate(policy)
+    expect(gate.evaluate(intent({ action_id: 'same' })).decision).toBe('ALLOW')
+    const again = gate.evaluate(intent({ action_id: 'same' }))
+    expect(again.decision).toBe('DENY')
+    expect(again.reasons.map(r => r.code)).toContain('DUPLICATE_ACTION_ID')
+  })
+
+  it('decision ids are unique within the run', () => {
+    const gate = new ExecutionGate(policy)
+    const ids = ['a', 'b', 'c'].map(id => gate.evaluate(intent({ action_id: id })).decision_id)
+    expect(new Set(ids).size).toBe(3)
+  })
+
+  it('closing with allowed work that never reported an outcome ends BLOCKED', () => {
+    const gate = new ExecutionGate(policy)
+    const ok = gate.evaluate(intent({ action_id: 'ok' }))
+    const receipt = gate.close('DONE')
+    expect(receipt.final_state).toBe('BLOCKED')
+    expect(receipt.entries.at(-1)!.body).toMatchObject({ pending_outcomes: [ok.decision_id], requested_state: 'DONE' })
+  })
+
+  it('a run where every allowed action reported once keeps DONE', () => {
+    const gate = new ExecutionGate(policy)
+    const ok = gate.evaluate(intent({ action_id: 'ok' }))
+    gate.recordOutcome({ decision_id: ok.decision_id, status: 'succeeded' })
     gate.evaluate(intent({ action_id: 'net', effects: ['network'], targets: ['https://x.example/'] }))
-    gate.recordOutcome({ action_id: 'net', status: 'succeeded' })
-    gate.recordOutcome({ action_id: 'ghost', status: 'succeeded' })
-    const receipt = gate.close('BLOCKED')
-    const outcomes = receipt.entries.filter(e => e.kind === 'outcome').map(e => e.body as { unauthorized?: boolean })
-    expect(outcomes.map(o => o.unauthorized)).toEqual([true, true])
+    expect(gate.close('DONE').final_state).toBe('DONE')
   })
 
   it('no more actions after close', () => {
