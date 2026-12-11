@@ -250,14 +250,34 @@ async function run(args: string[]) {
   if (parsed['locked-criteria']) { lockedCriteriaFile = parsed['locked-criteria'] as string }
   if (parsed['risk']) { riskHint = parsed['risk'] as RiskLevel }
   if (parsed['agent-id']) { agentId = parsed['agent-id'] as string }
+  // A spec or criteria file that is named but cannot be used stops the run: reviewing
+  // without it would look like a review against it.
+  for (const [flag, f] of [['--spec', specFile], ['--locked-criteria', lockedCriteriaFile]] as const) {
+    if (f && !existsSync(f)) {
+      console.error(`Error: ${flag} file not found: ${f}. Nothing was reviewed.`)
+      process.exit(2)
+    }
+  }
   // Load files
   const output = readFileSync(resolve(filePath), 'utf-8')
-  const spec = specFile && existsSync(specFile) ? readFileSync(resolve(specFile), 'utf-8') : null
+  const spec = specFile ? readFileSync(resolve(specFile), 'utf-8') : null
   const evidence = { test_log: '', build_log: '', diff: '', references: [] }
 
-  const lockedCriteria = lockedCriteriaFile && existsSync(lockedCriteriaFile)
-    ? JSON.parse(readFileSync(resolve(lockedCriteriaFile), 'utf-8'))
-    : []
+  let lockedCriteria: unknown[] = []
+  if (lockedCriteriaFile) {
+    let parsedCriteria: unknown
+    try {
+      parsedCriteria = JSON.parse(readFileSync(resolve(lockedCriteriaFile), 'utf-8'))
+    } catch (e) {
+      console.error(`Error: --locked-criteria file is not valid JSON: ${lockedCriteriaFile} (${(e as Error).message}). Nothing was reviewed.`)
+      process.exit(2)
+    }
+    if (!Array.isArray(parsedCriteria)) {
+      console.error(`Error: --locked-criteria file must hold a JSON array: ${lockedCriteriaFile}. Nothing was reviewed.`)
+      process.exit(2)
+    }
+    lockedCriteria = parsedCriteria
+  }
 
   const context: Record<string, unknown> = {}
   if (agentId) context.agent_id = agentId
