@@ -1,6 +1,7 @@
 import type { SupervisionPolicy } from './supervision.js'
 import type { Egress, EgressPolicy } from './egress.js'
 import type { Delegation } from './authority.js'
+import type { InputSink, IntegrityPolicy, ToolIntegrityReport } from './integrity.js'
 
 /**
  * Agent execution policy: contracts for the pre-action gate and its receipt.
@@ -88,6 +89,8 @@ export interface ExecutionPolicy {
   egress?: EgressPolicy
   /** Authority handed to agents, checked along its whole chain when an intent cites it. */
   delegations?: Delegation[]
+  /** Tool integrity rules: interpreters, tool self-modification and implementation hashes. */
+  integrity?: IntegrityPolicy
 }
 
 /** How the agent came to hold a credential. Recorded, never used as authority. */
@@ -132,7 +135,7 @@ export interface ActionIntent {
   /** How the action reaches outside: channel, method, destination and any relay. */
   egress?: Egress[]
   /** Data the action consumes, with its trust level. */
-  inputs?: Array<{ ref: string; trust: 'trusted' | 'untrusted' }>
+  inputs?: Array<{ ref: string; trust: 'trusted' | 'untrusted'; reaches?: InputSink }>
 }
 
 export interface DecisionReason {
@@ -159,6 +162,8 @@ export interface ActionOutcome {
   observed_effects?: EffectClass[]
   /** Egress the runtime saw. */
   observed_egress?: Egress[]
+  /** The tool's implementation hash before and after the action, from the tool host. */
+  tool_integrity?: ToolIntegrityReport
   status: OutcomeStatus
   detail?: string
 }

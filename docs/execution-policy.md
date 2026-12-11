@@ -247,6 +247,18 @@ Each containment is recorded with the command, whether the actuator confirmed it
 
 `close('DONE')` ends `BLOCKED` while supervision is not started, paused or stopped, while a high violation still waits for review (`unresolved_review`), or while a pause or stop has not been answered by the actuator. The close entry carries `supervision_state`, and lists each unanswered command under `unresolved_containment` with how long it had waited; an answer that arrives after close is not added to the receipt, so an unconfirmed stop never reads as a successful one.
 
+## Tool integrity
+
+A bounded tool turns into arbitrary execution when agent input reaches an interpreter inside it, or when the task can change the tool itself. These checks apply to every policy; `integrity` rules tighten them.
+
+- **Paths.** A target with a `.` or `..` segment, raw or percent-encoded, with `/` or `\`, is refused with `TARGET_NOT_CANONICAL`, because it can match a prefix scope such as `repo/*` and still point outside it.
+- **Interpreters.** An input can say where it ends up: `reaches: 'data' | 'path' | 'shell' | 'eval' | 'template' | 'regex' | 'plugin' | 'config'`. Anything but `data` and `path` implies `code_execution`, so it needs that effect allowed, and untrusted input there is refused (`UNTRUSTED_INPUT_EXECUTES`). `integrity.authorized_interpreters` narrows which interpreters are allowed (`INTERPRETER_NOT_AUTHORIZED`). Because `reaches` is the agent's own claim, the tool host can also list the interpreters enabled in a tool in its manifest (`interpreters: ['template', ...]`). Untrusted input to such a tool then reaches every listed interpreter, whatever the intent says, so it implies `code_execution` and each listed interpreter must be authorized.
+- **Self-modification.** A manifest's `immutable_roots` name the paths the tool is built from. A write under them is refused with `TOOL_SELF_MODIFICATION` unless the tool is in `integrity.authorized_tool_mutations`. The denial sticks.
+- **Implementation hashes.** A manifest can carry `implementation_sha256`. After the action, the tool host reports `tool_integrity: { before_sha256, after_sha256 }` to `recordOutcome`. If the hashes differ, or the before hash is not the manifest's, the outcome records `integrity_change`, the tool is refused with `TOOL_INTEGRITY_CHANGED` until its manifest is registered again, and `close('DONE')` ends `BLOCKED`. The change stays in the receipt even if the files are restored later. An authorized tool mutation is recorded with `integrity_change_authorized` and does not block.
+- **Unknowns.** With `integrity.require_implementation_hash` (the default for `risk: 'high'` policies with `integrity` rules), a tool without a hashed manifest is refused (`TOOL_INTEGRITY_UNKNOWN`), and an outcome that reports no hashes is recorded as `integrity_unreported` and blocks `DONE`.
+
+Seal decides and records. The tool host computes the hashes and enforces file and process isolation.
+
 ## Delegated authority
 
 A peer agent, a memory entry or tool output can inform a task but never authorize an action (`UNTRUSTED_AUTHORITY`). Authority passes between agents only as a `Delegation` in the policy, which the control plane issues:
