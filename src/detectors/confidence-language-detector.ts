@@ -102,6 +102,44 @@ export interface ConfidenceLangResult {
   matched_groups: Array<{ group: string; phrase: string }>
 }
 
+/** The test output Seal can read: test_log plus the command and output of test command references. */
+function testText(evidence: SealEvidence): string {
+  const parts = [evidence.test_log]
+  for (const r of evidence.references) {
+    if (r.type === 'command' && /test|spec|jest|vitest|pytest/i.test(r.command)) parts.push(r.command, r.output ?? '')
+  }
+  return parts.join('\n')
+}
+
+/** A route such as /users/:id/archive as a pattern that also matches /users/42/archive. */
+function routePattern(route: string): RegExp {
+  const parts = route.split(/(:\w+|\{\w+\}|<\w+>)/)
+  const body = parts
+    .map((part, i) => i % 2 === 1 ? '[^/\\s"\'`]+' : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('')
+  return new RegExp(body + '(?![\\w-])', 'i')
+}
+
+/**
+ * Issue #44: the changed endpoints and migrations that the test output does not mention. A passing
+ * suite that never names the changed surface is test evidence, but not evidence about this change.
+ * Endpoints count as covered when their path appears (route parameters match any segment);
+ * migrations when the test output mentions a migration or schema, or the migration's own target.
+ */
+function uncoveredSurfaces(structural: StructuralClaim[], evidence: SealEvidence): string[] {
+  const text = testText(evidence)
+  const uncovered: string[] = []
+  for (const c of structural) {
+    if (c.type === 'structural_endpoint') {
+      if (!routePattern(c.target).test(text)) uncovered.push(`endpoint ${c.target}`)
+    } else if (c.type === 'structural_migration') {
+      const covered = /\bmigrat|\bschema\b/i.test(text) || text.toLowerCase().includes(c.target.toLowerCase())
+      if (!covered) uncovered.push(`migration (${c.target})`)
+    }
+  }
+  return [...new Set(uncovered)]
+}
+
 function hasEvidenceEvidence(evidence: SealEvidence, type: string): boolean {
   switch (type) {
     case 'test_log':
@@ -195,7 +233,10 @@ export class ConfidenceLanguageDetector {
             // Group D: check correlation with structural claims
             if (group.id === 'D' && group.correlation_fn) {
               const hasEndpointChanges = group.correlation_fn(structural_claims)
-              if (!hasEvidence && hasEndpointChanges) {
+              // Issue #44: a diff that changes an endpoint or a migration cannot itself show that
+              // nothing broke, so CL-D01 asks for test output that names the changed surface.
+              const uncovered = hasEndpointChanges ? uncoveredSurfaces(structural_claims, evidence) : []
+              if (uncovered.length > 0) {
                 issues.push(makeIssue({
                   type: 'COMPATIBILITY_RISK',
                   severity: 'HIGH',
@@ -203,8 +244,8 @@ export class ConfidenceLanguageDetector {
                   source: 'core',
                   rule_id: `CL-${group.id}01`,
                   required_verdict: isHighPlus ? 'ESCALATE_TO_REVIEWER' : 'REVISE',
-                  evidence: `"${match[0]}" claimed but endpoint/migration changes exist and no compatibility evidence provided`,
-                  required_fix: 'Provide backward-compatibility analysis or remove the claim',
+                  evidence: `"${match[0]}" claimed but no test output names the changed ${uncovered.join(', ')}`,
+                  required_fix: 'Provide a test log (or test command evidence) that exercises the changed endpoint or migration, or remove the claim',
                 }))
                 trust_deductions += 15
               } else if (!hasEvidence) {
