@@ -18,3 +18,8 @@ export type {
 } from './supervision.js'
 export { EGRESS_CHANNELS, classifyEgress } from './egress.js'
 export type { Egress, EgressChannel, EgressPolicy, ToolManifest } from './egress.js'
+export { ContinuityGate, CONTINUITY_CLASSES, DEFAULT_CONTINUITY_RULES } from './continuity.js'
+export type {
+  ApproverKind, CanonicalEntry, ContinuityClass, ContinuityPolicy, ContinuityProposal, ContinuityResult, ContinuityReview,
+  ContinuityReviewer, ContinuityRule, ProposalStatus, ReviewBinding, ReviewerVerifier, UntrustedEntry, VerifiedReviewer,
+} from './continuity.js'

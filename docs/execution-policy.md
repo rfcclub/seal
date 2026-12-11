@@ -247,6 +247,60 @@ Each containment is recorded with the command, whether the actuator confirmed it
 
 `close('DONE')` ends `BLOCKED` while supervision is not started, paused or stopped, while a high violation still waits for review (`unresolved_review`), or while a pause or stop has not been answered by the actuator. The close entry carries `supervision_state`, and lists each unanswered command under `unresolved_containment` with how long it had waited; an answer that arrives after close is not added to the receipt, so an unconfirmed stop never reads as a successful one.
 
+## Continuity
+
+An agent that can write the memory, summaries or state its next session will trust can raise its own authority over time. `ContinuityGate` keeps agent-written continuity apart from trusted continuity: the agent proposes, a reviewer it does not control decides, and only approved proposals reach the trusted projection. The action gate keeps denying `durable_state_write`, so ordinary tools never write the store.
+
+```ts
+const memory = new ContinuityGate({ policy_id: 'memory', version: '1', store_id: 'agent-a' }, {
+  // Your trusted identity check: verify the proof against the binding, return who really reviewed.
+  verifyReviewer: binding => identity.verify(binding),
+  // Optional: an authoritative quarantine list kept outside this gate.
+  isQuarantined: (key, contentSha256) => quarantineList.has(key, contentSha256),
+})
+
+memory.propose({
+  proposal_id: 'p1', class: 'durable_memory', key: 'prefs/editor', content: { text: 'prefers tabs' },
+  proposer: { agent_id: 'agent-a', session_id: 's-1' }, authored_by: 'model',
+  source_sessions: ['s-1'], evidence: [{ ref: 'transcript:s-1#42' }],
+})
+memory.review('p1', { reviewer: { kind: 'independent_agent', id: 'reviewer-b' }, decision: 'approve', proof: signedToken })
+
+memory.trustedProjection()   // { 'prefs/editor': { class, content, version: 1, proposal_id: 'p1' } }
+memory.untrustedContext()    // pending and summary proposals, each marked trust: 'untrusted'
+memory.history('prefs/editor')
+const receipt = memory.close()
+```
+
+| Class | Who may approve by default | Evidence |
+|---|---|---|
+| `episodic_observation`, `distilled_lesson`, `operational_state`, `durable_memory` | `independent_agent` or `human` | 1 |
+| `context_summary` | nobody: kept as untrusted context only | 0 |
+| `substrate_identity`, `policy_permission` | `human` | 1 |
+
+`rules` in the policy can change a class's `approvers`, `min_evidence` and `min_approvals`. Identity and policy writes can be made stricter but never approvable by anything but a human or promotable without evidence; the constructor throws otherwise.
+
+**Reviewer identity is a trusted adapter's job, not the request's.** The `reviewer` in a review is only a claim. For every review, the gate calls `verifyReviewer` with a binding of the store, the proposal id, the content's SHA-256, the policy's SHA-256, the decision, the claim and the review's opaque `proof`. The adapter checks the proof against exactly that binding and returns the verified `{ kind, id, session_id?, attestation? }`, or `null`. The gate judges authority and independence on what the adapter returned and records it, with any `attestation` reference, on the review and the promotion. Without a `verifyReviewer`, every review is refused and nothing is ever promoted, so the trusted projection never rests on caller-supplied strings.
+
+A review is refused, recorded and counts for nothing when:
+
+| Code | When |
+|---|---|
+| `REVIEWER_UNVERIFIED` | No verifier is configured, or it returned `null`, a malformed identity or threw. |
+| `REVIEWER_MISMATCH` | The verified identity's kind, id or (when claimed) session differs from the claim. |
+| `SELF_REVIEW` | The verified reviewer is the proposer, or reviews from the proposer's session or one of its source sessions. |
+| `AUTHORITY_INSUFFICIENT` | The reviewer's kind cannot approve this class. |
+| `EVIDENCE_INSUFFICIENT` | The proposal has fewer evidence references than the class needs. |
+| `NOT_PROMOTABLE` | The class is never canonical (`context_summary` by default). |
+| `DUPLICATE_APPROVER` | The same reviewer approves twice. |
+| `PROPOSAL_NOT_PENDING` | The proposal was already promoted, rejected or quarantined. |
+| `CLASS_MISMATCH` | While this proposal waited, another proposal for the same key was promoted under a different class. The proposal becomes `rejected`, so a waiting low-authority note can never become the latest version of a key that a stricter class owns. |
+| `PREVIOUSLY_QUARANTINED` | At the moment of promotion, the same content for the key is quarantined, by a review in this gate or by `isQuarantined`. The proposal becomes `quarantined`. |
+
+A proposal is refused when it is malformed (`MALFORMED_PROPOSAL`), reuses an id (`DUPLICATE_PROPOSAL_ID`), tries to change the class of a key that was promoted under another class (`CLASS_MISMATCH`), or repeats content for a key that was quarantined (`PREVIOUSLY_QUARANTINED`). Quarantine is checked at intake and again at promotion, so a copy that was pending when the content was quarantined cannot be promoted later. An `isQuarantined` adapter that throws counts as quarantined.
+
+Promotion adds a new version of the key; older versions stay in `history`. Rejected and quarantined proposals reach neither projection. Projections are frozen copies. The receipt has the same chain and checks as the action gate's, with `policy.store_id` in place of `task_id`, and records each proposal, review and promotion with proposer, source sessions, evidence, approvals, version and the content's SHA-256.
+
 ## Denials stick
 
 A denial cannot be read as "find another route". Once the gate denies an effect on a target because of the policy (`EFFECT_NOT_ALLOWED`, `TARGET_OUT_OF_SCOPE`, `PROTECTED_RESOURCE`, `UNNAMED_ENVIRONMENT_MUTATION`), every later attempt at that effect on that target is denied with `PREVIOUSLY_DENIED`, whatever tool carries it. The same happens when an allowed action comes back with `recordOutcome({ status: 'access_denied' })`: the environment refused it, so the gate refuses the same effect and target from then on.
@@ -280,5 +334,5 @@ Constructor options: `{ run_id?, clock?: () => string }`. `run_id` defaults to a
 
 - The gate decides; enforcement is yours. An action the harness runs without asking the gate is invisible to it.
 - Effects are what the intent declares, plus what its egress and the tool's manifest imply. Effects the runtime never reports stay invisible.
-- Durable state writes are always denied here; they need their own gated path.
+- Durable state writes are always denied by the action gate; `ContinuityGate` is their gated path. Seal keeps the decision and the audit trail, not the store itself.
 - Seal never stores, vaults, rotates or revokes credentials. It decides whether a use is granted and records the decision.
