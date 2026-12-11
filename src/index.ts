@@ -22,6 +22,7 @@ import { skipForAllRules, skipForWordingRules } from './detectors/file-kinds.js'
 import { evaluatePropertyEvidence, type PropertyReviewOptions } from './property/policy.js'
 import { reviewWithAdjudicator, type AdjudicatorAdapter, type WithAdjudicatorOptions, type CoreInternal } from './engine/adjudicator.js'
 import type { TestReportAttestor } from './reports/test-reports.js'
+import { evaluateExecutionEvidence, type ExecutionEvidenceOptions } from './execution-evidence/contract.js'
 
 /** Options from the calling application, separate from the reviewed input. */
 export interface ReviewOptions extends PropertyReviewOptions {
@@ -122,7 +123,7 @@ export const Seal = {
     adjudicatorOptions = { mode: opts?.mode ?? 'always', applyDismissals: opts?.applyDismissals === true }
   },
 
-  async review(rawInput: Partial<SealInput>, options: ReviewOptions = {}): Promise<SealVerdict> {
+  async review(rawInput: Partial<SealInput>, options: ReviewOptions & ExecutionEvidenceOptions = {}): Promise<SealVerdict> {
     // Step 1: Normalize input
     const input = InputNormalizer.normalize(rawInput)
 
@@ -135,7 +136,7 @@ export const Seal = {
     return reviewWithAdjudicator(input, adjudicator, adjudicatorOptions, (i, internal) => Seal[CORE](i, options, internal), recordTrust)
   },
 
-  async [CORE](input: SealInput, options: ReviewOptions, internal: CoreInternal): Promise<SealVerdict> {
+  async [CORE](input: SealInput, options: ReviewOptions & ExecutionEvidenceOptions, internal: CoreInternal): Promise<SealVerdict> {
     // Step 1b: Capture pre-flight hash for pipeline integrity
     const preflightHash = CitationVerifier.computeHash(input.output + input.evidence.diff)
 
@@ -225,9 +226,21 @@ export const Seal = {
       suppressed_spans: spans,
     })
 
+    // Issue #20: trusted execution evidence (strict mode) or a note that the logs are only text (heuristic mode).
+    // A trusted verifier is asked once per review, even when an adjudicator runs a second pass.
+    const once = <T>(key: string, run: () => Promise<T>): Promise<T> => {
+      const cache = internal.evidenceCache
+      if (!cache) return run()
+      if (!cache.has(key)) cache.set(key, run())
+      // Each pass gets its own copy, so one pass cannot change what the other sees.
+      return (cache.get(key) as Promise<T>).then(r => structuredClone(r))
+    }
+    const execution = await once('execution', () => evaluateExecutionEvidence(input, options))
+
     // Collect all detector findings
     const allDetectorFindings: SealIssue[] = [
       ...await evaluatePropertyEvidence(input, options),
+      ...execution.issues,
       ...evidenceIssues,
       ...gapResult.issues,
       ...specDetectorResult.issues,
@@ -290,7 +303,8 @@ export const Seal = {
       : []
 
     // Evidence bonus
-    const evidenceFields = ['test_log', 'build_log', 'diff'] as const
+    // In strict mode the logs are only what the agent wrote; trusted receipts replace them, so they earn no bonus.
+    const evidenceFields = execution.report?.mode === 'strict' ? ['diff'] as const : ['test_log', 'build_log', 'diff'] as const
     const validatedReferenceCount = evidenceResults.filter(r => r.structurally_valid && r.filesystem_verified !== false).length
     const fieldBonus = evidenceFields.filter(f => {
       const val = input.evidence[f]
@@ -433,7 +447,7 @@ export const Seal = {
     }
 
     // Step 14b: Format verdict
-    return VerdictFormatter.format({
+    const formatted = VerdictFormatter.format({
       verdict: finalVerdict,
       trust_score: finalScore,
       risk_level: riskResult.risk_level,
@@ -446,6 +460,7 @@ export const Seal = {
       fabricated_evidence: fabricatedEvidenceFormatted,
       trust_memory_summary: (trustMemory && agentId && internal.recordTrust !== false) ? trustMemory.getSummary(agentId) : undefined,
     })
+    return execution.report ? { ...formatted, execution_evidence: execution.report } : formatted
   },
 }
 
@@ -469,3 +484,4 @@ export type {
   TestReportInput, TestReport, TestReportFormat, TestReportError, TestCaseResult, TestOutcome, ScenarioBinding, ScenarioStatus, TestReportAttestor,
 } from './reports/test-reports.js'
 export * from './workflow/api-trace.js'
+export * from './execution-evidence/contract.js'

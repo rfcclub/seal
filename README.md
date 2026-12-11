@@ -17,7 +17,7 @@ Seal is:
 Seal is not:
 
 - a test runner, linter, type checker or static analyzer. It never runs your code and does not read your repository. The CLI reads only the files you name;
-- a proof of correctness. It looks at words. The regression check (TW203) wants a recorded failing run followed by a passing run of the same test, but it reads that from text, so it cannot tell a real run from a pasted one;
+- a proof of correctness. It looks at words. The regression check (TW203) wants a recorded failing run followed by a passing run of the same test, but it reads that from text, so it cannot tell a real run from a pasted one. To require real runs, pass your own trusted verifier ([Execution evidence](docs/execution-evidence.md));
 - a GitHub tool. Seal has no GitHub integration. Orca, a separate tool, has optional GitHub commands (see [Family](docs/family.md)).
 
 ## Install
@@ -179,6 +179,7 @@ The reviewer's finding is listed but the verdict is unchanged (see [what the rev
 | [Agent execution policy](docs/execution-policy.md) | `ExecutionGate`: pre-action checks for tool-using agents and the hash-chained receipt |
 | [Formal verification evidence](docs/formal-verification.md) | `evaluateFormalEvidence` and `seal formal`: decide proof requirements from prover evidence; `runVerifier` and the gdp-wired adapter produce that evidence |
 | [Test reports](docs/test-reports.md) | `evidence.test_reports`: JUnit (Godot GUT) and .NET TRX reports, bound to criteria by id; only reports the calling application attests count as coverage |
+| [Execution evidence](docs/execution-evidence.md) | Strict mode: build, test, regression, static analysis and benchmark obligations checked through a trusted verifier, not read from logs |
 | [API workflow evidence](docs/api-workflow.md) | REST workflow traces checked against a state-machine model, kept apart from model proofs, with coverage and replay |
 | [Python](docs/python.md) | Calling Seal from Python |
 | [Agent hooks and Orca](docs/agent-hooks.md) | Hooks and the agent/git workflow |

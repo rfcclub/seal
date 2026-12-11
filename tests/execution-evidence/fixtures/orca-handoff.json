@@ -1,0 +1,57 @@
+{
+  "_note": "Hand-written example of the interface, not captured from a real Orca run. The contract is trusted policy; each review is what a runner such as Orca reports for one receipt. The test verifier adds schema, status, contract_sha256 and executed_at, as a real verifier would after checking the receipt.",
+  "contract": {
+    "schema": "seal.execution-contract/1",
+    "contract_id": "change-1842",
+    "max_age_ms": 86400000,
+    "obligations": [
+      {
+        "id": "build", "kind": "BUILD", "mandatory": true,
+        "binding": { "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111", "tool": { "name": "tsc", "version": "5.6.3" }, "config_sha256": "2222222222222222222222222222222222222222222222222222222222222222" }
+      },
+      {
+        "id": "unit", "kind": "UNIT_TEST", "mandatory": true, "criterion_id": "SC-0001",
+        "binding": { "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111", "tests_sha256": "3333333333333333333333333333333333333333333333333333333333333333", "tool": { "name": "bun test", "version": "1.4.4" }, "environment_sha256": "4444444444444444444444444444444444444444444444444444444444444444" },
+        "tests": ["parser > rejects trailing comma", "parser > keeps unicode keys"]
+      },
+      {
+        "id": "regression-1842", "kind": "REGRESSION", "mandatory": true, "criterion_id": "SC-0002",
+        "binding": { "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111", "tests_sha256": "3333333333333333333333333333333333333333333333333333333333333333", "tool": { "name": "bun test", "version": "1.4.4" } },
+        "tests": ["parser > rejects trailing comma"],
+        "regression": { "test_id": "parser > rejects trailing comma", "baseline_revision": "9f1c0de", "baseline_source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "fixed_revision": "a7b3e21" }
+      },
+      {
+        "id": "lint", "kind": "STATIC_ANALYSIS", "mandatory": false,
+        "binding": { "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111", "tool": { "name": "eslint", "version": "9.14.0" } }
+      },
+      {
+        "id": "parse-speed", "kind": "BENCHMARK", "mandatory": true,
+        "binding": { "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111", "tool": { "name": "mitata", "version": "1.0.10" }, "environment_sha256": "4444444444444444444444444444444444444444444444444444444444444444" },
+        "benchmark": { "metric": "ms per 10k documents", "workload_sha256": "5555555555555555555555555555555555555555555555555555555555555555", "baseline_source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "direction": "lower_is_better", "threshold_pct": 5, "min_repetitions": 5, "max_rel_stddev_pct": 3 }
+      }
+    ]
+  },
+  "reviews": [
+    { "obligation_id": "build", "outcome": "success", "scope": { "tests": [] },
+      "binding": { "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111", "tool": { "name": "tsc", "version": "5.6.3" }, "config_sha256": "2222222222222222222222222222222222222222222222222222222222222222" },
+      "artifacts": [{ "ref": "ci:build.log", "sha256": "6666666666666666666666666666666666666666666666666666666666666666" }],
+      "reproducibility": { "command": "npx tsc -p ." } },
+    { "obligation_id": "unit", "outcome": "success", "scope": { "tests": ["parser > rejects trailing comma", "parser > keeps unicode keys", "parser > empty object"] },
+      "binding": { "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111", "tests_sha256": "3333333333333333333333333333333333333333333333333333333333333333", "tool": { "name": "bun test", "version": "1.4.4" }, "environment_sha256": "4444444444444444444444444444444444444444444444444444444444444444" },
+      "artifacts": [{ "ref": "ci:junit.xml", "sha256": "7777777777777777777777777777777777777777777777777777777777777777" }],
+      "reproducibility": { "command": "bun test tests/parser", "seed": 42 } },
+    { "obligation_id": "regression-1842", "outcome": "success", "scope": { "tests": ["parser > rejects trailing comma"] },
+      "binding": { "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111", "tests_sha256": "3333333333333333333333333333333333333333333333333333333333333333", "tool": { "name": "bun test", "version": "1.4.4" } },
+      "regression": { "test_id": "parser > rejects trailing comma", "baseline": { "revision": "9f1c0de", "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "outcome": "failure", "failure_kind": "assertion" }, "fixed": { "revision": "a7b3e21", "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111", "outcome": "success" } },
+      "artifacts": [{ "ref": "ci:regression.json", "sha256": "8888888888888888888888888888888888888888888888888888888888888888" }],
+      "reproducibility": { "command": "bun test -t 'rejects trailing comma'" } },
+    { "obligation_id": "lint", "outcome": "success", "scope": { "tests": [] },
+      "binding": { "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111", "tool": { "name": "eslint", "version": "9.14.0" } },
+      "artifacts": [], "reproducibility": { "command": "npx eslint ." } },
+    { "obligation_id": "parse-speed", "outcome": "success", "scope": { "tests": [] },
+      "binding": { "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111", "tool": { "name": "mitata", "version": "1.0.10" }, "environment_sha256": "4444444444444444444444444444444444444444444444444444444444444444" },
+      "benchmark": { "metric": "ms per 10k documents", "workload_sha256": "5555555555555555555555555555555555555555555555555555555555555555", "baseline_source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "candidate_source_sha256": "1111111111111111111111111111111111111111111111111111111111111111", "baseline": [100, 101, 99, 100, 100], "candidate": [101, 102, 100, 101, 101] },
+      "artifacts": [{ "ref": "ci:bench.json", "sha256": "9999999999999999999999999999999999999999999999999999999999999999" }],
+      "reproducibility": { "command": "bun bench/parse.ts" } }
+  ]
+}
