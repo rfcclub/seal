@@ -287,7 +287,12 @@ export class ContinuityGate {
       this.quarantined.add(`${slot.proposal.key}\u0000${slot.content_sha256}`)
     } else {
       const rule = this.rule(slot.proposal.class)
-      if (!rule.approvers.length) {
+      const fixed = this.keyClass.get(slot.proposal.key)
+      if (fixed !== undefined && fixed !== slot.proposal.class) {
+        // Another proposal for this key may have been promoted while this one waited.
+        slot.status = 'rejected'
+        refuse('CLASS_MISMATCH', `${slot.proposal.key} is ${fixed}; a ${slot.proposal.class} proposal cannot change it`)
+      } else if (!rule.approvers.length) {
         refuse('NOT_PROMOTABLE', `${slot.proposal.class} is kept as untrusted context and never becomes canonical`)
       } else if (!rule.approvers.includes(reviewer.kind)) {
         refuse('AUTHORITY_INSUFFICIENT', `${slot.proposal.class} needs approval from: ${rule.approvers.join(', ')}`)
@@ -363,6 +368,8 @@ export class ContinuityGate {
 
   private promote(slot: Slot): number {
     const { key } = slot.proposal
+    const fixed = this.keyClass.get(key)
+    if (fixed !== undefined && fixed !== slot.proposal.class) throw new Error(`continuity invariant: ${key} is ${fixed}`)
     const versions = this.canonical.get(key) ?? []
     const version = versions.length + 1
     versions.push({ class: slot.proposal.class, content: structuredClone(slot.proposal.content), version, proposal_id: slot.proposal.proposal_id, approvals: [...slot.approvals] })

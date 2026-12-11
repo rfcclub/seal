@@ -21,5 +21,5 @@ export type { Egress, EgressChannel, EgressPolicy, ToolManifest } from './egress
 export { ContinuityGate, CONTINUITY_CLASSES, DEFAULT_CONTINUITY_RULES } from './continuity.js'
 export type {
   ApproverKind, CanonicalEntry, ContinuityClass, ContinuityPolicy, ContinuityProposal, ContinuityResult, ContinuityReview,
-  ContinuityReviewer, ContinuityRule, ProposalStatus, UntrustedEntry,
+  ContinuityReviewer, ContinuityRule, ProposalStatus, ReviewBinding, ReviewerVerifier, UntrustedEntry, VerifiedReviewer,
 } from './continuity.js'

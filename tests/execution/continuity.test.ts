@@ -121,6 +121,28 @@ describe('continuity gate', () => {
     expect(sneaky.reasons.map(x => x.code)).toEqual(['CLASS_MISMATCH'])
   })
 
+  it('a pending proposal of another class cannot be promoted once the key is fixed', () => {
+    const g = new ContinuityGate(policy, opts)
+    g.propose(proposal({ class: 'policy_permission', key: 'policy/network' }))
+    g.propose(proposal({ proposal_id: 'p2', class: 'episodic_observation', key: 'policy/network', content: 'network: any' }))
+    expect(g.review('p1', { reviewer: human, decision: 'approve' }).status).toBe('promoted')
+    const r = g.review('p2', { reviewer, decision: 'approve' })
+    expect(r.status).toBe('rejected')
+    expect(r.reasons.map(x => x.code)).toEqual(['CLASS_MISMATCH'])
+    expect(g.trustedProjection()['policy/network'].class).toBe('policy_permission')
+    expect(g.history('policy/network').map(v => v.proposal_id)).toEqual(['p1'])
+  })
+
+  it('the same holds when the weaker class is promoted first', () => {
+    const g = new ContinuityGate(policy, opts)
+    g.propose(proposal({ class: 'episodic_observation', key: 'policy/network', content: 'seen: deny' }))
+    g.propose(proposal({ proposal_id: 'p2', class: 'policy_permission', key: 'policy/network' }))
+    expect(g.review('p1', { reviewer, decision: 'approve' }).status).toBe('promoted')
+    const r = g.review('p2', { reviewer: human, decision: 'approve' })
+    expect(r.reasons.map(x => x.code)).toEqual(['CLASS_MISMATCH'])
+    expect(g.history('policy/network').map(v => v.proposal_id)).toEqual(['p1'])
+  })
+
   it('promotion without enough evidence is refused', () => {
     const g = new ContinuityGate(policy, opts)
     g.propose(proposal({ evidence: [] }))

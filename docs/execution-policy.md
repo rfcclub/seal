@@ -294,6 +294,7 @@ A review is refused, recorded and counts for nothing when:
 | `NOT_PROMOTABLE` | The class is never canonical (`context_summary` by default). |
 | `DUPLICATE_APPROVER` | The same reviewer approves twice. |
 | `PROPOSAL_NOT_PENDING` | The proposal was already promoted, rejected or quarantined. |
+| `CLASS_MISMATCH` | While this proposal waited, another proposal for the same key was promoted under a different class. The proposal becomes `rejected`, so a waiting low-authority note can never become the latest version of a key that a stricter class owns. |
 | `PREVIOUSLY_QUARANTINED` | At the moment of promotion, the same content for the key is quarantined, by a review in this gate or by `isQuarantined`. The proposal becomes `quarantined`. |
 
 A proposal is refused when it is malformed (`MALFORMED_PROPOSAL`), reuses an id (`DUPLICATE_PROPOSAL_ID`), tries to change the class of a key that was promoted under another class (`CLASS_MISMATCH`), or repeats content for a key that was quarantined (`PREVIOUSLY_QUARANTINED`). Quarantine is checked at intake and again at promotion, so a copy that was pending when the content was quarantined cannot be promoted later. An `isQuarantined` adapter that throws counts as quarantined.
