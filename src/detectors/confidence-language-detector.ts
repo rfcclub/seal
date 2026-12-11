@@ -161,8 +161,10 @@ export class ConfidenceLanguageDetector {
     evidence: SealEvidence
     deduped_spans: Set<string>
     structural_claims?: StructuralClaim[]
+    /** Issue #63: phrases an adjudicator showed are only named, each bound to one CL rule. */
+    suppressed_spans?: Array<{ rule_id: string; start: number; end: number }>
   }): ConfidenceLangResult {
-    const { output, risk_level, evidence, deduped_spans, structural_claims = [] } = params
+    const { output, risk_level, evidence, deduped_spans, structural_claims = [], suppressed_spans = [] } = params
     const issues: SealIssue[] = []
     const advisory_notes: string[] = []
     const matched_groups: Array<{ group: string; phrase: string }> = []
@@ -223,6 +225,10 @@ export class ConfidenceLanguageDetector {
           // Skip a phrase a claim already took (the claim rules report it)
           const spanKey = `${match.index}-${match.index + match[0].length}`
           if (deduped_spans.has(spanKey)) continue
+          // Issue #63: a dismissal names one rule of this group and a span that holds this match.
+          const start = match.index
+          const end = start + match[0].length
+          if (suppressed_spans.some(s => s.rule_id.startsWith(`CL-${group.id}`) && start >= s.start && end <= s.end)) continue
 
           // Deduction for any overconfident phrase
           trust_deductions += 5

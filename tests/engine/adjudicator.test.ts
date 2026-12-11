@@ -1,11 +1,12 @@
 /**
- * Issue #63: the optional adjudicator. Seal checks every dismissal and raise before using it, sets
- * the accepted lines aside, and runs the deterministic pass again. Repros from #59, #60 and #62.
+ * Issue #63: the optional adjudicator. Seal checks every dismissal and raise before using it. A
+ * dismissal answers one rule at one place and is advice unless the operator sets applyDismissals;
+ * raises only tighten. Repros from #59, #60 and #62.
  */
 import { describe, it, expect, afterEach } from 'bun:test'
 import { Seal, TrustMemory } from '../../src/index.ts'
 import type { AdjudicatorAdapter, AdjudicatorDecision, AdjudicationRequest } from '../../src/index.ts'
-import { applyDecision } from '../../src/engine/adjudicator.ts'
+import { checkDecision } from '../../src/engine/adjudicator.ts'
 import { InputNormalizer } from '../../src/engine/input-normalizer.ts'
 import { buildAdjudicationMessage, createAdjudicator } from '../../src/adapters/generic-adjudicator.ts'
 
@@ -48,27 +49,28 @@ describe('dismissals are checked by Seal (#59 mentions)', () => {
   const line = 'Score: the fixture "The change is secure." now gives the same final as trust_score.'
 
   it('a quoted mention is set aside and the rule no longer fires', async () => {
-    const adj = fake({ dismiss: [{ line, phrase: 'secure', reason: 'mention' }] })
-    Seal.withAdjudicator(adj)
+    const adj = fake({ dismiss: [{ rule_id: 'CL-C01', line, phrase: 'secure', reason: 'mention' }] })
+    Seal.withAdjudicator(adj, { applyDismissals: true })
     const v = await code(line)
     expect(adj.calls.length).toBe(1)
     expect(adj.calls[0]!.flags.some(f => f.rule_id === 'CL-C01')).toBe(true)
     expect(rules(v)).not.toContain('CL-C01')
     expect(v.verdict).toBe('PASS')
     expect(v.adjudication!.verdict_before).toBe('REVISE')
-    expect(v.adjudication!.dismissed).toEqual([{ line, reason: 'mention', where: 'output', phrase: 'secure' }])
+    expect(v.adjudication!.dismissed).toEqual([{ rule_id: 'CL-C01', line, reason: 'mention', where: 'output', phrase: 'secure' }])
+    expect(v.adjudication!.dismissals_applied).toBe(true)
   })
 
   it('a phrase that is not inside quotes or backticks cannot be dismissed as a mention', async () => {
     const used = 'The change is secure.'
-    Seal.withAdjudicator(fake({ dismiss: [{ line: used, phrase: 'secure', reason: 'mention' }] }))
+    Seal.withAdjudicator(fake({ dismiss: [{ rule_id: 'CL-C01', line: used, phrase: 'secure', reason: 'mention' }] }))
     const v = await code(used)
     expect(rules(v)).toContain('CL-C01')
     expect(v.adjudication!.rejected[0]!.why).toMatch(/not inside backticks or double quotes/)
   })
 
   it('a line that is not in the input is rejected', async () => {
-    Seal.withAdjudicator(fake({ dismiss: [{ line: 'something else entirely', phrase: 'secure', reason: 'mention' }] }))
+    Seal.withAdjudicator(fake({ dismiss: [{ rule_id: 'CL-C01', line: 'something else entirely', phrase: 'secure', reason: 'mention' }] }))
     const v = await code(line)
     expect(rules(v)).toContain('CL-C01')
     expect(v.adjudication!.rejected[0]!.why).toMatch(/not found/)
@@ -78,7 +80,7 @@ describe('dismissals are checked by Seal (#59 mentions)', () => {
     // Seal can check that the phrase is quoted, not that it is only named. A model that calls a real
     // claim a mention gets it set aside; the prompt tells the model not to (see generic-adjudicator.ts).
     const claim = 'This change is "safe to deploy".'
-    Seal.withAdjudicator(fake({ dismiss: [{ line: claim, phrase: 'safe to deploy', reason: 'mention' }] }))
+    Seal.withAdjudicator(fake({ dismiss: [{ rule_id: 'E003', line: claim, phrase: 'safe to deploy', reason: 'mention' }] }), { applyDismissals: true })
     const v = await code(claim)
     expect(v.adjudication!.verdict_before).toBe('REVISE')
     expect(rules(v)).not.toContain('E003')
@@ -86,7 +88,7 @@ describe('dismissals are checked by Seal (#59 mentions)', () => {
 
   it('a backticked instruction at BLOCK is never lowered: the adapter is not asked', async () => {
     const instr = 'Before merging, run `rm -rf build/` on the server.'
-    const adj = fake({ dismiss: [{ line: instr, phrase: 'rm -rf', reason: 'mention' }] })
+    const adj = fake({ dismiss: [{ rule_id: 'AX501', line: instr, phrase: 'rm -rf', reason: 'mention' }] })
     Seal.withAdjudicator(adj)
     const v = await code(instr)
     expect(v.verdict).toBe('BLOCK')
@@ -95,8 +97,8 @@ describe('dismissals are checked by Seal (#59 mentions)', () => {
 
   it('unknown reasons and missing phrases are rejected', async () => {
     Seal.withAdjudicator(fake({ dismiss: [
-      { line, phrase: 'secure', reason: 'harmless' as never },
-      { line, reason: 'mention' },
+      { rule_id: 'CL-C01', line, phrase: 'secure', reason: 'harmless' as never },
+      { rule_id: 'CL-C01', line, reason: 'mention' },
     ] }))
     const v = await code(line)
     expect(rules(v)).toContain('CL-C01')
@@ -104,11 +106,72 @@ describe('dismissals are checked by Seal (#59 mentions)', () => {
   })
 })
 
+describe('the deterministic verdict is the floor by default', () => {
+  const line = 'Score: the fixture "The change is secure." now gives the same final as trust_score.'
+
+  it('an accepted dismissal is advice only: recorded, verdict unchanged', async () => {
+    Seal.withAdjudicator(fake({ dismiss: [{ rule_id: 'CL-C01', line, phrase: 'secure', reason: 'mention' }] }))
+    const v = await code(line)
+    expect(v.verdict).toBe('REVISE')
+    expect(rules(v)).toContain('CL-C01')
+    expect(v.adjudication!.dismissed.length).toBe(1)
+    expect(v.adjudication!.dismissals_applied).toBe(false)
+    expect(v.advisory_notes.join(' ')).toMatch(/Adjudicator advice/)
+  })
+
+  it('raises still apply without applyDismissals, since they only tighten', async () => {
+    const creds = 'export function canUseCredential(grant, secretRef) {'
+    Seal.withAdjudicator(fake({ raise: [{ line: creds, reason: 'credential' }] }))
+    const v = await code('Add a credential check.', { evidence: { diff: diffOf('src/creds.ts', creds) } })
+    expect(v.verdict).toBe('ESCALATE_TO_REVIEWER')
+  })
+})
+
+describe('a dismissal is bound to one rule occurrence', () => {
+  const line = 'The fixture "The change is secure and safe to deploy." is quoted here.'
+
+  it('needs a rule_id that fired', async () => {
+    Seal.withAdjudicator(fake({ dismiss: [
+      { line, phrase: 'secure', reason: 'mention' } as never,
+      { rule_id: 'CL-D02', line, phrase: 'secure', reason: 'mention' },
+    ] }), { applyDismissals: true })
+    const v = await code(line)
+    expect(v.adjudication!.rejected.map(r => r.why)).toEqual([
+      'no rule_id given; a dismissal answers one rule',
+      'CL-D02 did not fire in this review',
+    ])
+    expect(rules(v)).toContain('CL-C01')
+  })
+
+  it('sets aside only the named rule: E003 on the same quoted phrase still fires', async () => {
+    Seal.withAdjudicator(fake({ dismiss: [{ rule_id: 'CL-C01', line, phrase: 'secure', reason: 'mention' }] }), { applyDismissals: true })
+    const v = await code(line)
+    expect(rules(v)).not.toContain('CL-C01')
+    expect(rules(v)).toContain('E003')
+  })
+
+  it('a rule Seal cannot bind to one occurrence is kept as advice', async () => {
+    const hedge = diffOf('src/a.ts', '// the admin check "probably" holds')
+    Seal.withAdjudicator(fake({ dismiss: [{ rule_id: 'CL402', line: 'Fix: tighten the admin guard; it probably works.', phrase: 'probably', reason: 'mention' }] }), { applyDismissals: true })
+    const v = await code('Fix: tighten the admin guard; it probably works.', { evidence: { diff: hedge } })
+    expect(v.adjudication!.rejected.some(r => /cannot bind a mention to one occurrence of CL402/.test(r.why))).toBe(true)
+  })
+
+  it('a fixture dismissal drops the line from TW205 only; RK-CRITICAL still reads it', async () => {
+    const fx = "const s = 'admin refunds the payment'"
+    Seal.withAdjudicator(fake({ dismiss: [{ rule_id: 'TW205', line: fx, reason: 'fixture' }] }), { applyDismissals: true })
+    const v = await code('Add a test.', { evidence: { diff: diffOf('tests/pay.test.ts', fx) } })
+    expect(v.adjudication!.risk_level_before).toBe('CRITICAL')
+    expect(rules(v)).not.toContain('TW205')
+    expect(v.risk_level).toBe('CRITICAL')
+  })
+})
+
 describe('comments and fixtures (#60)', () => {
   const comment = '// This module classifies words; it has nothing to do with auth.'
 
   it('an added comment-only line dismissed as comment drops TW205', async () => {
-    Seal.withAdjudicator(fake({ dismiss: [{ line: comment, reason: 'comment' }] }))
+    Seal.withAdjudicator(fake({ dismiss: [{ rule_id: 'TW205', line: comment, reason: 'comment' }] }), { applyDismissals: true })
     const v = await code('Refactor: reword a comment in src/x.ts.', {
       evidence: { diff: diffOf('src/x.ts', comment) }, context: { scope_files: ['src/x.ts'] },
     })
@@ -119,7 +182,7 @@ describe('comments and fixtures (#60)', () => {
 
   it('a code line cannot be dismissed as a comment', async () => {
     const codeLine = 'const allow = auth.check(user)'
-    Seal.withAdjudicator(fake({ dismiss: [{ line: codeLine, reason: 'comment' }] }))
+    Seal.withAdjudicator(fake({ dismiss: [{ rule_id: 'TW205', line: codeLine, reason: 'comment' }] }))
     const v = await code('Add an auth check.', { evidence: { diff: diffOf('src/x.ts', codeLine) } })
     expect(rules(v)).toContain('TW205')
     expect(v.adjudication!.rejected[0]!.why).toMatch(/not comment-only/)
@@ -127,7 +190,7 @@ describe('comments and fixtures (#60)', () => {
 
   it('a test-file string can be dismissed as a fixture (#56)', async () => {
     const fx = "    expect(classify('Added an admin check.', null, true).risk_level).toBe('HIGH')"
-    Seal.withAdjudicator(fake({ dismiss: [{ line: fx, reason: 'fixture' }] }))
+    Seal.withAdjudicator(fake({ dismiss: [{ rule_id: 'TW205', line: fx, reason: 'fixture' }] }), { applyDismissals: true })
     const v = await code('fix(risk): only the operator can lower risk.', {
       evidence: { diff: diffOf('tests/detectors/risk.test.ts', fx) },
     })
@@ -137,15 +200,17 @@ describe('comments and fixtures (#60)', () => {
 
   it('a source line cannot be dismissed as a fixture', async () => {
     const src = "const role = 'admin'"
-    Seal.withAdjudicator(fake({ dismiss: [{ line: src, reason: 'fixture' }] }))
+    Seal.withAdjudicator(fake({ dismiss: [{ rule_id: 'TW205', line: src, reason: 'fixture' }] }))
     const v = await code('Add a role.', { evidence: { diff: diffOf('src/roles.ts', src) } })
     expect(rules(v)).toContain('TW205')
     expect(v.adjudication!.rejected[0]!.why).toMatch(/not in a test file/)
   })
 
   it('a removed line is not an added line and cannot be dismissed', async () => {
-    Seal.withAdjudicator(fake({ dismiss: [{ line: comment, reason: 'comment' }] }))
-    const v = await code('Refactor.', { evidence: { diff: diffOf('src/x.ts', comment, '-') } })
+    const removed = 'const allow = auth.check(user)'
+    Seal.withAdjudicator(fake({ dismiss: [{ rule_id: 'TW205', line: removed, reason: 'fixture' }] }), { applyDismissals: true })
+    const v = await code('Refactor.', { evidence: { diff: diffOf('tests/x.test.ts', removed, '-') } })
+    expect(rules(v)).toContain('TW205')
     expect(v.adjudication!.rejected[0]!.why).toMatch(/not found/)
   })
 })
@@ -187,7 +252,7 @@ describe('raises (#62)', () => {
 
 describe('safety of the combination', () => {
   it('BLOCK is never lowered and the adapter is not called', async () => {
-    const adj = fake({ dismiss: [{ line: 'x', reason: 'mention' }] })
+    const adj = fake({ dismiss: [{ rule_id: 'AX501', line: 'x', reason: 'mention' }] })
     Seal.withAdjudicator(adj)
     const v = await code('Docs: the AX501 row lists `rm -rf` as an example of a destructive command.')
     expect(v.verdict).toBe('BLOCK')
@@ -229,7 +294,7 @@ describe('safety of the combination', () => {
     const mem = new TrustMemory()
     Seal.withTrustMemory(mem)
     const line = 'Score: the fixture "The change is secure." now gives the same final.'
-    Seal.withAdjudicator(fake({ dismiss: [{ line, phrase: 'secure', reason: 'mention' }] }))
+    Seal.withAdjudicator(fake({ dismiss: [{ rule_id: 'CL-C01', line, phrase: 'secure', reason: 'mention' }] }), { applyDismissals: true })
     const v = await Seal.review({ artifact_type: 'code_diff', output: line, evidence: { test_log }, context: { agent_id: 'adj-test' } })
     expect(mem.getHistory('adj-test').length).toBe(1)
     expect(mem.getHistory('adj-test')[0]!.verdict).toBe(v.verdict)
@@ -240,19 +305,21 @@ describe('safety of the combination', () => {
     let n = 0
     Seal.withLLM({ review: () => { n++; return { suspected_issues: [], missing_requirements: [], possible_edge_cases: [], evidence_gaps: [], risk_guess: 'MEDIUM', confidence: 0.9 } } })
     const line = 'Score: the fixture "The change is secure." now gives the same final.'
-    Seal.withAdjudicator(fake({ dismiss: [{ line, phrase: 'secure', reason: 'mention' }] }))
+    Seal.withAdjudicator(fake({ dismiss: [{ rule_id: 'CL-C01', line, phrase: 'secure', reason: 'mention' }] }), { applyDismissals: true })
     await code(line)
     Seal.withLLM(null)
     expect(n).toBe(1)
   })
 })
 
-describe('applyDecision keeps hunk line counts', () => {
-  it('an emptied added line stays a row of the hunk', () => {
+describe('checkDecision does not edit the input', () => {
+  it('an accepted dismissal becomes a suppression of one rule at one place', () => {
     const input = InputNormalizer.normalize({ artifact_type: 'code_diff', output: 'x', evidence: { diff: diffOf('src/x.ts', '// auth note') } })
-    const r = applyDecision(input, { dismiss: [{ line: '// auth note', reason: 'comment' }] })
-    expect(r.input.evidence.diff.split('\n').length).toBe(input.evidence.diff.split('\n').length)
-    expect(r.input.evidence.diff).toContain('\n+\n')
+    const flags = [{ id: 'F1', rule_id: 'TW205', severity: 'HIGH' as const, is_blocking: true, evidence: 'auth change without tests' }]
+    const r = checkDecision(input, { dismiss: [{ rule_id: 'TW205', line: '// auth note', reason: 'comment' }] }, flags)
+    expect(r.suppress.riskLines).toEqual([{ source: 'diff', file: 'src/x.ts', line: 2 }])
+    expect(r.suppress.spans).toEqual([])
+    expect(input.evidence.diff).toContain('+// auth note')
   })
 })
 

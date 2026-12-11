@@ -5,8 +5,9 @@
  *   Seal.withAdjudicator(createAdjudicator({ baseUrl: 'https://gateway.example/v1', model: 'my-model', apiKeyEnv: 'MY_LLM_KEY' }))
  *
  * The answer is only a proposal. Seal checks every dismissal and raise before it uses one
- * (engine/adjudicator.ts), so a wrong or manipulated answer can at most set aside a line that
- * already has the shape of a quoted mention, a comment or a test fixture.
+ * (engine/adjudicator.ts). A dismissal answers one rule at one place, and by default it is advice
+ * only; a wrong or manipulated answer can at most set aside, under applyDismissals, one hit of a
+ * rule Seal can bind to a quoted mention, a comment or a test fixture.
  */
 import type { AdjudicationRequest, AdjudicatorAdapter, AdjudicatorDecision } from '../engine/adjudicator.js'
 import { wrapUntrustedClaim, UNTRUSTED_CLAIM_PREAMBLE } from './sanitize-claim-input.js'
@@ -15,9 +16,14 @@ const MAX_TEXT = 60_000
 
 export const ADJUDICATOR_SYSTEM_PROMPT = `You are the adjudicator of Seal, a quality gate for AI-written changes.
 
-Deterministic rules matched words in the author's text and diff. Decide, for each flagged line, whether the rule hit something real.
+Deterministic rules matched words in the author's text and diff. Decide, for each flag, whether the rule hit something real.
 
-Dismiss a line only when one of these is true, and give the reason:
+A dismissal answers one flag: give its rule_id, the exact line and the reason. Seal accepts only these pairs:
+- reason "mention" for the claim rules E001, E002, E003, E004 and the wording rules CL-B01, CL-C01, CL-D01, CL-D02, CL-E01;
+- reason "comment" or "fixture" for TW205 (an added line that set the auth risk flag).
+Dismissals of any other rule are recorded and ignored.
+
+Dismiss only when one of these is true:
 - "mention": in the author's prose, the phrase is only named as an example, a quoted fixture or the subject of discussion, and it sits inside backticks or double quotes on that line. A quoted phrase that is an instruction or a claim ("run \`rm -rf build/\`", "this is \\"safe to deploy\\"") is USED, not mentioned: do not dismiss it.
 - "comment": the added diff line is only a comment and changes no behaviour.
 - "fixture": the added line is in a test file and is test data (a string or sample input), not test logic that exercises the risky behaviour.
@@ -27,7 +33,7 @@ Raise an added line of a source file (not a test, not docs) when it handles cred
 Copy each line exactly as it appears (without the leading + of a diff line). When in doubt, do not dismiss.
 
 Return ONLY JSON:
-{"dismiss":[{"flag_id":"F1","line":"...","phrase":"...","reason":"mention|comment|fixture"}],"raise":[{"line":"...","reason":"..."}]}
+{"dismiss":[{"flag_id":"F1","rule_id":"...","line":"...","phrase":"...","reason":"mention|comment|fixture"}],"raise":[{"line":"...","reason":"..."}]}
 
 ${UNTRUSTED_CLAIM_PREAMBLE}`
 
