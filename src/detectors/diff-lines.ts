@@ -121,3 +121,45 @@ export function fileInScope(file: string | undefined, scope: string[] | undefine
     return n === f || f.endsWith('/' + n) || n.endsWith('/' + f)
   })
 }
+
+// Lines git writes between "diff --git" and the first hunk of a file.
+const FILE_HEADER = /^(?:index |--- |\+\+\+ |new file mode|deleted file mode|old mode|new mode|similarity index|dissimilarity index|rename from|rename to|copy from|copy to|Binary files )/
+
+/**
+ * The text a reviewer would read as the change itself (issue #27): prose outside any unified diff,
+ * plus the added lines of the diff (without their '+'). Unchanged context, removed lines, file
+ * headers and hunk headers are dropped. Text with no "@@" hunk header is returned unchanged, so a
+ * diff that cannot be split into lines is still scanned whole (fail closed).
+ */
+export function changedText(text: string): string {
+  if (!parseUnifiedDiff(text).unified) return text
+  const rows = text.split(/\r?\n/)
+  const out: string[] = []
+  let state: 'prose' | 'header' | 'hunk' = 'prose'
+  let oldLeft = 0
+  let newLeft = 0
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!
+    if (state === 'hunk') {
+      if (row.startsWith('+')) { out.push(row.slice(1)); newLeft = Math.max(0, newLeft - 1) }
+      else if (row.startsWith('-')) oldLeft = Math.max(0, oldLeft - 1)
+      else if (row.startsWith('\\')) { /* "\ No newline at end of file" */ }
+      else { oldLeft = Math.max(0, oldLeft - 1); newLeft = Math.max(0, newLeft - 1) }
+      if (oldLeft === 0 && newLeft === 0) state = 'prose'
+      continue
+    }
+    const h = HUNK.exec(row)
+    if (h) {
+      oldLeft = h[2] === undefined ? 1 : Number(h[2])
+      newLeft = h[4] === undefined ? 1 : Number(h[4])
+      state = oldLeft > 0 || newLeft > 0 ? 'hunk' : 'prose'
+      continue
+    }
+    if (row.startsWith('diff --git ')) { state = 'header'; continue }
+    if (row.startsWith('--- ') && (rows[i + 1] ?? '').startsWith('+++ ')) { state = 'header'; i++; continue }
+    if (state === 'header' && FILE_HEADER.test(row)) continue
+    state = 'prose'
+    out.push(row)
+  }
+  return out.join('\n')
+}

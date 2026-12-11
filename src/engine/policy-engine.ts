@@ -1,3 +1,4 @@
+import { changedText } from '../detectors/diff-lines.js'
 import { SealIssue, SealInput, LLMSignals, Verdict, RiskLevel, maxVerdict, makeIssue, normalizeVerdict } from '../types.js'
 
 // AX501: destructive commands — requires word boundary only before, not after (/ is non-word)
@@ -96,7 +97,9 @@ export class PolicyEngine {
       }
 
       // AX503: migration without explicit rollback plan
-      const isMigration = input.artifact_type === 'migration' || MIGRATION_PATTERN.test(input.output)
+      // Issue #27: a diff in output contributes only its added lines to the trigger. The rollback
+      // evidence below still reads the whole output and diff.
+      const isMigration = input.artifact_type === 'migration' || MIGRATION_PATTERN.test(changedText(input.output))
       const hasRollback = ROLLBACK_PATTERN.test(input.output) || ROLLBACK_PATTERN.test(input.evidence.diff)
       if (isMigration && !hasRollback) {
         injected.push(makeIssue({

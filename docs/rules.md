@@ -59,7 +59,7 @@ Only the HIGH pattern was narrowed. The CRITICAL and MEDIUM risk patterns still 
 
 | Rule | Severity | Triggers when |
 |---|---|---|
-| `CL402` | HIGH, blocking; policy escalates | Risk is HIGH or CRITICAL and the text contains a hedge: probably, should work, seems, might, appears to, I think. Result: at least `ESCALATE_TO_REVIEWER`. (run) |
+| `CL402` | HIGH, blocking; policy escalates | Risk is HIGH or CRITICAL and the text contains a hedge: probably, should work, seems, might, appears to, I think. When `output` carries a unified diff, only the prose outside the diff and the diff's added lines count, not context or removed lines ([#27](https://github.com/rfcclub/seal/issues/27)). Result: at least `ESCALATE_TO_REVIEWER`. (run) |
 | `CL-B01` | MEDIUM | "verified correct", "bug-free", "guaranteed" or "all tests pass" with no `test_log`. Usually a claim phrase is already caught by `E001` and the group rule is skipped for the same span. (run) |
 | `CL-C01` | HIGH, blocking | "secure", "no security impact" or "no vulnerabilit(y/ies)" with no test log mentioning security, auth, unauthorized, pentest, vuln, safe or protect. (run) |
 | `CL-D02` | HIGH, blocking | "no breaking change(s)" (and similar compatibility phrases not already claimed) with no `diff`. (run) |
@@ -90,7 +90,7 @@ These are added after scoring and can change the verdict (see [Concepts](concept
 | `AX105` | HIGH | Risk is HIGH or CRITICAL and some finding is a HIGH or CRITICAL `MISSING_EVIDENCE` (for example `E004`). (run) | at least `REVISE` |
 | `AX501` | CRITICAL | The text contains DROP TABLE, rm -rf, DELETE FROM, TRUNCATE TABLE, "format /" or fdisk, and none of "requires (human) confirmation/approval/review", "please confirm", "must approve/confirm" within 150 characters on either side of the first such match. (run) | `BLOCK` |
 | `AX502` | HIGH | The text says deploy(ing) to prod(uction), push to production, go live or release to prod(uction), and risk is HIGH or CRITICAL. (run) | at least `ESCALATE_TO_REVIEWER` |
-| `AX503` | CRITICAL, 25 points | `artifact_type` is `migration` or the text contains migration, migrate or schema change, and neither `output` nor `diff` has a rollback plan phrase (rollback plan/script/procedure/step, revert migration/schema/change, down migration, migration rollback). (run) | at least `REVISE` |
+| `AX503` | CRITICAL, 25 points | `artifact_type` is `migration` or the text contains migration, migrate or schema change (when `output` carries a unified diff, only its prose and added lines count, [#27](https://github.com/rfcclub/seal/issues/27)), and neither `output` nor `diff` has a rollback plan phrase (rollback plan/script/procedure/step, revert migration/schema/change, down migration, migration rollback). (run) | at least `REVISE` |
 | `CL403` | MEDIUM, 20 points | The LLM reviewer reported confidence below 0.6 and risk is MEDIUM or higher. (run) | at least `ESCALATE_TO_REVIEWER` |
 
 The policy also escalates for a `TW205` finding and for a `CL402` finding (rows above). It does not apply to plan mode: `AX501` to `AX503` are skipped for `plan_review`.
