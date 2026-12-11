@@ -16,6 +16,8 @@ import { ExtensionRegistry } from './engine/extension-registry.js'
 import { VerdictFormatter } from './engine/verdict-formatter.js'
 import { CitationVerifier, AbsencePattern } from './engine/citation-verifier.js'
 import { runPlanReviewPipeline } from './engine/plan-review-pipeline.js'
+import { skippedFiles } from './detectors/diff-lines.js'
+import { skipForAllRules, skipForWordingRules } from './detectors/file-kinds.js'
 import { evaluatePropertyEvidence, type PropertyReviewOptions } from './property/policy.js'
 
 const registry = new ExtensionRegistry()
@@ -143,12 +145,16 @@ export const Seal = {
 
     // Collect advisory notes
     const advisoryNotes: string[] = [...confResult.advisory_notes]
-    // Issue #19: say which documentation lines the auth flag skipped, so the skip is reviewable.
-    for (const m of riskResult.exempt_matches) {
-      const where = m.file !== undefined ? `${m.file}:${m.line}` : `line ${m.line}`
+    // Issue #32: name the files whose diff lines the rules did not read, so the skip is reviewable.
+    const docFiles = [...new Set([...skippedFiles(input.output, skipForAllRules), ...skippedFiles(input.evidence.diff, skipForAllRules)])]
+    if (docFiles.length > 0) {
+      advisoryNotes.push(`Changed lines in documentation files were not read by any rule: ${docFiles.join(', ')}`)
+    }
+    const testFiles = skippedFiles(input.output, f => skipForWordingRules(f) && !skipForAllRules(f), ['added'])
+    if (testFiles.length > 0) {
       advisoryNotes.push(
-        `TW205 auth flag not set by "${m.token}" in ${m.kind} line ${where}: read as an approval ` +
-        `(release, deployment, budget, spending or purchase authorization), not access control, in a documentation file: ${m.text.length > 120 ? m.text.slice(0, 117) + '...' : m.text}`,
+        `Added lines in test files were not read by the wording rules (CL402 hedging, AX502 deployment wording); ` +
+        `risk, auth and migration rules still read them: ${testFiles.join(', ')}`,
       )
     }
 

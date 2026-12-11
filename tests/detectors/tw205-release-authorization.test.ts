@@ -5,6 +5,9 @@ import { RiskClassifier } from '../../src/detectors/risk-classifier.ts'
 // Issue #19: an added documentation line that uses "authorization" in the sense of release
 // approval set the auth flag and escalated through TW205. These tests go through Seal.review,
 // the entry point Orca's gate-code uses, with the same diff as output and evidence.diff.
+// Issue #32 widened the fix: changed lines of documentation files are read by no rule, so every
+// docs case here now sets no TW205, and the skip is named in an advisory note. Source files,
+// agent instruction files and prose with no diff are still read.
 
 const GREEN_LOG = '12 pass 0 fail edge'
 
@@ -57,12 +60,11 @@ describe('issue #19 repro through Seal.review', () => {
     expect(repro.verdict).toBe(control.verdict)
   })
 
-  test('the exemption is visible: an advisory note names the word, file and line', async () => {
+  test('the skip is visible: an advisory note names the documentation file', async () => {
     const v = await review(addedLine('docs/scope.md', '- No deployment or release authorization.'))
-    const note = v.advisory_notes.find(n => n.includes('TW205'))
+    const note = v.advisory_notes.find(n => n.includes('docs/scope.md'))
     expect(note).toBeDefined()
-    expect(note).toContain('docs/scope.md:1')
-    expect(note).toContain('release authorization')
+    expect(note).toContain('documentation')
   })
 })
 
@@ -73,36 +75,28 @@ describe('genuine auth changes still escalate', () => {
     expect(v.verdict).not.toBe('PASS')
   })
 
-  test('security-relevant documentation: Authorization header and admin role', async () => {
-    const v = await review(addedLine('docs/security.md', 'Every request needs an Authorization header; admin routes check the role.'))
-    expect(tw205(v)).toBeDefined()
-    expect(v.verdict).toBe('ESCALATE_TO_REVIEWER')
-  })
-
-  test('documentation about skipping authorization checks for releases', async () => {
-    const v = await review(addedLine('docs/release.md', 'Release builds skip authorization checks.'))
-    expect(tw205(v)).toBeDefined()
-  })
-
-  test('"release authorization" followed by a security noun is not exempt', async () => {
-    const v = await review(addedLine('docs/release.md', 'The release authorization token is checked by the gateway.'))
-    expect(tw205(v)).toBeDefined()
-  })
-
-  test('a docs line with release authorization and another auth word still escalates', async () => {
-    const v = await review(addedLine('docs/scope.md', 'No release authorization; admin access is unchanged.'))
-    expect(tw205(v)).toBeDefined()
-    expect(tw205(v)!.evidence).toContain('admin')
-  })
-
   test('the same sentence in a source file is not exempt (documentation files only)', async () => {
     const v = await review(addedLine('src/scope.ts', '// No deployment or release authorization.'))
     expect(tw205(v)).toBeDefined()
   })
 
-  test('verb use "deploy authorization" in docs is not exempt', async () => {
-    const v = await review(addedLine('docs/ops.md', 'We deploy authorization as a separate service.'))
+  test('the same Authorization header sentence in an agent instruction file escalates', async () => {
+    const v = await review(addedLine('CLAUDE.md', 'Every request needs an Authorization header; admin routes check the role.'))
     expect(tw205(v)).toBeDefined()
+    expect(v.verdict).toBe('ESCALATE_TO_REVIEWER')
+  })
+})
+
+describe('issue #32: documentation lines set no TW205, whatever the wording', () => {
+  test.each([
+    ['docs/security.md', 'Every request needs an Authorization header; admin routes check the role.'],
+    ['docs/release.md', 'Release builds skip authorization checks.'],
+    ['docs/release.md', 'The release authorization token is checked by the gateway.'],
+    ['docs/scope.md', 'No release authorization; admin access is unchanged.'],
+    ['docs/ops.md', 'We deploy authorization as a separate service.'],
+  ])('%s: %s', async (file, line) => {
+    const v = await review(addedLine(file, line))
+    expect(tw205(v)).toBeUndefined()
   })
 })
 
@@ -110,17 +104,16 @@ describe('RiskClassifier', () => {
   const classify = (diff: string) =>
     RiskClassifier.classify({ output: 'docs: scope', diff, risk_hint: null })
 
-  test('release authorization in an added docs line does not set RK-HIGH and is reported as exempt', () => {
+  test('release authorization in an added docs line does not set RK-HIGH', () => {
     const r = classify(addedLine('docs/scope.md', '- No deployment or release authorization.'))
     expect(r.matched_rules).not.toContain('RK-HIGH')
-    expect(r.exempt_matches).toHaveLength(1)
-    expect(r.exempt_matches[0]).toMatchObject({ token: 'authorization', file: 'docs/scope.md', line: 1, kind: 'added' })
+    expect(r.high_matches).toHaveLength(0)
   })
 
   test('a removed docs line about release authorization does not set RK-HIGH-REMOVED', () => {
     const r = classify(removedLine('docs/scope.md', 'Budget authorization is handled by finance.'))
     expect(r.matched_rules).not.toContain('RK-HIGH-REMOVED')
-    expect(r.exempt_matches).toHaveLength(1)
+    expect(r.removed_high_matches).toHaveLength(0)
   })
 
   test('prose output with no diff is still scanned whole (fail closed)', () => {

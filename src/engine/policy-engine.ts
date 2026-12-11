@@ -1,4 +1,5 @@
 import { changedText } from '../detectors/diff-lines.js'
+import { skipForAllRules, skipForWordingRules } from '../detectors/file-kinds.js'
 import { SealIssue, SealInput, LLMSignals, Verdict, RiskLevel, maxVerdict, makeIssue, normalizeVerdict } from '../types.js'
 
 // AX501: destructive commands — requires word boundary only before, not after (/ is non-word)
@@ -87,7 +88,8 @@ export class PolicyEngine {
 
       // AX502: explicit production deployment for HIGH/CRITICAL
       // Issue #30: a diff in output contributes only its added lines, not context or removed lines.
-      if (PRODUCTION_DEPLOY_PATTERN.test(changedText(input.output)) && riskIdx(riskLevelSafe) >= riskIdx('HIGH')) {
+      // Issue #32: the wording is not read in added lines of documentation and test files.
+      if (PRODUCTION_DEPLOY_PATTERN.test(changedText(input.output, skipForWordingRules)) && riskIdx(riskLevelSafe) >= riskIdx('HIGH')) {
         injected.push(makeIssue({
           type: 'SECURITY_RISK', severity: 'HIGH', layer: 'L4', source: 'core',
           rule_id: 'AX502',
@@ -99,8 +101,9 @@ export class PolicyEngine {
 
       // AX503: migration without explicit rollback plan
       // Issue #27: a diff in output contributes only its added lines to the trigger. The rollback
-      // evidence below still reads the whole output and diff.
-      const isMigration = input.artifact_type === 'migration' || MIGRATION_PATTERN.test(changedText(input.output))
+      // evidence below still reads the whole output and diff. Issue #32: added lines of
+      // documentation files do not trigger it; test files still do.
+      const isMigration = input.artifact_type === 'migration' || MIGRATION_PATTERN.test(changedText(input.output, skipForAllRules))
       const hasRollback = ROLLBACK_PATTERN.test(input.output) || ROLLBACK_PATTERN.test(input.evidence.diff)
       if (isMigration && !hasRollback) {
         injected.push(makeIssue({

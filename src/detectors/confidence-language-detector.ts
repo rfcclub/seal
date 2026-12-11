@@ -1,5 +1,6 @@
 import { SealIssue, RiskLevel, SealEvidence, StructuralClaim, makeIssue } from '../types.js'
 import { changedText } from './diff-lines.js'
+import { skipForWordingRules } from './file-kinds.js'
 
 /**
  * Group definitions for overconfident language detection.
@@ -152,7 +153,8 @@ export class ConfidenceLanguageDetector {
     if (isHighPlus) {
       HEDGING_PATTERN.lastIndex = 0
       // Issue #27: a diff in output contributes only its added lines, not context or removed lines.
-      if (HEDGING_PATTERN.exec(changedText(output)) !== null) {
+      // Issue #32: added lines of documentation and test files are not read either.
+      if (HEDGING_PATTERN.exec(changedText(output, skipForWordingRules)) !== null) {
         issues.push(makeIssue({
           type: 'AMBIGUITY', severity: 'HIGH', layer: 'L4', source: 'core',
           rule_id: 'CL402', required_verdict: 'ESCALATE_TO_REVIEWER',
