@@ -84,7 +84,7 @@ Rules that read the changed lines of a unified diff, in `output` or `evidence.di
 
 A fourth group, "completeness" ("fully implemented", "fully tested/working/functional", "handles all (edge) cases", "100% complete") and a generic word list (definitely, all good, no issues, completely) add to the overconfidence total but produce no finding.
 
-**Known problem: the deductions never reach the score.** The detector computes 5 points per overconfident phrase and extra points for the CL-B/C/D/E rules, but it does not attach them to the findings, so they appear only in `score_breakdown.overconfidence_deductions` and `score_breakdown.final`, never in `trust_score`. A `CL-C01` finding can leave `trust_score` at 100 while the verdict is `REVISE` (run). Blocking findings still raise the verdict.
+**Word choice costs no points.** The detector computes 5 points per overconfident phrase and extra points for the CL-B/C/D/E rules, and reports the total in `score_breakdown.overconfidence_deductions`. It is informational: neither `trust_score` nor `score_breakdown.final` subtracts it, so the score measures evidence, not wording. The CL findings still count where it matters: blocking ones (`CL-C01`, `CL-D01`, `CL-D02`, `CL-E01`) raise the verdict, and a `CL-C01` finding can leave `trust_score` at 100 while the verdict is `REVISE`. (Until [#45](https://github.com/rfcclub/seal/issues/45), `score_breakdown.final` subtracted the total and disagreed with `trust_score`.)
 
 ## Spec rules (code and plan mode)
 

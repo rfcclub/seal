@@ -292,7 +292,9 @@ export const Seal = {
       risk_deductions: riskDeductionsTotal,
       overconfidence_deductions: overconfidenceDeductions,
       evidence_bonuses: evidenceBonus,
-      final: Math.max(0, Math.min(100, 100 - issueDeductions - riskDeductionsTotal - overconfidenceDeductions + evidenceBonus)),
+      // Issue #45: overconfident word choice is reported but costs no points (d0539ec), so final
+      // does not subtract it, the same as trust_score.
+      final: Math.max(0, Math.min(100, 100 - issueDeductions - riskDeductionsTotal + evidenceBonus)),
     }
 
     // Final verdict
