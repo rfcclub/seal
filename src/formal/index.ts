@@ -9,3 +9,13 @@ export type {
   ReplayBinding, ReplayVerifier, ReplayAttestation,
 } from './evidence.js'
 export { runFormalCommand } from './cli.js'
+export {
+  runVerifier, validateJob, targetDigest, sha256Bytes, nodeVerifierIO, spawnBounded,
+} from './adapter.js'
+export type {
+  VerifierAdapter, VerifierCapability, VerifierJob, VerifierIO, VerifierRunResult, ToolRun, ExecOptions,
+  AdapterContext, AdapterOutput, Discovery,
+} from './adapter.js'
+export { gdpWiredAdapter, GDP_WIRED_CAPABILITY } from './adapters/gdp-wired.js'
+export type { GdpWiredOptions } from './adapters/gdp-wired.js'
+export { VERIFIER_CAPABILITIES, capabilityOf } from './capabilities.js'

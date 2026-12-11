@@ -84,8 +84,82 @@ The `checker` block in the evidence is a claim the run makes about itself, so it
 
 `formatFormalSummary` prints the same for a CI log: what was proven and for which revision, under which assumptions, what was only tested, and what was rejected.
 
+## Running a verifier
+
+Seal can also produce the evidence by running an external verifier through an adapter. Adapters are untrusted evidence producers: whatever they report still goes through `evaluateFormalEvidence`, so a proof only counts when its hashes match the policy and a trusted verifier confirms its checker (see [Who confirms the checker](#who-confirms-the-checker)), and a counterexample is a refutation only when a trusted replay confirms it.
+
+```ts
+import { checkerVerifierFromAttestations, evaluateFormalEvidence, gdpWiredAdapter, runVerifier, targetDigest } from 'seal-gate'
+
+const job = {
+  contract: { id: 'counter', sha256: contractSha },
+  target: { revision: commit, language: 'java', files: [{ path: 'src/Counter.java', sha256: fileSha }] },
+  properties: ['used never passes the cap'],
+  limits: { timeout_ms: 120_000 },
+}
+const run = await runVerifier(gdpWiredAdapter({ version: '0.66.0', bin: 'npx', binArgs: ['gdp-wired'] }), job)
+if (run.status === 'ran') {
+  const report = evaluateFormalEvidence([run.evidence], {
+    required: [{ property_id: 'used never passes the cap', contract_id: 'counter', contract_sha256: contractSha, requires: 'model_proof' }],
+    source_sha256: treeSha,
+    model_sha256: targetDigest(job.target.files),
+  }, { verifyChecker: checkerVerifierFromAttestations(attestations) })
+}
+```
+
+`runVerifier` checks the job, asks the adapter whether its tool is installed, runs it under one bound for the whole job (every tool call is killed at the deadline and its output is capped), and bundles the result as `seal.formal-evidence/1`:
+
+- `prover` carries the tool's pinned version and a `configuration_sha256` over the adapter, its options and its limits.
+- `target.sha256` is `targetDigest(files)`, so a policy can name the same files. Seal hashes each file itself (relative to `cwd` when the job gives one) before the run and refuses a job whose declared hashes do not match. It hashes them again after the run: if a file changed, every claimed proof or counterexample becomes `INVALID_EVIDENCE`.
+- `assumptions` start with the adapter's standing limitations and add what the tool reported.
+- Every required property gets exactly one result. When the adapter reports more than one, a counterexample wins and any other disagreement is `TOOL_ERROR`. What the tool did not report is `UNKNOWN`, or `TIMEOUT` when the bound ran out. An adapter that crashes or reports an unknown status gives `TOOL_ERROR`, never a proof.
+- A tool that is not installed returns `{ status: 'skipped' }` with no evidence, so external tools stay optional. Nobody needs Java, .NET or gdp-wired unless they enable that adapter.
+
+Processes are started without a shell. The same job and the same tool output always give the same evidence.
+
+### Adapters
+
+| Adapter | Status | Evidence | Checking | Notes |
+| --- | --- | --- | --- | --- |
+| `gdp-wired` | external | `model_proof` | independent kernel (`gdp-wired-check`) | Laws about stateful rules read from TypeScript, Java, Kotlin, Python and other code. Seal runs the user's installed gdp-wired and does not vendor it. |
+| `openjml` | unsupported | `source_proof` | proof search only | Planned. Its message format and exit codes have to be pinned against a real install before Seal maps them. |
+| `csharp-direct` | unsupported | none | none | No direct verifier for pre-existing C# was evaluated. Dafny compiled to C# verifies the Dafny source, not hand-written C#, and is not reported as C# verification. |
+
+`VERIFIER_CAPABILITIES` holds the same table, with each tool's supported and unsupported constructs and its limitations.
+
+### gdp-wired
+
+The adapter runs `gdp-wired check <files> --json --no-propose --ms <per-law ms> --cert <dir>`, then checks each certificate with `gdp-wired-check --json <cert>`, which uses the kernel alone. The mapping:
+
+| gdp-wired says | Seal records |
+| --- | --- |
+| proven, certificate accepted by the kernel for this law | `PROVEN_CHECKED`, with the certificate's SHA-256 |
+| proven, certificate refused, accepted only for other laws, outside this run's certificate directory, or changed while it was checked | `INVALID_EVIDENCE` (the gate blocks) |
+| proven, no certificate | `UNKNOWN` |
+| broken, with a run replayed on the code | `COUNTEREXAMPLE_CONFIRMED` (the gate blocks) |
+| broken, not replayed | `UNKNOWN` |
+| unknown after a wall deadline or work limit | `TIMEOUT` |
+| not read | `UNSUPPORTED`; what the extractor left out becomes an assumption |
+| no law with the contract's property name | `UNKNOWN` (the contract and the code do not match) |
+
+A gdp-wired proof is a `model_proof`: it proves the rule gdp-wired reads from the code, and the rule is checked against the code by running both, not proven equal to it. Require `model_proof` for these properties, with `model_sha256: targetDigest(files)`. A requirement for `source_proof` is never met by it.
+
+The gdp-wired CLI prints no version, so the adapter needs one pinned in its options and records that one.
+
+### Fixtures
+
+`tests/formal/fixtures/java/Counter.java` states two laws as gdp-wired comments; `CounterBroken.java` is the same class with the cap check removed. `tests/formal/fixtures/gdp-wired/recorded.json` holds outputs for six cases: a checked proof, a replayed counterexample, an unreplayed one, a refused certificate, a timeout, and a law the extractor could not read. A missing law covers contract/code mismatch. These outputs are written by hand in the shapes of gdp-wired 0.66's JSON, not captured from a run. When a JDK is present, a test compiles both classes and replays the counterexample on them. Set `GDP_WIRED_BIN` (and optionally `GDP_WIRED_CHECK_BIN`, `GDP_WIRED_VERSION`) to run the same fixtures through an installed gdp-wired.
+
+### Tool limits to keep in mind
+
+- Floating point and machine-integer overflow are outside most of these models unless the rule or spec states them.
+- Heap mutation and aliasing are modelled only as far as the tool's state or frame conditions reach.
+- Concurrency between steps is not modelled by any adapter here.
+- Library calls are assumptions: they are answered by specs or models, not verified.
+- Proof search is not proof checking. Only a result an independent checker accepted can be `PROVEN_CHECKED`.
+
 ## Limits
 
-- Seal checks that the evidence is consistent with the policy and that a trusted verifier confirms the checker. It does not run the prover or the checker, and it cannot tell whether a prover's own soundness assumptions hold for your code.
+- `evaluateFormalEvidence` checks that the evidence is consistent with the policy and that a trusted verifier confirms the checker. It does not run the prover or the checker, and it cannot tell whether a prover's own soundness assumptions hold for your code.
 - Checker and replay attestations are only as good as the step that wrote them. Write them from a checker and a replay that CI runs itself, not from the prover's output.
 - The hashes are only as good as whoever computed them. Compute `source_sha256` and `model_sha256` in trusted CI, not from the evidence.
