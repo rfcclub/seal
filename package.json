@@ -29,14 +29,14 @@
   "scripts": {
     "build": "tsc",
     "prepublishOnly": "tsc",
-    "test": "bun test tests/spec/ tests/cli/ src/drift/__tests__/ tests/input-normalizer.test.ts tests/claim-extractor.test.ts tests/trust-memory.test.ts tests/cli-parse-args.test.ts tests/integration/ tests/extensions/context-guard tests/detectors/ tests/engine/ tests/adapters/ tests/conformance/ tests/property/",
+    "test": "bun test tests/ src/",
     "test:watch": "bun test --watch",
     "review": "node dist/cli.js review"
   },
   "devDependencies": {
     "@types/node": "^25.6.0",
-    "bun-types": "latest",
-    "typescript": "^6.0.3",
+    "bun-types": "1.3.14",
+    "typescript": "6.0.3",
     "vitest": "4.1.11"
   }
 }
