@@ -29,9 +29,9 @@ Running `seal` with no arguments, an unknown command that is not an existing fil
 |---|---|---|---|
 | `--spec <file>` | path | all | Requirements text. Bullet lines (`- ...` or `* ...`) are treated as acceptance criteria. An empty path, a path that does not exist, or one that is not a readable file exits 2 and reviews nothing. |
 | `--locked-criteria <file>` | path | plan reviews | JSON array of `{ "id": "AC-1", "text": "...", "source_file"?: "...", "source_line"?: 1 }`. An empty path, a missing or unreadable file, malformed JSON or JSON that is not an array exits 2 and reviews nothing. An empty array means no criteria (the plan then escalates with `PR002`). |
-| `--risk <level>` | `LOW`, `MEDIUM`, `HIGH`, `CRITICAL` | code reviews and plan reviews | Risk hint. **Upper case only**: `--risk high` fails with `risk_hint must be one of: LOW, MEDIUM, HIGH, CRITICAL or null` and exit 1, although the help text shows lower case. A hint can only raise the detected risk. |
+| `--risk <level>` | `low`, `medium`, `high`, `critical` (any case) | code reviews and plan reviews | Risk hint. An unknown value exits 2. A hint can only raise the detected risk. |
 | `--agent-id <id>` | string | all | Sets `context.agent_id`. **No effect in the CLI**: trust memory is not wired in, so no `trust_memory_summary` is produced and nothing is stored. |
-| `--artifact-type <type>` | `llm_response`, `code_diff`, `test_plan`, `design`, `migration`, `plan_review` | `review` only | Ignored by every other command (`seal code f --artifact-type design` still reviews as `code_diff`). An invalid value exits 1. |
+| `--artifact-type <type>` | `llm_response`, `code_diff`, `test_plan`, `design`, `migration`, `plan_review` | `review` only | Ignored by every other command (`seal code f --artifact-type design` still reviews as `code_diff`). An invalid value exits 2. |
 | `--llm` | none | code reviews | Registers the LLM reviewer. **Sends your text to the endpoint you name.** Takes no value (`--llm <name>` exits 2). Needs `--llm-base-url` and `--llm-model` (or the `SEAL_LLM_*` variables); there is no default provider. Read [LLM overlay](llm-overlay.md) first. Plan reviews never call the reviewer. |
 | `--llm-base-url <url>` | URL | with `--llm` | Base URL of an OpenAI-compatible endpoint (`/chat/completions` is appended). Or `SEAL_LLM_BASE_URL`. |
 | `--llm-model <name>` | string | with `--llm` | Model name sent in the request. Or `SEAL_LLM_MODEL`. |
@@ -50,8 +50,8 @@ How arguments are parsed:
 | Code | Meaning |
 |---|---|
 | 0 | Verdict is `PASS` or `PASS_WITH_WARNINGS`; also help and version |
-| 1 | Verdict is `REVISE`, `ESCALATE_TO_REVIEWER` or `BLOCK`; **also** runtime errors: invalid `--risk` or `--artifact-type`, empty file, unreadable file, malformed criteria JSON |
-| 2 | Usage error: no command, unknown command, no file given, file not found, an option missing its value, `--llm` without an endpoint and model, `--llm <name>`, an invalid `--llm-mode` |
+| 1 | Verdict is `REVISE`, `ESCALATE_TO_REVIEWER` or `BLOCK`; **also** runtime errors: empty or unreadable review file |
+| 2 | Usage error: no command, unknown command, no file given, file not found, an option missing its value, `--llm` without an endpoint and model, `--llm <name>`, an invalid `--llm-mode`, `--risk` or `--artifact-type`, a `--spec` or `--locked-criteria` file that cannot be used |
 
 Exit code 1 therefore does not distinguish "the gate said no" from "the CLI failed". In a script, use `--json` and check that stdout parses and contains a `verdict` field.
 
@@ -127,8 +127,7 @@ For evidence (test logs, build logs, diffs, command receipts) use the [library](
 
 | Help text says | Actual behaviour |
 |---|---|
-| `--risk <level>`: `low, medium, high, critical` | Upper case only. |
 | `--agent-id <id>`: "Agent identifier for trust memory" | No trust memory in the CLI. |
 | `--artifact-type <type>` listed as a general override | Only `seal review` reads it. |
 | `code`: "default mode" | A bare file is reviewed as `llm_response`. |
-| Exit 2 for misuse only | A missing option value exits 2, but an invalid `--risk` or `--artifact-type` value, an empty file or malformed criteria JSON exit 1. |
+| Exit 2 for misuse only | A missing or invalid option value exits 2, but an empty or unreadable review file exits 1. |

@@ -6,10 +6,6 @@
 
 Expected. The CLI sends empty evidence, so "Implementation artifact has no test evidence" always fires for `code_diff` and `llm_response`. Use `seal review file --artifact-type design` (or `test_plan`, `migration`) if the text is not an implementation, `seal plan` for plans, or the [library](api.md) to supply a test log.
 
-### `--risk high` fails with "risk_hint must be one of"
-
-Use upper case: `--risk HIGH`. The help text shows lower case; the code accepts only `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`.
-
 ### `--llm` exits 2 with "--llm needs an endpoint"
 
 Seal has no default provider, URL or model. Give both `--llm-base-url <url>` and `--llm-model <name>`, or set `SEAL_LLM_BASE_URL` and `SEAL_LLM_MODEL`. Nothing was sent. See [LLM overlay](llm-overlay.md#turning-it-on).
@@ -82,7 +78,7 @@ Everything below was confirmed against `0.6.0-beta.1` (a build of this branch) o
 |---|---|---|
 | 1 | Mutation-probe kills are judged from output text, so assertion failures cannot be attributed exactly. [#10](https://github.com/rfcclub/seal/issues/10) (open) | [API](api.md#spec-coverage-and-mutation-probe-helpers) |
 | 2 | The CLI cannot supply evidence; `seal code` always gets `TW201`. | [CLI](cli.md) |
-| 3 | `--risk` is upper-case only (the help text says lower case); `--agent-id` does nothing; `--artifact-type` works only with `review`; `seal --llm code file.md` reads `code` as the value of `--llm` and exits 2. | [CLI](cli.md) |
+| 3 | `--agent-id` does nothing; `--artifact-type` works only with `review`; `seal --llm code file.md` reads `code` as the value of `--llm` and exits 2. | [CLI](cli.md) |
 | 4 | LLM findings do not affect the verdict (except `CL403`) but can appear in `blocking_issues`. Plan reviews ignore the LLM reviewer. | [LLM overlay](llm-overlay.md) |
 | 5 | Overconfidence deductions never reach `trust_score`; `CL-D01` cannot fire; `CL-B/C/D/E` phrases fire even inside code fences. | [Rules](rules.md) |
 | 6 | Plan-mode rules `PR003` and `PR004` cannot fire; `PR001` matches phrases in different sections without checking that they name the same object; `PR-HB-01/02/03` end as `BLOCK`. | [Rules](rules.md) |

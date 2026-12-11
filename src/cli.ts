@@ -2,6 +2,7 @@
 import { Seal } from './index.js'
 import { ArtifactType, RiskLevel } from './types.js'
 import { VERSION } from './version.js'
+import { VALID_ARTIFACT_TYPES, VALID_RISK_LEVELS } from './engine/input-normalizer.js'
 import { readFileSync, existsSync, realpathSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -104,6 +105,15 @@ export function parseArgs(args: string[]) {
       }
       parsed[key] = next
       i++
+      // Values with a fixed set are checked here, so a bad one stops the run (exit 2)
+      // before any file is read or anything is sent.
+      if (key === 'risk') {
+        const level = next.toUpperCase()
+        if ((VALID_RISK_LEVELS as readonly string[]).includes(level)) parsed[key] = level
+        else errors.push(`--risk must be one of: ${VALID_RISK_LEVELS.map(l => l.toLowerCase()).join(', ')}`)
+      } else if (key === 'artifact-type' && !(VALID_ARTIFACT_TYPES as readonly string[]).includes(next)) {
+        errors.push(`--artifact-type must be one of: ${VALID_ARTIFACT_TYPES.join(', ')}`)
+      }
     } else {
       positional.push(args[i])
     }

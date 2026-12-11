@@ -1,8 +1,8 @@
 import { SealInput, ArtifactType, RiskLevel } from '../types.js'
 import { SealInputError } from '../errors.js'
 
-const VALID_ARTIFACT_TYPES: ArtifactType[] = ['llm_response', 'code_diff', 'test_plan', 'design', 'migration', 'plan_review']
-const VALID_RISK_LEVELS: RiskLevel[] = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']
+export const VALID_ARTIFACT_TYPES: readonly ArtifactType[] = ['llm_response', 'code_diff', 'test_plan', 'design', 'migration', 'plan_review']
+export const VALID_RISK_LEVELS: readonly RiskLevel[] = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']
 
 export class InputNormalizer {
   static normalize(input: Partial<SealInput>): SealInput {
