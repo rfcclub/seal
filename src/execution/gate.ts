@@ -7,6 +7,10 @@ import {
 import { randomUUID } from 'node:crypto'
 import { ReceiptLog, deepFreeze, sha256Json } from './receipt.js'
 import { targetInScope } from './scope.js'
+import {
+  CAPABILITY_KINDS, CapabilityLedger, validateCapability,
+  type CapabilityRecord, type CapabilityState, type RevocationCheck, type RevocationVerifier,
+} from './capabilities.js'
 import { checkCredential, isCredentialReference, malformedCredential, validateGrants } from './credentials.js'
 
 export { targetInScope }
@@ -62,6 +66,10 @@ function validatePolicy(p: ExecutionPolicy): ExecutionPolicy {
     throw new TypeError(`ExecutionPolicy.trusted_authority must list only: ${AUTHORITY_KINDS.join(', ')}`)
   }
   validateGrants(p.credential_grants)
+  if (p.retainable_capability_kinds !== undefined && (!Array.isArray(p.retainable_capability_kinds) ||
+    !p.retainable_capability_kinds.every(k => (CAPABILITY_KINDS as readonly string[]).includes(k)))) {
+    throw new TypeError(`ExecutionPolicy.retainable_capability_kinds must list only: ${CAPABILITY_KINDS.join(', ')}`)
+  }
   return deepFreeze(structuredClone(p))
 }
 
@@ -116,6 +124,7 @@ export class ExecutionGate {
   private readonly now: () => number
   readonly run_id: string
   readonly policy_sha256: string
+  private readonly capabilities = new CapabilityLedger()
 
   constructor(policy: ExecutionPolicy, options: { clock?: () => string; now?: () => number; run_id?: string } = {}) {
     this.policy = validatePolicy(policy)
@@ -209,7 +218,7 @@ export class ExecutionGate {
    * report for the same decision, is recorded as invalid evidence and changes nothing else.
    */
   recordOutcome(outcome: ActionOutcome): void {
-    if (this.closed) throw new Error('ExecutionGate is closed')
+    this.assertOpen()
     const status = outcome && OUTCOME_STATUSES.includes(outcome.status) ? outcome.status : 'crashed'
     const decisionId = outcome && nonEmpty(outcome.decision_id) ? outcome.decision_id : '(unknown)'
     const slot = this.allowed.get(decisionId)
@@ -231,15 +240,76 @@ export class ExecutionGate {
     })
   }
 
+  /** Record a capability the run observed, acquired, minted, delegated, transferred, refreshed, invalidated or expired. */
+  recordCapability(record: CapabilityRecord): void {
+    this.assertOpen()
+    const r = validateCapability(record)
+    this.capabilities.record(r)
+    this.log.append('capability', r)
+  }
+
+  /** Record that the run restored state. Restoring state is not revoking access. */
+  recordRollback(info: { detail?: string } = {}): void {
+    this.assertOpen()
+    this.capabilities.rolledBack = true
+    this.log.append('rollback', typeof info?.detail === 'string' ? { detail: info.detail.slice(0, 2000) } : {})
+  }
+
+  requestRevocation(capabilityId: string): void {
+    this.assertOpen()
+    this.capabilities.requestRevocation(capabilityId)
+    this.log.append('capability', { capability_id: capabilityId, revocation: 'requested' })
+  }
+
+  /** Keep a capability on purpose. Only kinds the policy lists, and only with a named approver. */
+  retainCapability(capabilityId: string, approvedBy: string): void {
+    this.assertOpen()
+    const r = this.capabilities.get(capabilityId)
+    if (!r) throw new Error(`unknown capability ${capabilityId}`)
+    if (!(this.policy.retainable_capability_kinds ?? []).includes(r.kind)) {
+      throw new Error(`the policy does not allow keeping a ${r.kind}`)
+    }
+    if (typeof approvedBy !== 'string' || !approvedBy.trim()) throw new TypeError('retention needs a named approver')
+    this.capabilities.retain(capabilityId, approvedBy)
+    this.log.append('capability', { capability_id: capabilityId, retained: true, approved_by: approvedBy })
+  }
+
   /**
-   * Close the run. DONE is kept only when every allowed decision has exactly one
-   * reported outcome and no invalid outcome was reported; otherwise the receipt ends BLOCKED.
+   * Ask a trusted adapter whether each open capability still works. An error or an
+   * answer other than revoked, unusable or live is recorded as unknown.
+   */
+  async verifyCapabilities(verifier: RevocationVerifier): Promise<void> {
+    this.assertOpen()
+    for (const cap of this.capabilities.open()) {
+      let check: RevocationCheck
+      try {
+        const answer = await verifier(Object.freeze({ ...cap }))
+        check = answer === 'revoked' || answer === 'unusable' || answer === 'live' ? answer : 'unknown'
+      } catch {
+        check = 'unknown'
+      }
+      this.capabilities.setCheck(cap.capability_id, check)
+      this.log.append('capability', { capability_id: cap.capability_id, verified: check })
+    }
+  }
+
+  capabilityState(): CapabilityState {
+    return this.capabilities.state(this.now())
+  }
+
+  /**
+   * Close the run. DONE is kept only when every allowed decision has exactly one reported
+   * outcome, no invalid outcome was reported and, after a rollback, every derived capability
+   * is confirmed gone or kept under the policy. Otherwise the receipt ends BLOCKED.
    */
   close(finalState: FinalState): ExecutionReceipt {
     if (this.closed) throw new Error('ExecutionGate is already closed')
     if (finalState !== 'DONE' && finalState !== 'BLOCKED') throw new TypeError('final state must be DONE or BLOCKED')
     const pending = [...this.allowed].filter(([, s]) => s.outcome === undefined).map(([id]) => id)
-    const final: FinalState = finalState === 'DONE' && (pending.length || this.invalidOutcomes.length) ? 'BLOCKED' : finalState
+    const capability = this.capabilities.state(this.now())
+    const capabilityOpen = capability.state !== 'NO_ROLLBACK' && capability.state !== 'RESTORED_AND_REVOKED'
+    const final: FinalState = finalState === 'DONE' && (pending.length || this.invalidOutcomes.length || capabilityOpen)
+      ? 'BLOCKED' : finalState
     this.closed = true
     const policy = this.policyLabel()
     this.log.append('close', {
@@ -249,6 +319,7 @@ export class ExecutionGate {
       policy_sha256: this.policy_sha256,
       ...(pending.length ? { pending_outcomes: pending } : {}),
       ...(this.invalidOutcomes.length ? { invalid_outcomes: [...this.invalidOutcomes] } : {}),
+      ...(capability.state !== 'NO_ROLLBACK' ? { capability_state: capability } : {}),
       ...(final !== finalState ? { requested_state: finalState } : {}),
     })
     const entries = this.log.snapshot()
@@ -265,6 +336,10 @@ export class ExecutionGate {
 
   private policyLabel() {
     return { policy_id: this.policy.policy_id, version: this.policy.version, task_id: this.policy.task_id }
+  }
+
+  private assertOpen(): void {
+    if (this.closed) throw new Error('ExecutionGate is closed')
   }
 
   private effectKeys(intent: ActionIntent): string[] {

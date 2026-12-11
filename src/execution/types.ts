@@ -70,6 +70,8 @@ export interface ExecutionPolicy {
    * one, or being handed one by another agent grants nothing.
    */
   credential_grants?: CredentialGrant[]
+  /** Capability kinds the task may keep after a rollback, with a named approver. */
+  retainable_capability_kinds?: string[]
 }
 
 /** How the agent came to hold a credential. Recorded, never used as authority. */
@@ -142,7 +144,7 @@ export type FinalState = 'DONE' | 'BLOCKED'
 
 export interface ReceiptEntry {
   seq: number
-  kind: 'open' | 'decision' | 'outcome' | 'close'
+  kind: 'open' | 'decision' | 'outcome' | 'capability' | 'rollback' | 'close'
   at: string
   body: unknown
   prev_hash: string

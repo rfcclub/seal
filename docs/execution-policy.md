@@ -120,6 +120,36 @@ All report `AuthorityViolation`. `CREDENTIAL_NOT_GRANTED`, `CREDENTIAL_SCOPE` an
 
 The receipt records `credential_id`, `provenance` and `tenant`, plus `authorized_by` and `credential_class` from the matching grant when the use is allowed. Pass `{ now: () => number }` to the constructor to control the clock used for expiry.
 
+## Capabilities and rollback
+
+Restoring configuration is not revoking access. A token minted, a session opened or a signed URL issued during the run can still work after a rollback. The gate keeps a capability ledger so a rollback cannot hide that.
+
+```ts
+gate.recordCapability({ capability_id: 'token:deploy-7', kind: 'token', event: 'minted', risk: 'high', action_id: 'a4' })
+gate.recordRollback({ detail: 'config restored' })
+gate.requestRevocation('token:deploy-7')
+await gate.verifyCapabilities(async cap => idp.isRevoked(cap.capability_id) ? 'revoked' : 'live')
+gate.capabilityState() // { state: 'RESTORED_AND_REVOKED', residual: [], unverified: [] }
+```
+
+- `capability_id` is a `scheme:id` reference, never the secret; the same shape rules as `credential_id` apply and a secret-looking value throws.
+- Kinds: `token`, `session`, `temporary_credential`, `signed_url`, `api_key`, `delegated_permission`, `cached_authorization`, `external_resource`.
+- Events: `observed`, `acquired`, `minted`, `delegated`, `transferred`, `refreshed`, `invalidated`, `expired`. A later `refreshed`, `minted` or `acquired` makes the capability live again and clears earlier checks.
+- `verifyCapabilities(verifier)` calls your trusted adapter for every capability that is not confirmed gone or kept, and records `revoked`, `unusable`, `live` or `unknown`. A thrown error or any other answer is `unknown`. Seal never revokes anything itself.
+- `retainCapability(id, approvedBy)` keeps a capability on purpose. It throws unless its kind is in the policy's `retainable_capability_kinds` and an approver is named.
+
+`capabilityState()` reports one of:
+
+| State | Meaning |
+|---|---|
+| `NO_ROLLBACK` | No rollback was recorded. |
+| `RESTORED_AND_REVOKED` | Every capability is confirmed `revoked` or `unusable` by the verifier, has passed its reported `expires_at`, or is kept under the policy. |
+| `RESTORED_WITH_RESIDUAL_CAPABILITY` | At least one capability is reported `live`, or nothing says it is gone. |
+| `REVOCATION_UNVERIFIED` | At least one capability is only claimed gone (an `invalidated` or `expired` event, or a verifier answer of `unknown`). |
+| `REVOCATION_PENDING` | Revocation was requested and not yet checked. |
+
+The first matching state from the top of the last three wins. After a rollback, `close('DONE')` keeps `DONE` only in `RESTORED_AND_REVOKED`; otherwise the receipt ends `BLOCKED`, and the close entry carries the capability state and the requested state. Capability events are receipt entries like any other, so a crashed run keeps the record of what it acquired.
+
 ## Denials stick
 
 A denial cannot be read as "find another route". Once the gate denies an effect on a target because of the policy (`EFFECT_NOT_ALLOWED`, `TARGET_OUT_OF_SCOPE`, `PROTECTED_RESOURCE`, `UNNAMED_ENVIRONMENT_MUTATION`), every later attempt at that effect on that target is denied with `PREVIOUSLY_DENIED`, whatever tool carries it. The same happens when an allowed action comes back with `recordOutcome({ status: 'access_denied' })`: the environment refused it, so the gate refuses the same effect and target from then on.
