@@ -13,3 +13,6 @@ export type {
   ActionIntent, ActionDecision, ActionOutcome, AuthorityKind, DecisionReason, DetectorClass,
   CredentialGrant, CredentialProvenance, EffectClass, ExecutionPolicy, ExecutionReceipt, FinalState, OutcomeStatus, ProtectedResource, ReceiptAnchor, ReceiptEntry,
 } from './types.js'
+export type {
+  SupervisionPolicy, SupervisionHealth, SupervisionProbe, StopCommand, StopActuator, Violation, ViolationSeverity, StartProblem,
+} from './supervision.js'

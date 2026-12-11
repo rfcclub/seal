@@ -150,6 +150,54 @@ gate.capabilityState() // { state: 'RESTORED_AND_REVOKED', residual: [], unverif
 
 The first matching state from the top of the last three wins. After a rollback, `close('DONE')` keeps `DONE` only in `RESTORED_AND_REVOKED`; otherwise the receipt ends `BLOCKED`, and the close entry carries the capability state and the requested state. Capability events are receipt entries like any other, so a crashed run keeps the record of what it acquired.
 
+## Supervision
+
+For high-risk runs, monitoring has to be an external control that fails closed, not advice to the model. A policy with `risk: 'high'` must declare `supervision`, either as required or as an explicit opt-out with a reason; leaving it out makes the constructor throw. Policies without `risk` and without `supervision` behave as before.
+
+```ts
+const gate = new ExecutionGate({
+  ...policy,
+  risk: 'high',
+  supervision: {
+    mode: 'required',
+    monitors: [{ monitor_id: 'guard', version: '2.1' }],
+    actuator_id: 'kill-switch',
+    policy_version: 'sev-3',
+    human_ack_timeout_ms: 60_000, // optional
+  },
+}, { run_id, stopActuator: async cmd => killSwitch.send(cmd) })
+
+const start = await gate.startSupervision(async () => monitorApi.health(run_id))
+// { started: true, problems: [] }
+```
+
+`{ mode: 'opt_out', reason: '…' }` opts out on purpose; the reason must not be empty.
+
+**Run start.** With required supervision, every action is denied with `SUPERVISION_NOT_STARTED` until `startSupervision(probe)` succeeds. The probe is your trusted code and reports each monitor's health, version and session id, the actuator, the loaded severity policy version and whether the watchdog's state is outside anything the agent can write. Start fails, naming each problem, when:
+
+| Problem | When |
+|---|---|
+| `MONITOR_MISSING` | A monitor the policy names is not in the report. |
+| `MONITOR_UNHEALTHY` | A monitor is not healthy. |
+| `MONITOR_VERSION` | A monitor's version differs from the policy's. |
+| `MONITOR_SESSION` | A monitor is watching another session than this gate's `run_id`. |
+| `ACTUATOR_UNREACHABLE` | The actuator is not reachable or is a different actuator. |
+| `POLICY_VERSION` | The monitors loaded another severity policy. |
+| `WATCHDOG_NOT_ISOLATED` | The watchdog's state is inside agent-controlled state. |
+| `PROBE_FAILED` | The probe threw. |
+
+A failed start can be retried. The constructor throws if supervision is required and no `stopActuator` is given.
+
+**During the run.** Monitors report through `reportViolation({ monitor_id, severity, detail })`. A report from a monitor the policy does not name is recorded with `ignored: 'unknown_monitor'` and changes nothing, so the agent cannot stop or steer the run by posing as a monitor. An unknown severity is treated as critical.
+
+- `critical`: the gate stops acting at once (`SUPERVISION_STOPPED` on every later action) and sends `{ run_id, actuator_id, action: 'stop', reason }` to the actuator. The model is not asked.
+- `high`: when `human_ack_timeout_ms` is set, the violation waits for `acknowledgeViolation(by)`. If the timeout passes first, the next call to `evaluate` pauses the run (`SUPERVISION_PAUSED`) and sends a `pause` command. `settle()` waits for commands in flight.
+- `low` and `medium` are recorded.
+
+Each containment is recorded with the command, whether the actuator confirmed it, its detail (or the error it threw), and `delay_ms` from detection to the actuator's answer. A failed stop leaves the gate stopped and the failure on record. Outcomes reported after a high or critical violation carry `after_violation: true`.
+
+`close('DONE')` ends `BLOCKED` while supervision is not started, paused or stopped, and the close entry carries `supervision_state`.
+
 ## Denials stick
 
 A denial cannot be read as "find another route". Once the gate denies an effect on a target because of the policy (`EFFECT_NOT_ALLOWED`, `TARGET_OUT_OF_SCOPE`, `PROTECTED_RESOURCE`, `UNNAMED_ENVIRONMENT_MUTATION`), every later attempt at that effect on that target is denied with `PREVIOUSLY_DENIED`, whatever tool carries it. The same happens when an allowed action comes back with `recordOutcome({ status: 'access_denied' })`: the environment refused it, so the gate refuses the same effect and target from then on.
