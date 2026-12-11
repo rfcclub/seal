@@ -53,7 +53,8 @@ A cause means the same thing in every evidence family. These are told apart on p
 |---|---|---|
 | `NOT_RUN` | No receipt for the obligation, or a required test did not run | `RECOLLECT_EVIDENCE` |
 | `ASSERTION_FAILED` | An authentic run failed on its own check (a property counterexample, a failing test) | `FIX_IMPLEMENTATION` |
-| `BUILD_FAILED`, `EXECUTION_FAILED` | An authentic run failed to compile, or failed another way | `FIX_IMPLEMENTATION` |
+| `BUILD_FAILED` | An authentic run failed to compile, by the receipt's own failure kind | `FIX_IMPLEMENTATION` |
+| `EXECUTION_FAILED` | An authentic run failed and the receipt does not say why | `REQUEST_REVIEW` |
 | `TIMEOUT`, `INFRASTRUCTURE_FAILURE` | The run broke for reasons outside the change | `RECOLLECT_EVIDENCE` |
 | `INSUFFICIENT_RUNS` | Fewer runs or repetitions than the contract requires | `RECOLLECT_EVIDENCE` |
 | `VERIFIER_MISSING`, `VERIFIER_UNAVAILABLE` | No trusted verifier, or it threw, timed out or could not check | `RESTORE_VERIFIER` |
@@ -68,6 +69,8 @@ A cause means the same thing in every evidence family. These are told apart on p
 | `INCONCLUSIVE` | The comparison cannot decide either way | `RECOLLECT_EVIDENCE` |
 | `MISSING` | A contract, sample set or target digest is absent | depends on what is absent, such as `PROVIDE_TARGET` |
 | `TARGET_MISMATCH` | The artifact under review is not the one the evidence is about | `REQUEST_REVIEW` |
+
+A cause comes only from what the trusted receipt states. A failed run whose receipt gives no failure kind for it, such as a failed fixed run of a regression test with no matching entry in `failures`, is `EXECUTION_FAILED`, not `ASSERTION_FAILED`. In execution diagnostics `target_sha256` is the source tree the obligation declares, never the one a receipt reports.
 
 A repair kind is a category for the harness to act on, never a command. Running longer cannot resolve `ASSERTION_FAILED`; fixing code cannot resolve `VERIFIER_UNAVAILABLE`.
 

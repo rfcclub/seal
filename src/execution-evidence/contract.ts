@@ -336,12 +336,16 @@ function judge(o: ExecutionObligation, r: ExecutionEvidenceReview, contractSha: 
     if (g.baseline.failure_kind !== 'assertion') {
       return { outcome: 'regression_invalid', detail: `the baseline failed by ${g.baseline.failure_kind ?? 'an unstated cause'}, not by the test's assertion`, cause: 'REGRESSION_NOT_SHOWN' }
     }
-    if (g.fixed.outcome !== 'success') return { outcome: 'failed', detail: `${spec.test_id} still fails on the fixed revision`, cause: 'ASSERTION_FAILED' }
+    if (g.fixed.outcome !== 'success') {
+      // The fixed run states only an outcome; a cause comes only from the receipt's failures for this test.
+      const own = (r.failures ?? []).filter(f => f.test_id === spec.test_id)
+      return { outcome: 'failed', detail: `${spec.test_id} still fails on the fixed revision`, cause: failureCause(own) }
+    }
   }
 
   if (r.outcome === 'failure') {
     const fs = (r.failures ?? []).map(f => `${f.test_id} (${f.kind})`)
-    return { outcome: 'failed', detail: `the run failed${fs.length ? `: ${fs.join(', ')}` : ''}`, cause: failureCause(o, r.failures ?? []), observed: { failures: (r.failures ?? []).length } }
+    return { outcome: 'failed', detail: `the run failed${fs.length ? `: ${fs.join(', ')}` : ''}`, cause: failureCause(r.failures ?? []), observed: { failures: (r.failures ?? []).length } }
   }
   if (o.kind === 'BENCHMARK') return judgeBenchmark(o, r)
   return { outcome: 'satisfied', detail: 'authentic, fresh and bound to this change' }
@@ -359,12 +363,17 @@ const RULES: Record<Exclude<ObligationOutcome, 'satisfied'>, { rule: string; typ
   benchmark_inconclusive: { rule: 'EX106', type: 'TEST_GAP' },
 }
 
-/** Issue #29: what the run's failures say about the cause. A real failure outranks a broken runner. */
-function failureCause(o: ExecutionObligation, failures: Array<{ kind: FailureKind }>): DiagnosticCause {
+/**
+ * Issue #29: what the receipt's failures say about the cause. A failure the receipt does not classify
+ * is EXECUTION_FAILED, which asks for review rather than a code change. A failure in the change
+ * (assertion, compilation) outranks a broken runner, and an unclassified one outranks both timeout and
+ * infrastructure, because then nothing shows the change is not at fault.
+ */
+function failureCause(failures: Array<{ kind: FailureKind }>): DiagnosticCause {
   const kinds = new Set(failures.map(f => f.kind))
   if (kinds.has('assertion')) return 'ASSERTION_FAILED'
   if (kinds.has('compilation')) return 'BUILD_FAILED'
-  if (kinds.has('other') || kinds.size === 0) return o.kind === 'BUILD' ? 'BUILD_FAILED' : 'EXECUTION_FAILED'
+  if (kinds.has('other') || kinds.size === 0) return 'EXECUTION_FAILED'
   if (kinds.has('timeout')) return 'TIMEOUT'
   return 'INFRASTRUCTURE_FAILURE'
 }
@@ -376,14 +385,16 @@ const OUTCOME_CAUSE: Record<Exclude<ObligationOutcome, 'satisfied'>, DiagnosticC
   benchmark_regression: 'PERFORMANCE_REGRESSION', benchmark_inconclusive: 'INCONCLUSIVE',
 }
 
-const CAUSE_REPAIR: Partial<Record<DiagnosticCause, 'FIX_IMPLEMENTATION' | 'STRENGTHEN_TESTS' | 'RESTORE_VERIFIER' | 'PROVIDE_CONTRACT'>> = {
-  ASSERTION_FAILED: 'FIX_IMPLEMENTATION', BUILD_FAILED: 'FIX_IMPLEMENTATION', EXECUTION_FAILED: 'FIX_IMPLEMENTATION',
+const CAUSE_REPAIR: Partial<Record<DiagnosticCause, 'FIX_IMPLEMENTATION' | 'STRENGTHEN_TESTS' | 'RESTORE_VERIFIER' | 'PROVIDE_CONTRACT' | 'REQUEST_REVIEW'>> = {
+  ASSERTION_FAILED: 'FIX_IMPLEMENTATION', BUILD_FAILED: 'FIX_IMPLEMENTATION', EXECUTION_FAILED: 'REQUEST_REVIEW',
   PERFORMANCE_REGRESSION: 'FIX_IMPLEMENTATION', REGRESSION_NOT_SHOWN: 'STRENGTHEN_TESTS',
   VERIFIER_MISSING: 'RESTORE_VERIFIER', VERIFIER_UNAVAILABLE: 'RESTORE_VERIFIER', MALFORMED: 'RESTORE_VERIFIER',
 }
 
 type ExecutionDiagnosis = {
   cause: DiagnosticCause; obligation_id?: string; contract_sha256?: string; stage?: 'CONTRACT' | 'EVIDENCE' | 'POLICY'
+  /** The source tree the obligation declares, never the one a receipt reports. */
+  target_sha256?: string
   expected?: Record<string, unknown>; observed?: Record<string, unknown>
 }
 
@@ -405,6 +416,7 @@ function finding(rule: string, type: SealIssue['type'], mandatory: boolean, deta
     required_verification: 'EXECUTION',
     ...(d.obligation_id !== undefined ? { obligation_id: d.obligation_id } : {}),
     ...(d.contract_sha256 !== undefined ? { contract_sha256: d.contract_sha256 } : {}),
+    ...(d.target_sha256 !== undefined ? { target_sha256: d.target_sha256 } : {}),
     ...(d.expected ? { expected: d.expected } : {}),
     ...(d.observed ? { observed: d.observed } : {}),
   })])
@@ -438,7 +450,7 @@ export async function evaluateExecutionEvidence(
   const allMissing = (detail: string, cause: DiagnosticCause) => {
     for (const o of contract.obligations) {
       results.push({ ...base(o), outcome: 'unavailable', detail, artifacts: [] })
-      issues.push(finding('EX101', 'MISSING_EVIDENCE', o.mandatory, `${o.id}: ${detail}`, false, { cause, obligation_id: o.id, contract_sha256: contractSha }))
+      issues.push(finding('EX101', 'MISSING_EVIDENCE', o.mandatory, `${o.id}: ${detail}`, false, { cause, obligation_id: o.id, contract_sha256: contractSha, target_sha256: o.binding.source_sha256 }))
     }
   }
   const report = (ignored: string[] = []): ExecutionEvidenceReport => ({
@@ -493,7 +505,7 @@ export async function evaluateExecutionEvidence(
     if (outcome !== 'satisfied') {
       const { rule, type } = RULES[outcome]
       issues.push(finding(rule, type, o.mandatory, `${o.id} (${o.kind}${o.criterion_id ? `, ${o.criterion_id}` : ''}): ${detail}`, outcome === 'benchmark_inconclusive', {
-        cause: j.cause ?? OUTCOME_CAUSE[outcome], obligation_id: o.id, contract_sha256: contractSha,
+        cause: j.cause ?? OUTCOME_CAUSE[outcome], obligation_id: o.id, contract_sha256: contractSha, target_sha256: o.binding.source_sha256,
         ...(j.expected ? { expected: j.expected } : {}), ...(j.observed ? { observed: j.observed } : {}),
       }))
     }

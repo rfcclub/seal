@@ -192,6 +192,43 @@ describe('typed diagnostics (#29): execution and experiment evidence', () => {
     expect(new Set(typed(noVerifier).map(d => d.cause))).toEqual(new Set(['VERIFIER_MISSING']))
   })
 
+  it('execution: a failed fixed regression run is classified only from what the receipt says about it', async () => {
+    const c: ExecutionEvidenceContract = structuredClone(handoff.contract)
+    const regression = execReviews(c).find((r: ExecutionEvidenceReview) => r.obligation_id === 'regression-1842')
+    const test = regression.regression.test_id
+    const run = async (failures: unknown[] | undefined) => {
+      const fixedFails = { ...regression.regression, fixed: { ...regression.regression.fixed, outcome: 'failure' } }
+      const over = { regression: fixedFails, outcome: 'failure', ...(failures ? { failures } : {}) } as never
+      const v = await Seal.review(plain, { executionEvidence: { contract: c, now: () => NOW, verifier: async () => execReviews(c, { 'regression-1842': over }) } })
+      expect(v.verdict).toBe('BLOCK')
+      return typed(v).find(d => d.obligation_id === 'regression-1842')!
+    }
+    expect(await run(undefined)).toMatchObject({ code: 'SEAL_EXECUTION_EXECUTION_FAILED', cause: 'EXECUTION_FAILED', repair_kind: 'REQUEST_REVIEW' })
+    expect(await run([{ test_id: test, kind: 'timeout' }])).toMatchObject({ cause: 'TIMEOUT', repair_kind: 'RECOLLECT_EVIDENCE' })
+    expect(await run([{ test_id: test, kind: 'assertion' }])).toMatchObject({ cause: 'ASSERTION_FAILED', repair_kind: 'FIX_IMPLEMENTATION' })
+    // An assertion failure in another test says nothing about why the regression test failed.
+    expect(await run([{ test_id: 'some other test', kind: 'assertion' }])).toMatchObject({ cause: 'EXECUTION_FAILED' })
+  })
+
+  it('execution: a run that failed with no stated kind is not called a code failure', async () => {
+    const c: ExecutionEvidenceContract = structuredClone(handoff.contract)
+    const v = await Seal.review(plain, { executionEvidence: { contract: c, now: () => NOW, verifier: async () => execReviews(c, { build: { outcome: 'failure' } }) } })
+    expect(typed(v).find(d => d.obligation_id === 'build')).toMatchObject({ cause: 'EXECUTION_FAILED', repair_kind: 'REQUEST_REVIEW' })
+  })
+
+  it('execution: every diagnostic names the declared source tree as its target, also when the verifier is missing', async () => {
+    const c: ExecutionEvidenceContract = structuredClone(handoff.contract)
+    const declared = new Map(c.obligations.map(o => [o.id, o.binding.source_sha256]))
+    const receiptTree = 'e'.repeat(64)
+    const failed = await Seal.review(plain, { executionEvidence: { contract: c, now: () => NOW, verifier: async () => execReviews(c, { build: { binding: { ...handoff.reviews[0].binding, source_sha256: receiptTree } } }) } })
+    const build = typed(failed).find(d => d.obligation_id === 'build')!
+    expect(build).toMatchObject({ cause: 'BINDING_MISMATCH', target_sha256: declared.get('build'), observed: { source_sha256: receiptTree } })
+    const none = await Seal.review(plain, { executionEvidence: { contract: c, now: () => NOW, verifier: undefined as never } })
+    const items = typed(none)
+    expect(items.length).toBe(c.obligations.length)
+    for (const d of items) expect(d.target_sha256).toBe(declared.get(d.obligation_id!))
+  })
+
   it('experiment: not improved, comparison only and a mismatched target say what to do next', async () => {
     const fx = join(import.meta.dir, '..', 'evolution', 'fixtures')
     const C: ExperimentContract = JSON.parse(readFileSync(join(fx, 'contract.json'), 'utf8'))
