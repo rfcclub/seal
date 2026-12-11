@@ -71,18 +71,60 @@ describe('Issue #44: compatibility claims are checked', () => {
     expect(await rules('Added a column; backward compatible.', ev({ diff: MIGRATION_DIFF }))).toContain('CL-D01')
   })
 
-  it('a test log clears CL-D01', async () => {
+  it('an unrelated passing suite does not clear CL-D01 (review on #50)', async () => {
     const ids = await rules('Added archive endpoint. No breaking changes.', ev({ diff: ENDPOINT_DIFF, test_log: '12 pass, 0 fail' }))
+    expect(ids).toContain('CL-D01')
+    expect(ids).not.toContain('CL-D02')
+  })
+
+  it('a test log that exercises the changed endpoint clears CL-D01', async () => {
+    const ids = await rules('Added archive endpoint. No breaking changes.', ev({
+      diff: ENDPOINT_DIFF,
+      test_log: '✓ POST /users/42/archive returns 204\n✓ GET /users still lists active users\n12 pass, 0 fail',
+    }))
     expect(ids).not.toContain('CL-D01')
     expect(ids).not.toContain('CL-D02')
   })
 
-  it('a test command reference clears CL-D01', async () => {
+  it('a test command reference whose output names the endpoint clears CL-D01', async () => {
     const ids = await rules('Added archive endpoint. No breaking changes.', ev({
       diff: ENDPOINT_DIFF,
-      references: [{ type: 'command', command: 'bun test', exit_code: 0, output: '12 pass' }],
+      references: [{ type: 'command', command: 'bun test api', exit_code: 0, output: 'archive: POST /users/:id/archive ok\n12 pass' }],
     }))
     expect(ids).not.toContain('CL-D01')
+  })
+
+  it('a different path does not count (/users/42/archived is not /users/:id/archive)', async () => {
+    const ids = await rules('Added archive endpoint. No breaking changes.', ev({
+      diff: ENDPOINT_DIFF, test_log: '✓ POST /users/42/archived 204',
+    }))
+    expect(ids).toContain('CL-D01')
+  })
+
+  it('a non-test command reference does not count', async () => {
+    const ids = await rules('Added archive endpoint. No breaking changes.', ev({
+      diff: ENDPOINT_DIFF,
+      references: [{ type: 'command', command: 'curl -X POST /users/1/archive', exit_code: 0, output: '204' }],
+    }))
+    expect(ids).toContain('CL-D01')
+  })
+
+  it('a migration claim is cleared by test output that covers the migration', async () => {
+    const ids = await rules('Added a column; backward compatible.', ev({
+      diff: MIGRATION_DIFF, test_log: '✓ migration 001 up and down\n3 pass',
+    }))
+    expect(ids).not.toContain('CL-D01')
+  })
+
+  it('the CL-D01 finding names what the tests did not cover', () => {
+    const r = ConfidenceLanguageDetector.detect({
+      output: 'No breaking changes',
+      risk_level: 'MEDIUM',
+      evidence: ev({ diff: ENDPOINT_DIFF, test_log: '12 pass' }),
+      deduped_spans: new Set(),
+      structural_claims: ClaimExtractor.extractStructural(ENDPOINT_DIFF),
+    })
+    expect(r.issues[0]?.evidence).toContain('/users/:id/archive')
   })
 
   it('a diff with no endpoint or migration change is enough (no CL-D finding)', async () => {
