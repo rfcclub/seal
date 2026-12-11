@@ -163,7 +163,7 @@ export type FinalState = 'DONE' | 'BLOCKED'
 
 export interface ReceiptEntry {
   seq: number
-  kind: 'open' | 'decision' | 'outcome' | 'capability' | 'rollback' | 'supervision' | 'manifest' | 'close'
+  kind: 'open' | 'decision' | 'outcome' | 'capability' | 'rollback' | 'supervision' | 'manifest' | 'proposal' | 'review' | 'promotion' | 'close'
   at: string
   body: unknown
   prev_hash: string
@@ -173,7 +173,8 @@ export interface ReceiptEntry {
 export interface ExecutionReceipt {
   schema_version: '1'
   run_id: string
-  policy: { policy_id: string; version: string; task_id: string }
+  /** Policy labels: task_id for an action gate, store_id for a continuity gate. */
+  policy: { policy_id: string; version: string; task_id?: string; store_id?: string }
   /** SHA-256 of the exact policy content the gate enforced (canonical JSON). */
   policy_sha256: string
   final_state: FinalState
