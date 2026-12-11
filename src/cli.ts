@@ -48,6 +48,7 @@ ${BOLD}COMMANDS${RESET}
   ${CYAN}code${RESET}     <file>       Review code output / diff (default mode)
   ${CYAN}plan${RESET}     <file>       Review plan, design, or spec (plan_review mode)
   ${CYAN}review${RESET}   <file>       Review with full control over artifact type
+  ${CYAN}formal${RESET}   <evidence>   Judge formal-verification evidence (--policy <file>, see docs/formal-verification.md)
 
 ${BOLD}OPTIONS${RESET}
   --llm                        Enable the LLM reviewer (any OpenAI-compatible endpoint; no default provider)
@@ -183,6 +184,11 @@ async function run(args: string[]) {
   if (errors.length > 0) {
     console.error(`Error: ${errors.join('; ')}. Nothing was sent.`)
     process.exit(2)
+  }
+
+  if (cmd === 'formal') {
+    const { runFormalCommand } = await import('./formal/cli.js')
+    process.exit(runFormalCommand(positional.slice(1), parsed))
   }
 
   // Wire LLM reviewer if --llm flag is present
