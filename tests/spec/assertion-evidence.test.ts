@@ -69,7 +69,11 @@ test('builds', () => {
     const throws = probe('explode.test.ts', "import { test, expect } from 'bun:test'\n" + explode + "const gate = true\ntest('explode', () => { if (gate) return; expect(1).toExplode() })\n")
     expect(await throws.run()).toMatchObject({ skipped: true })
     const fails = probe('ok.test.ts', "import { test, expect } from 'bun:test'\n" + extend + "const gate = true\ntest('ok', () => { expect(gate ? 'ok' : 'no').toBeOk() })\n")
-    expect(await fails.run()).toEqual({ pinned: true, survivors: [] })
+    // Newer Bun puts extended matchers where the preload can wrap them, so their failed checks count;
+    // where it cannot (Bun 1.3 in CI), they stay unmarked and the probe is inconclusive, never a false kill.
+    const res = await fails.run()
+    if ('skipped' in res) expect(res.reason).toContain('no failed test failed on its own assertion')
+    else expect(res).toEqual({ pinned: true, survivors: [] })
   }, 30_000)
 
   it('in a run of several files, a failed check in another file does not credit the probed file', async () => {
