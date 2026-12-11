@@ -58,6 +58,42 @@ test('builds', () => {
     expect(await run()).toEqual({ pinned: true, survivors: [] })
   }, 30_000)
 
+  it('an error evaluating an expectation, such as matcher misuse, is not a kill', async () => {
+    const { run } = probe('misuse.test.ts', "import { test, expect } from 'bun:test'\nconst gate = true\ntest('misuse', () => { if (gate) return; expect(1).toHaveLength(1) })\n")
+    expect(await run()).toMatchObject({ skipped: true })
+  }, 30_000)
+
+  it('a custom matcher that throws is not a kill; one that reports a failed check is', async () => {
+    const explode = "expect.extend({ toExplode() { throw new Error('matcher infrastructure failed') } })\n"
+    const extend = "expect.extend({ toBeOk(x) { return { pass: x === 'ok', message: () => 'not ok' } } })\n"
+    const throws = probe('explode.test.ts', "import { test, expect } from 'bun:test'\n" + explode + "const gate = true\ntest('explode', () => { if (gate) return; expect(1).toExplode() })\n")
+    expect(await throws.run()).toMatchObject({ skipped: true })
+    const fails = probe('ok.test.ts', "import { test, expect } from 'bun:test'\n" + extend + "const gate = true\ntest('ok', () => { expect(gate ? 'ok' : 'no').toBeOk() })\n")
+    expect(await fails.run()).toEqual({ pinned: true, survivors: [] })
+  }, 30_000)
+
+  it('in a run of several files, a failed check in another file does not credit the probed file', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'seal-assert-ev-'))
+    const target = join(dir, 'target.test.ts')
+    const other = join(dir, 'other.test.ts')
+    // The target never checks gate itself; the other file fails its own expect whenever the target is mutated.
+    writeFileSync(target, "import { test } from 'bun:test'\nconst gate = true\ntest('target', () => { if (gate) return; throw new Error('not an assertion') })\n")
+    writeFileSync(other, `import { test, expect } from 'bun:test'\nimport { readFileSync } from 'node:fs'\ntest('other', () => { expect(readFileSync(${JSON.stringify(target)}, 'utf8').includes('const gate = true')).toBe(true) })\n`)
+    const res = await checkTestPinsBehavior({ test_file: target, run_command: [bun, ['test', other, target]], workdir: dir })
+    expect(res).toMatchObject({ skipped: true })
+    expect((res as { reason: string }).reason).toContain('another test file')
+  }, 30_000)
+
+  it('in a run of several files, a failed check in the probed file still pins', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'seal-assert-ev-'))
+    const target = join(dir, 'target.test.ts')
+    const other = join(dir, 'other.test.ts')
+    writeFileSync(target, "import { test, expect } from 'bun:test'\ntest('target', () => { expect(1 + 2).toBe(3) })\n")
+    writeFileSync(other, "import { test, expect } from 'bun:test'\ntest('other', () => { expect(1).toBe(1) })\n")
+    const res = await checkTestPinsBehavior({ test_file: target, run_command: [bun, ['test', other, target]], workdir: dir })
+    expect(res).toEqual({ pinned: true, survivors: [] })
+  }, 30_000)
+
   it('output-text evidence can still be asked for, and keeps its known limitation', async () => {
     const { run } = probe('named.test.ts', "import { test } from 'bun:test'\nconst gate = true\ntest('named', () => { if (gate) return; throw new Error('AssertionError: not really') })\n", { assertion_evidence: 'output-text' })
     expect(await run()).toEqual({ pinned: true, survivors: [] })
@@ -87,24 +123,28 @@ test('builds', () => {
 
 describe('bunFailures', () => {
   const mark = 'SEAL-ASSERT-test'
-  it('takes the last error line before each (fail) line as that test\'s error', () => {
+  it('takes the last error line before each (fail) line as that test\'s error, under the file Bun names', () => {
     const out = [
       'a.test.ts:',
-      `error: ${mark} expect(received).toBe(expected)`,
+      `error: ${mark} target expect(received).toBe(expected)`,
       'error: boom',
       '(fail) caught [0.1ms]',
-      `error: ${mark} expect(received).toBe(expected)`,
+      `error: ${mark} target expect(received).toBe(expected)`,
       '',
       'Expected: 2',
       '(fail) own [0.1ms]',
       'error: left over',
       '(pass) fine',
       '(fail) no error line',
+      'sub/b.test.ts:',
+      `error: ${mark} elsewhere expect(received).toBe(expected)`,
+      '(fail) other [0.1ms]',
     ].join('\n')
     expect(bunFailures(out, mark)).toEqual([
-      { test: 'caught', error: 'boom', own_assertion: false },
-      { test: 'own', error: `${mark} expect(received).toBe(expected)`, own_assertion: true },
-      { test: 'no error line', error: '', own_assertion: false },
+      { test: 'caught', file: 'a.test.ts', error: 'boom', own_assertion: false, in_target: false },
+      { test: 'own', file: 'a.test.ts', error: `${mark} target expect(received).toBe(expected)`, own_assertion: true, in_target: true },
+      { test: 'no error line', file: 'a.test.ts', error: '', own_assertion: false, in_target: false },
+      { test: 'other', file: 'sub/b.test.ts', error: `${mark} elsewhere expect(received).toBe(expected)`, own_assertion: true, in_target: false },
     ])
   })
 })

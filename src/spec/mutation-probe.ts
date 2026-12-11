@@ -1,8 +1,8 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs'
 import { execFile } from 'child_process'
 import { randomUUID } from 'crypto'
 import { tmpdir } from 'os'
-import { basename, join } from 'path'
+import { basename, join, resolve } from 'path'
 import { promisify } from 'util'
 
 const execFileAsync = promisify(execFile)
@@ -76,39 +76,64 @@ export const DEFAULT_FAILURE_PATTERN = /^\s*(?:error: )?(?:AssertionError\b|expe
 
 /**
  * Source of the Bun preload the probe loads in `bun` mode. It wraps every matcher of `expect(x)`
- * and `expect(x).not` (and through them `.resolves` and `.rejects`) so that a failing expectation's
- * message starts with `mark`. The mark is a fresh nonce for every run and appears nowhere but in
+ * and `expect(x).not` (and through them `.resolves` and `.rejects`, and matchers added later with
+ * `expect.extend`) so that a failed check's message starts with `mark`, then `target` when the
+ * failing expect was called from `target` (by the error's stack) or `elsewhere`. Errors evaluating a
+ * check, such as matcher misuse or an error a custom matcher throws, are left unmarked. The mark is a fresh nonce for every run and appears nowhere but in
  * this file, which lives in a temporary directory that is removed after the run, so a child process
  * the test starts, or text the test prints, cannot produce it unless an `expect` of this test process
  * failed.
  */
-export function bunAssertionPreload(mark: string): string {
+export function bunAssertionPreload(mark: string, target?: string): string {
   return `import { expect } from 'bun:test';
 const mark = ${JSON.stringify(mark)};
-const tag = error => { if (error instanceof Error && !String(error.message).startsWith(mark)) error.message = mark + ' ' + error.message; };
-const seen = new Set();
+const target = ${JSON.stringify(target ?? null)};
+// Only an evaluated expectation that failed is marked: Bun words those \`expect(received)…\`, built-in
+// and custom matchers alike. Misuse (a value without a length, a non-function for toThrow) and an
+// error a custom matcher throws are errors evaluating the check, not a failed check, and stay unmarked.
+// The mark says whether the failing expect was called from the probed file, by the error's own stack.
+const tag = error => {
+  if (!(error instanceof Error)) return;
+  const message = String(error.message);
+  if (message.startsWith(mark) || !message.startsWith('expect(')) return;
+  const where = target !== null && String(error.stack).includes(target) ? 'target' : 'elsewhere';
+  error.message = mark + ' ' + where + ' ' + message;
+};
+const wrapped = Symbol('seal-assert');
 const wrap = proto => {
-  if (!proto || seen.has(proto)) return;
-  seen.add(proto);
+  if (!proto) return;
   for (const key of Object.getOwnPropertyNames(proto)) {
     const d = Object.getOwnPropertyDescriptor(proto, key);
-    if (!d || typeof d.value !== 'function' || key === 'constructor') continue;
+    if (!d || typeof d.value !== 'function' || key === 'constructor' || d.value[wrapped]) continue;
     const matcher = d.value;
-    Object.defineProperty(proto, key, { ...d, value: function (...args) {
+    const value = function (...args) {
       try {
-        const out = matcher.apply(this, args);
+        const out = Reflect.apply(matcher, this, args);
         return out && typeof out.then === 'function' ? out.then(v => v, e => { tag(e); throw e; }) : out;
       } catch (e) { tag(e); throw e; }
-    } });
+    };
+    value[wrapped] = true;
+    Object.defineProperty(proto, key, { ...d, value });
   }
 };
-const probe = expect(0);
-wrap(Object.getPrototypeOf(probe));
-wrap(Object.getPrototypeOf(probe.not));
+const wrapAll = () => { const probe = expect(0); wrap(Object.getPrototypeOf(probe)); wrap(Object.getPrototypeOf(probe.not)); };
+wrapAll();
+// Matchers added by expect.extend are wrapped too, so their failed checks count like built-in ones.
+const extend = expect.extend.bind(expect);
+expect.extend = matchers => { const out = extend(matchers); wrapAll(); return out; };
 `
 }
 
-export interface BunFailure { test: string; error: string; own_assertion: boolean }
+export interface BunFailure {
+  test: string
+  /** The test file Bun names above the failure, as Bun prints it (relative to the run's directory). */
+  file?: string
+  error: string
+  /** The reported error is a marked failed check of this run. */
+  own_assertion: boolean
+  /** ...and the failing expect was called from the probed file, by the error's stack. */
+  in_target: boolean
+}
 
 /**
  * Reads the failed tests of a `bun test` run from its output. Bun prints each failing test's error
@@ -120,19 +145,28 @@ export interface BunFailure { test: string; error: string; own_assertion: boolea
 export function bunFailures(output: string, mark: string): BunFailure[] {
   const failures: BunFailure[] = []
   let lastError: string | undefined
+  let file: string | undefined
   for (const raw of stripAnsi(output).split('\n')) {
     const line = raw.replace(/\r$/, '')
+    // Bun names each test file on a line of its own before that file's results.
+    const header = /^(\S+\.(?:test|spec|_test|_spec)\.[cm]?[jt]sx?):$/.exec(line) ?? /^(\S+\.[cm]?[jt]sx?):$/.exec(line)
+    if (header) { file = header[1]; lastError = undefined; continue }
     if (line.startsWith('error: ')) { lastError = line.slice('error: '.length); continue }
     const result = /^\((pass|fail|skip|todo)\) (.*?)(?: \[[\d.]+m?s\])?$/.exec(line)
     if (!result) continue
     if (result[1] === 'fail') {
       const error = lastError ?? ''
-      failures.push({ test: result[2], error, own_assertion: error.startsWith(`${mark} `) })
+      failures.push({
+        test: result[2], ...(file !== undefined ? { file } : {}), error,
+        own_assertion: error.startsWith(`${mark} `), in_target: error.startsWith(`${mark} target `),
+      })
     }
     lastError = undefined
   }
   return failures
 }
+
+const realpathOr = (p: string) => { try { return realpathSync(p) } catch { return p } }
 
 const isBunTest = (cmd: string, args: string[]) => /^bun(?:\.exe)?$/i.test(basename(cmd)) && args[0] === 'test'
 
@@ -238,13 +272,16 @@ export async function checkTestPinsBehavior(opts: MutationProbeOpts): Promise<Mu
     return { skipped: true, reason: 'no mutation operators applied to this test source' }
   }
 
+  // The probed file as Bun names it in stacks (its real path) and above its results (relative to workdir).
+  const targetPath = realpathOr(resolve(workdir, test_file))
+  const isTarget = (file: string | undefined) => file !== undefined && realpathOr(resolve(workdir, file)) === targetPath
   // In bun mode every run gets its own preload and nonce, in a directory removed right after it.
   const run = async (): Promise<RunResult & { mark?: string }> => {
     if (!bunMode) return runTest(workdir, cmd, args)
     const temp = mkdtempSync(join(tmpdir(), 'seal-assert-'))
     const mark = `SEAL-ASSERT-${randomUUID()}`
     const preload = join(temp, 'seal-assert-preload.js')
-    writeFileSync(preload, bunAssertionPreload(mark), 'utf-8')
+    writeFileSync(preload, bunAssertionPreload(mark, targetPath), 'utf-8')
     try {
       return { ...(await runTest(workdir, cmd, [args[0], '--preload', preload, ...args.slice(1)])), mark }
     } finally {
@@ -286,9 +323,12 @@ export async function checkTestPinsBehavior(opts: MutationProbeOpts): Promise<Mu
     // A failing run is a kill only if it looks like a failed assertion. A missing tool, a crash
     // or a mutation that breaks the syntax also exits nonzero; such runs are not counted.
     if (bunMode) {
-      // A kill needs a failed test whose own reported error is a marked failure of its own expect.
+      // A kill needs a failed test of the probed file, by Bun's file line and by the failing expect's
+      // stack, whose own reported error is a marked failed check. A marked failure anywhere else in a
+      // run of several files does not credit this file.
       const failed = probe.exit_code === 1 ? bunFailures(probe.output, probe.mark!) : []
-      if (failed.some(f => f.own_assertion)) kills++
+      if (failed.some(f => f.own_assertion && f.in_target && isTarget(f.file))) kills++
+      else if (failed.some(f => f.own_assertion)) unproven.push(`exit ${probe.exit_code}, a failed check came only from another test file`)
       else unproven.push(failed.length > 0 ? `exit ${probe.exit_code}, no failed test failed on its own assertion` : `exit ${probe.exit_code}`)
       continue
     }
