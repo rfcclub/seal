@@ -1,6 +1,7 @@
 import type { AdjudicationReport } from './engine/adjudicator.js'
 import type { ExecutionEvidenceReport } from './execution-evidence/contract.js'
 import type { SemanticReport } from './semantic/obligations.js'
+import type { ExperimentEvidenceReport } from './evolution/experiment.js'
 import type { TestReportInput } from './reports/test-reports.js'
 export type ArtifactType = 'llm_response' | 'code_diff' | 'test_plan' | 'design' | 'migration' | 'plan_review'
 export type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'
@@ -224,6 +225,8 @@ export interface SealVerdict {
   execution_evidence?: ExecutionEvidenceReport
   /** Issue #21: candidate obligations from the optional semantic reviewer and how each was resolved. */
   semantic_review?: SemanticReport
+  /** Issue #24: the held-out comparison of a self-improvement candidate against its baseline. */
+  experiment_evidence?: ExperimentEvidenceReport
 }
 
 export interface SealExtension {
