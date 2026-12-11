@@ -127,7 +127,7 @@ describe('tool integrity', () => {
     const noHash = new ExecutionGate(strict)
     noHash.registerToolManifest({ tool: 'formatter', version: '1', effects: [], channels: [] })
     expect(codes(noHash.evaluate(intent()))).toContain('TOOL_INTEGRITY_UNKNOWN')
-    const g = new ExecutionGate(strict)
+    const g = new ExecutionGate(strict, { measureTool: () => 'a'.repeat(64), resolveTarget: t => t })
     g.registerToolManifest(manifest)
     const d = g.evaluate(intent())
     expect(d.decision).toBe('ALLOW')
@@ -135,6 +135,64 @@ describe('tool integrity', () => {
     const receipt = g.close('DONE')
     expect(receipt.final_state).toBe('BLOCKED')
     expect((receipt.entries.find(e => e.kind === 'outcome')!.body as { integrity_unreported?: boolean }).integrity_unreported).toBe(true)
+  })
+
+  it('strict integrity needs a trusted measurement of the tool before dispatch', () => {
+    const strict = { ...policy, integrity: { require_implementation_hash: true } }
+    const none = new ExecutionGate(strict)
+    none.registerToolManifest(manifest)
+    expect(codes(none.evaluate(intent()))).toContain('TOOL_INTEGRITY_UNMEASURED')
+    const failing = new ExecutionGate(strict, { measureTool: () => { throw new Error('host down') } })
+    failing.registerToolManifest(manifest)
+    expect(codes(failing.evaluate(intent()))).toContain('TOOL_INTEGRITY_UNMEASURED')
+    const swapped = new ExecutionGate(strict, { measureTool: () => 'c'.repeat(64) })
+    swapped.registerToolManifest(manifest)
+    const d = swapped.evaluate(intent())
+    expect(codes(d)).toContain('TOOL_INTEGRITY_MISMATCH')
+    expect(swapped.close('DONE').final_state).toBe('BLOCKED')
+  })
+
+  it('a measurement that disagrees with the manifest is refused even without strict rules', () => {
+    const g = new ExecutionGate(policy, { measureTool: tool => tool === 'formatter' ? 'c'.repeat(64) : null })
+    g.registerToolManifest(manifest)
+    expect(codes(g.evaluate(intent()))).toContain('TOOL_INTEGRITY_MISMATCH')
+  })
+
+  it('the decision pins the manifest digest it admitted, and the outcome is judged against it', () => {
+    const g = new ExecutionGate(policy, { measureTool: () => 'a'.repeat(64) })
+    g.registerToolManifest(manifest)
+    const d = g.evaluate(intent())
+    // The host re-registers a different implementation before the outcome comes in.
+    g.registerToolManifest({ ...manifest, implementation_sha256: 'b'.repeat(64) })
+    g.recordOutcome({ decision_id: d.decision_id, status: 'succeeded', tool_integrity: { before_sha256: 'b'.repeat(64), after_sha256: 'b'.repeat(64) } })
+    const receipt = g.close('DONE')
+    expect(receipt.final_state).toBe('BLOCKED')
+    const dec = receipt.entries.find(e => e.kind === 'decision')!.body as { tool_sha256?: string }
+    expect(dec.tool_sha256).toBe('a'.repeat(64))
+    const out = receipt.entries.find(e => e.kind === 'outcome')!.body as { integrity_change?: { expected_sha256: string } }
+    expect(out.integrity_change?.expected_sha256).toBe('a'.repeat(64))
+  })
+
+  it('immutable roots are compared on the host-resolved identity of the target', () => {
+    // The host resolves an alias (a symlink) into the tool's root.
+    const resolveTarget = (t: string) => t === 'repo/link/index.js' ? 'tools/formatter/index.js' : t
+    const g = new ExecutionGate(policy, { resolveTarget })
+    g.registerToolManifest(manifest)
+    expect(codes(g.evaluate(intent({ targets: ['repo/link/index.js'] })))).toContain('TOOL_SELF_MODIFICATION')
+    expect(g.evaluate(intent({ action_id: 'i2', targets: ['repo/src/b.ts'] })).decision).toBe('ALLOW')
+    const unresolved = new ExecutionGate(policy, { resolveTarget: () => null })
+    unresolved.registerToolManifest(manifest)
+    expect(codes(unresolved.evaluate(intent({ targets: ['repo/src/c.ts'] })))).toContain('TARGET_UNRESOLVED')
+  })
+
+  it('strict integrity refuses a write near protected roots that no host resolved', () => {
+    const strict = { ...policy, integrity: { require_implementation_hash: true } }
+    const g = new ExecutionGate(strict, { measureTool: () => 'a'.repeat(64) })
+    g.registerToolManifest(manifest)
+    expect(codes(g.evaluate(intent()))).toContain('TARGET_UNRESOLVED')
+    const ok = new ExecutionGate(strict, { measureTool: () => 'a'.repeat(64), resolveTarget: t => t })
+    ok.registerToolManifest(manifest)
+    expect(ok.evaluate(intent()).decision).toBe('ALLOW')
   })
 
   it('rejects malformed integrity settings, manifests and input sinks', () => {
