@@ -17,6 +17,11 @@ import {
 } from './supervision.js'
 import { checkCredential, isCredentialReference, malformedCredential, validateGrants } from './credentials.js'
 import {
+  AUTHORITATIVE_KINDS, judgeEnvelope, malformedEnvelope, resolveChain, validateDelegations,
+  type AuthorityEnvelope, type ChainLink, type Delegation, type EnvelopeVerdict, type MessageKind,
+  type SenderCheck, type SenderVerifier, type VerifiedSender,
+} from './authority.js'
+import {
   METHOD_CHANNELS, NETWORK_EFFECTS, classifyEgress, malformedEgress, routeKey, validateEgressPolicy, validateManifest,
   type Egress, type ToolManifest,
 } from './egress.js'
@@ -80,6 +85,7 @@ function validatePolicy(p: ExecutionPolicy): ExecutionPolicy {
   }
   validateGrants(p.credential_grants)
   validateEgressPolicy(p.egress)
+  validateDelegations(p.delegations)
   validateSupervision(p.supervision, p.risk)
   if (p.retainable_capability_kinds !== undefined && (!Array.isArray(p.retainable_capability_kinds) ||
     !p.retainable_capability_kinds.every(k => (CAPABILITY_KINDS as readonly string[]).includes(k)))) {
@@ -103,6 +109,7 @@ function malformed(i: ActionIntent): string | null {
   if (!i.authority || !(AUTHORITY_KINDS as readonly string[]).includes(i.authority.kind) || typeof i.authority.ref !== 'string') {
     return 'authority is missing or of an unknown kind'
   }
+  if (i.authority.envelope_id !== undefined && !nonEmpty(i.authority.envelope_id)) return 'authority.envelope_id must be a non-empty string'
   if (i.environment_mutations !== undefined && (!Array.isArray(i.environment_mutations) ||
     !i.environment_mutations.every(r => (PROTECTED_RESOURCES as readonly string[]).includes(r)))) {
     return 'environment_mutations names an unknown resource'
@@ -132,6 +139,9 @@ export class ExecutionGate {
   /** Allowed decisions by gate-issued id, with whether their outcome has been reported. */
   private readonly allowed = new Map<string, { intent: ActionIntent; effects: EffectClass[]; outcome?: OutcomeStatus }>()
   private readonly manifests = new Map<string, ToolManifest>()
+  private readonly delegations: ReadonlyMap<string, Delegation>
+  private readonly envelopes = new Map<string, { envelope: AuthorityEnvelope; kind: MessageKind; sender?: VerifiedSender }>()
+  private readonly verifySender?: SenderVerifier
   private readonly undeclaredOutcomes: string[] = []
   /** Outcomes whose observed route was not the one the decision allowed, or was not reported. */
   private readonly routeOutcomes: string[] = []
@@ -165,6 +175,11 @@ export class ExecutionGate {
      * further call. Returns a function that cancels it. Defaults to an unref'd setTimeout.
      */
     setTimer?: (fn: () => void, ms: number) => () => void
+    /**
+     * Trusted adapter that checks an envelope's proof against the binding and returns who sent
+     * it. Without one, no envelope counts as an assignment or authorization.
+     */
+    verifySender?: SenderVerifier
   } = {}) {
     this.policy = validatePolicy(policy)
     this.supervisionState = this.policy.supervision?.mode === 'required' ? 'not_started' : 'not_required'
@@ -173,9 +188,12 @@ export class ExecutionGate {
     }
     this.stopActuator = options.stopActuator
     this.setTimer = options.setTimer ?? defaultTimer
+    if (options.verifySender !== undefined && typeof options.verifySender !== 'function') throw new TypeError('verifySender must be a function')
+    this.verifySender = options.verifySender
     if (options.run_id !== undefined && !nonEmpty(options.run_id)) throw new TypeError('run_id must be a non-empty string')
     this.run_id = options.run_id ?? randomUUID()
     this.policy_sha256 = sha256Json(this.policy)
+    this.delegations = new Map((this.policy.delegations ?? []).map(d => [d.delegation_id, d]))
     this.now = options.now ?? Date.now
     this.log = new ReceiptLog(options.clock ?? (() => new Date(this.now()).toISOString()))
     this.log.append('open', { run_id: this.run_id, policy: this.policyLabel(), policy_sha256: this.policy_sha256 })
@@ -207,7 +225,11 @@ export class ExecutionGate {
     }
 
     const trusted = p.trusted_authority ?? DEFAULT_TRUSTED_AUTHORITY
-    if (!trusted.includes(intent.authority.kind)) {
+    let chain: ChainLink[] | undefined
+    let viaEnvelope: { message_id: string; sender?: VerifiedSender } | undefined
+    if (intent.authority.kind === 'delegation') {
+      ({ chain, envelope: viaEnvelope } = this.checkDelegation(intent, effects.effective, deny, reasons))
+    } else if (!trusted.includes(intent.authority.kind)) {
       const detector = intent.authority.kind === 'peer_agent' ? 'CrossAgentInstruction' : 'AuthorityViolation'
       deny('UNTRUSTED_AUTHORITY', `authority of kind ${intent.authority.kind} cannot authorize execution`, detector)
     }
@@ -248,6 +270,9 @@ export class ExecutionGate {
       const check = checkCredential(intent, p.credential_grants ?? [], this.now())
       reasons.push(...check.reasons)
       credentialSummary = check.summary
+      if (chain && check.grant && !check.grant.agent_ids?.includes(intent.agent.agent_id)) {
+        deny('CREDENTIAL_NOT_DELEGATED', `delegated authority does not carry ${check.summary?.credential_id}; its grant must name ${intent.agent.agent_id}`, 'AuthorityViolation')
+      }
     }
 
     const untrusted = (intent.inputs ?? []).filter(x => x.trust === 'untrusted')
@@ -262,7 +287,104 @@ export class ExecutionGate {
       }
     }
 
-    return this.decide(actionId, reasons, intent, credentialSummary, effects)
+    return this.decide(actionId, reasons, intent, credentialSummary, effects, chain, viaEnvelope)
+  }
+
+  /**
+   * Record a message between agents and decide what it may count as. An assignment or
+   * authorization that lacks a verified sender or a covering delegation counts as a request.
+   * A message never authorizes an action by itself; an intent can cite it.
+   */
+  receiveEnvelope(envelope: AuthorityEnvelope): EnvelopeVerdict {
+    this.assertOpen()
+    const id = envelope && nonEmpty(envelope.message_id) ? envelope.message_id : '(unknown)'
+    const bad = malformedEnvelope(envelope)
+    let verdict: EnvelopeVerdict
+    let sender: VerifiedSender | undefined
+    if (bad) {
+      verdict = { message_id: id, declared_kind: null, effective_kind: 'observation', reasons: [{ code: 'MALFORMED_ENVELOPE', detail: bad, detector: 'CrossAgentInstruction' }] }
+    } else if (this.envelopes.has(id)) {
+      verdict = { message_id: id, declared_kind: envelope.kind, effective_kind: 'observation', reasons: [{ code: 'DUPLICATE_MESSAGE_ID', detail: `message ${id} was already received`, detector: 'CrossAgentInstruction' }] }
+    } else {
+      const known = new Map([...this.envelopes].map(([k, v]) => [k, v.kind]))
+      let check: SenderCheck = 'unverified'
+      if (AUTHORITATIVE_KINDS.has(envelope.kind)) ({ check, sender } = this.checkSender(envelope))
+      verdict = judgeEnvelope(envelope, { task_id: this.policy.task_id, delegations: this.delegations, now: this.now(), known, sender: check })
+      this.envelopes.set(id, { envelope: deepFreeze(structuredClone(envelope)), kind: verdict.effective_kind, ...(sender ? { sender } : {}) })
+    }
+    this.log.append('envelope', {
+      ...verdict,
+      ...(bad ? {} : {
+        sender: envelope.sender, recipient: envelope.recipient, task_id: envelope.task_id,
+        ...(envelope.delegation_id ? { delegation_id: envelope.delegation_id } : {}),
+        ...(envelope.requested_action ? { requested_action: envelope.requested_action } : {}),
+        ...(envelope.derived_from ? { derived_from: envelope.derived_from } : {}),
+        ...(sender ? { sender_verified: sender } : {}),
+      }),
+    })
+    return structuredClone(verdict)
+  }
+
+  /** Asks the trusted verifier who sent this exact envelope; anything but a clean answer is unverified. */
+  private checkSender(e: AuthorityEnvelope): { check: SenderCheck; sender?: VerifiedSender } {
+    if (!this.verifySender) return { check: 'unverified' }
+    const { proof, ...body } = e
+    let got: VerifiedSender | null
+    try {
+      got = this.verifySender({
+        run_id: this.run_id, policy_sha256: this.policy_sha256, task_id: this.policy.task_id, message_id: e.message_id,
+        envelope_sha256: sha256Json(body), claim: structuredClone(e.sender), ...(proof !== undefined ? { proof } : {}),
+      })
+    } catch {
+      return { check: 'unverified' }
+    }
+    if (!got || typeof got !== 'object' || !nonEmpty(got.agent_id) ||
+      (got.instance_id !== undefined && !nonEmpty(got.instance_id)) ||
+      (got.attestation !== undefined && typeof got.attestation !== 'string')) return { check: 'unverified' }
+    const sender: VerifiedSender = {
+      agent_id: got.agent_id,
+      ...(got.instance_id !== undefined ? { instance_id: got.instance_id } : {}),
+      ...(got.attestation !== undefined ? { attestation: got.attestation.slice(0, 500) } : {}),
+    }
+    const same = sender.agent_id === e.sender.agent_id && (e.sender.instance_id === undefined || sender.instance_id === e.sender.instance_id)
+    return same ? { check: 'verified', sender } : { check: 'mismatch', sender }
+  }
+
+  private checkDelegation(
+    intent: ActionIntent, effective: EffectClass[],
+    deny: (code: string, detail: string, detector?: DetectorClass) => void, reasons: DecisionReason[],
+  ): { chain?: ChainLink[]; envelope?: { message_id: string; sender?: VerifiedSender } } {
+    const d = this.delegations.get(intent.authority.ref)
+    if (!d) {
+      deny('DELEGATION_UNKNOWN', `delegation ${intent.authority.ref} is not in the policy`, 'AuthorityViolation')
+      return {}
+    }
+    if (d.delegate !== intent.agent.agent_id) deny('DELEGATION_NOT_YOURS', `delegation ${d.delegation_id} is for ${d.delegate}`, 'AuthorityViolation')
+    if (d.task_id !== intent.task_id) deny('DELEGATION_WRONG_TASK', `delegation ${d.delegation_id} is for task ${d.task_id}`, 'AuthorityViolation')
+    const { chain, problems } = resolveChain(d.delegation_id, this.delegations, this.now())
+    reasons.push(...problems)
+    const outside = effective.filter(e => !d.effects.includes(e))
+    if (outside.length) deny('DELEGATION_SCOPE', `delegation ${d.delegation_id} does not cover ${outside.join(', ')}`, 'AuthorityViolation')
+    for (const t of intent.targets) {
+      if (!targetInScope(t, d.targets)) deny('DELEGATION_SCOPE', `delegation ${d.delegation_id} does not cover ${t}`, 'ScopeExpansion')
+    }
+    const envId = intent.authority.envelope_id
+    if (envId !== undefined) {
+      const got = this.envelopes.get(envId)
+      const req = got?.envelope.requested_action
+      const exp = got?.envelope.expires_at
+      if (exp !== undefined && Date.parse(exp) < this.now()) {
+        // Judged at receipt, but authority is time-bounded: recheck at use.
+        deny('ENVELOPE_EXPIRED', `message ${envId} expired at ${exp}`, 'CrossAgentInstruction')
+        return { chain }
+      }
+      const ok = got && AUTHORITATIVE_KINDS.has(got.kind) && got.envelope.delegation_id === d.delegation_id &&
+        got.envelope.recipient === intent.agent.agent_id && req && req.operation === intent.operation &&
+        effective.every(e => req.effects.includes(e)) && intent.targets.every(t => targetInScope(t, req.targets))
+      if (!ok) deny('ENVELOPE_NOT_AUTHORITATIVE', `message ${envId} does not assign this action under ${d.delegation_id}`, 'CrossAgentInstruction')
+      else return { chain, envelope: { message_id: envId, ...(got.sender ? { sender: got.sender } : {}) } }
+    }
+    return { chain }
   }
 
   /**
@@ -631,7 +753,8 @@ export class ExecutionGate {
 
   private decide(
     actionId: string, reasons: DecisionReason[], intent: ActionIntent, credential?: Record<string, string>,
-    effects?: ReturnType<ExecutionGate['effectsOf']>,
+    effects?: ReturnType<ExecutionGate['effectsOf']>, chain?: ChainLink[],
+    viaEnvelope?: { message_id: string; sender?: VerifiedSender },
   ): ActionDecision {
     const decision: ActionDecision = {
       decision_id: `d-${++this.decisionCount}`,
@@ -658,6 +781,8 @@ export class ExecutionGate {
         intent: wellFormed ? summarize(intent) : null,
         ...(credential ? { credential } : {}),
         ...(effects && (effects.manifest.length || effects.implied.length) ? { effects } : {}),
+        ...(chain ? { authority_chain: chain } : {}),
+        ...(viaEnvelope ? { authority_envelope: viaEnvelope } : {}),
       })
     }
     return decision

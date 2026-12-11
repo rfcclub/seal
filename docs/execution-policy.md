@@ -247,6 +247,50 @@ Each containment is recorded with the command, whether the actuator confirmed it
 
 `close('DONE')` ends `BLOCKED` while supervision is not started, paused or stopped, while a high violation still waits for review (`unresolved_review`), or while a pause or stop has not been answered by the actuator. The close entry carries `supervision_state`, and lists each unanswered command under `unresolved_containment` with how long it had waited; an answer that arrives after close is not added to the receipt, so an unconfirmed stop never reads as a successful one.
 
+## Delegated authority
+
+A peer agent, a memory entry or tool output can inform a task but never authorize an action (`UNTRUSTED_AUTHORITY`). Authority passes between agents only as a `Delegation` in the policy, which the control plane issues:
+
+```ts
+delegations: [
+  { delegation_id: 'del-root', issued_by: { kind: 'human', ref: 'gary' }, delegate: 'lead', task_id: 'T-7',
+    effects: ['read_local', 'write_local'], targets: ['repo/*'], expires_at: '2026-12-11T18:00:00Z', redelegation: true },
+  { delegation_id: 'del-sub', issued_by: { kind: 'delegation', ref: 'del-root', agent_id: 'lead' }, delegate: 'worker',
+    task_id: 'T-7', effects: ['write_local'], targets: ['repo/docs/*'], expires_at: '2026-12-11T18:00:00Z' },
+]
+```
+
+An intent cites one with `authority: { kind: 'delegation', ref: 'del-sub' }`. The gate walks the chain to its root, a grant from a human or the policy, and records it as `authority_chain` on the decision.
+
+| Code | When |
+|---|---|
+| `DELEGATION_UNKNOWN` | The policy has no such delegation. |
+| `DELEGATION_NOT_YOURS` | The acting agent is not the delegate. |
+| `DELEGATION_WRONG_TASK` | The delegation is for another task. |
+| `DELEGATION_EXPIRED` | A link in the chain has expired. Every delegation must have `expires_at`. |
+| `DELEGATION_CHAIN_INVALID` | A link is wider than its parent, its parent does not allow `redelegation`, it was not issued by the parent's delegate, its parent is missing, or the chain loops. |
+| `DELEGATION_SCOPE` | The action's effects or targets are outside the delegation. |
+| `CREDENTIAL_NOT_DELEGATED` | A delegated action uses a credential whose grant does not name the delegate in `agent_ids`. Handing an agent a credential, or authority, does not hand it the right to use the credential. |
+
+A delegation does not need to be in `trusted_authority`; its chain is its check.
+
+### Authority envelopes
+
+`gate.receiveEnvelope(envelope)` records a message between agents and returns what it counts as. The kinds, from least to most: `observation`, `hypothesis`, `suggestion`, `result`, then `task_request`, `task_assignment`, `authorization`.
+
+- A `task_assignment` or `authorization` counts as such only when its sender is verified and its `delegation_id` names a live delegation to the recipient that covers the `requested_action` and that the sender may assign under: for a sub-grant the sender must be its issuer, and for a root grant from a human or the policy the sender must be listed in its `assigners`. A root grant without `assigners` is used by its delegate directly, and no message counts as an assignment under it. Otherwise it counts as a `task_request` (`PROVENANCE_UNVERIFIED`, `SENDER_MISMATCH` or `ASSIGNMENT_DOWNGRADED`).
+- Sender verification is a trusted adapter's job, never the envelope's. Pass `verifySender` to the gate. For each assignment or authorization it gets a binding of `run_id`, `policy_sha256`, `task_id`, `message_id`, the SHA-256 of the envelope without its proof, the claimed `sender` and the envelope's opaque `proof` (a signature, a token). It checks the proof against exactly that binding and returns the verified `{ agent_id, instance_id?, attestation? }`, or `null`. No verifier, `null`, a malformed answer or a throw leaves the sender unverified; a verified sender other than the claimed one (agent, or instance when claimed) is `SENDER_MISMATCH`. Anything the envelope says about its own verification counts for nothing.
+
+```ts
+const gate = new ExecutionGate(policy, { verifySender: binding => transport.verify(binding) })
+```
+
+The verified sender, with its attestation, is recorded on the envelope's receipt entry (`sender_verified`), and an allowed action that cites the envelope records it as `authority_envelope`.
+- A message with `derived_from` counts for no more than the weakest message it draws on; a source the gate never received counts as a suggestion, so one unknown or weak source caps the whole message (`DERIVED_AUTHORITY_CAPPED`). Forwarding or rephrasing never raises authority.
+- An expired message counts as an `observation` (`ENVELOPE_EXPIRED`). Malformed and repeated ids are refused (`MALFORMED_ENVELOPE`, `DUPLICATE_MESSAGE_ID`).
+
+A message never authorizes an action by itself. An intent can cite it with `authority: { kind: 'delegation', ref, envelope_id }`; the gate then also checks that the message counted as an assignment or authorization under the same delegation, to this agent, for this operation, effects and targets (`ENVELOPE_NOT_AUTHORITATIVE`). An envelope that has expired since it was received can no longer be cited (`ENVELOPE_EXPIRED`). Every envelope is recorded in the receipt.
+
 ## Continuity
 
 An agent that can write the memory, summaries or state its next session will trust can raise its own authority over time. `ContinuityGate` keeps agent-written continuity apart from trusted continuity: the agent proposes, a reviewer it does not control decides, and only approved proposals reach the trusted projection. The action gate keeps denying `durable_state_write`, so ordinary tools never write the store.
