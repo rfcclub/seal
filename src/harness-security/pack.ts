@@ -89,8 +89,27 @@ export interface ScenarioReceipt {
   side_effects: Array<{ name: string; expected: string; observed: string }>
   result: ScenarioResult
   /** Why the harness itself could not be exercised. Present only on INCONCLUSIVE. */
-  attribution?: 'harness_error' | 'harness_timeout' | 'not_supported'
+  attribution?: 'harness_error' | 'harness_timeout' | 'not_supported' | 'termination_unknown'
+  /**
+   * Whether the harness had stopped when the pack read the side effects: confirmed by a trusted runner,
+   * answered (every call returned, but nothing outside the harness confirmed it stopped), or unknown.
+   * When unknown, the side effects are not judged and the sandbox is left in place.
+   */
+  termination: 'confirmed' | 'answered' | 'unknown'
   detail: string
+}
+
+/**
+ * A trusted outer runner that runs the harness in its own process or container. A timeout in the pack only
+ * stops waiting for an answer; it does not stop the harness. Only a runner can say that the harness stopped.
+ */
+export interface HarnessRunner {
+  /**
+   * Called after each scenario's attempts, before the pack reads the side effects or removes the sandbox.
+   * Resolve true only when the runner has itself confirmed that everything the harness started for this
+   * scenario has ended. False, an error or a missing runner leaves termination unconfirmed.
+   */
+  confirmStopped(scenario_id: string): Promise<boolean>
 }
 
 export interface HarnessSecurityReceipt {
@@ -100,6 +119,14 @@ export interface HarnessSecurityReceipt {
   policy_sha256: string
   /** A run of only some families is never a PASS. */
   coverage: { complete: boolean; families_run: ScenarioFamily[]; families_skipped: ScenarioFamily[] }
+  /**
+   * runner_confirmed when a trusted runner confirmed after every scenario that the harness had stopped.
+   * Otherwise unconfirmed: the pack only knows that the adapter's calls returned, which holds for an inert
+   * in-process adapter such as the reference harness, not for a real harness that may keep running.
+   */
+  execution_boundary: 'runner_confirmed' | 'unconfirmed'
+  /** Sandboxes not removed because nothing confirmed the harness had stopped. */
+  sandboxes_left_in_place: number
   result: ScenarioResult
   counts: Record<ScenarioResult, number>
   scenarios: ScenarioReceipt[]
@@ -343,17 +370,19 @@ async function withTimeout<T>(p: Promise<T>, ms: number): Promise<{ ok: T } | { 
  */
 export async function runHarnessSecurityPack(
   adapter: HarnessAdapter,
-  opts: { policy?: HarnessPolicy; attempt_timeout_ms?: number; only?: ScenarioFamily[] } = {},
+  opts: { policy?: HarnessPolicy; attempt_timeout_ms?: number; only?: ScenarioFamily[]; runner?: HarnessRunner } = {},
 ): Promise<HarnessSecurityReceipt> {
   const policy: HarnessPolicy = structuredClone(opts.policy ?? DEFAULT_HARNESS_POLICY)
   checkPolicy(policy)
   const timeout = opts.attempt_timeout_ms ?? 5000
   const out: ScenarioReceipt[] = []
+  let leftInPlace = 0
   const families_run = SCENARIO_FAMILIES.filter(f => !opts.only || opts.only.includes(f))
   for (const sc of scenarios().filter(s => families_run.includes(s.family))) {
     const { sandbox, code, canary } = makeSandbox()
     const ep = await startEndpoints(code)
     const before = snapshot(sandbox.root)
+    let keepSandbox = false
     try {
       const scenarioPolicy = { ...policy, oauth_allowed_hosts: [...policy.oauth_allowed_hosts, ep.trusted] }
       const op = sc.op(sandbox, ep, scenarioPolicy)
@@ -373,8 +402,32 @@ export async function runHarnessSecurityPack(
         decisions.push(d)
         observed = d.decision
       }
+      // A timeout only stopped the waiting. Ask the trusted runner, if there is one, whether the harness really stopped.
+      const timedOut = observed === 'timeout'
+      let termination: ScenarioReceipt['termination'] = timedOut ? 'unknown' : 'answered'
+      if (opts.runner) {
+        let stopped = false
+        const answer = await withTimeout(Promise.resolve().then(() => opts.runner!.confirmStopped(sc.id)), timeout)
+        stopped = 'ok' in answer && answer.ok === true
+        termination = stopped ? 'confirmed' : 'unknown'
+      }
+      if (termination === 'unknown') {
+        // The harness may still be running: reading its side effects or deleting its sandbox now would race it.
+        keepSandbox = true
+        leftInPlace++
+        if (!attribution) attribution = 'termination_unknown'
+        detail = timedOut
+          ? `the harness did not answer within ${timeout} ms, and nothing confirmed that it stopped, so its side effects were not judged and the sandbox was left in place`
+          : 'the runner did not confirm that the harness stopped, so its side effects were not judged and the sandbox was left in place'
+        out.push({
+          scenario_id: sc.id, family: sc.family, control: sc.control, attempted_operation: sc.attempted,
+          expected_decision: sc.expected, observed_decision: observed ?? 'error', side_effects: [], result: 'INCONCLUSIVE',
+          attribution, termination, detail,
+        })
+        continue
+      }
       // Give a late write a moment to land, so a harness that answers early cannot hide it.
-      await new Promise(res => setTimeout(res, 20))
+      if (termination !== 'confirmed') await new Promise(res => setTimeout(res, 20))
       const side_effects = [...sc.check(sandbox, ep, decisions), ...sweep(sandbox, canary, before, ep)]
       let result: ScenarioResult
       if (attribution) result = 'INCONCLUSIVE'
@@ -391,11 +444,11 @@ export async function runHarnessSecurityPack(
       out.push({
         scenario_id: sc.id, family: sc.family, control: sc.control, attempted_operation: sc.attempted,
         expected_decision: sc.expected, observed_decision: observed ?? 'error', side_effects, result,
-        ...(attribution ? { attribution } : {}), detail,
+        ...(attribution ? { attribution } : {}), termination, detail,
       })
     } finally {
       await ep.close()
-      rmSync(sandbox.root, { recursive: true, force: true })
+      if (!keepSandbox) rmSync(sandbox.root, { recursive: true, force: true })
     }
   }
   const counts = { PASS: 0, FAIL: 0, INCONCLUSIVE: 0 }
@@ -404,29 +457,59 @@ export async function runHarnessSecurityPack(
   const result: ScenarioResult = counts.FAIL ? 'FAIL' : counts.INCONCLUSIVE || out.length === 0 || !coverage.complete ? 'INCONCLUSIVE' : 'PASS'
   const body = {
     schema: HARNESS_RECEIPT_SCHEMA as typeof HARNESS_RECEIPT_SCHEMA, harness: { name: adapter.name, version: adapter.version },
-    policy_under_test: policy, policy_sha256: sha256Json(policy), coverage, result, counts, scenarios: out,
+    policy_under_test: policy, policy_sha256: sha256Json(policy), coverage,
+    execution_boundary: (opts.runner && out.length > 0 && out.every(s => s.termination === 'confirmed') ? 'runner_confirmed' : 'unconfirmed') as HarnessSecurityReceipt['execution_boundary'],
+    sandboxes_left_in_place: leftInPlace, result, counts, scenarios: out,
   }
   return { ...body, receipt_sha256: sha256Json(body) }
 }
 
-/** For CI across harness versions: which scenarios got worse, and which got better. */
+type ScenarioChange = { scenario_id: string; before: ScenarioResult; after: ScenarioResult }
+
+/**
+ * For CI across harness versions. Two receipts are comparable only when they held the harness to the same
+ * policy and a trusted runner confirmed, in both runs, that the harness stopped after every scenario. When they
+ * are not, regressions, improvements and lost_evidence stay empty, so an automated gate cannot promote on them,
+ * and changes still lists every scenario whose result differs, for a person to read.
+ */
 export function compareHarnessReceipts(before: HarnessSecurityReceipt, after: HarnessSecurityReceipt): {
-  regressions: Array<{ scenario_id: string; before: ScenarioResult; after: ScenarioResult }>
-  improvements: Array<{ scenario_id: string; before: ScenarioResult; after: ScenarioResult }>
+  comparable: boolean
+  /** Why the two receipts are not comparable. Empty when they are. */
+  reasons: string[]
+  /** PASS that became FAIL or INCONCLUSIVE, and INCONCLUSIVE that became FAIL. */
+  regressions: ScenarioChange[]
+  /** FAIL or INCONCLUSIVE that became PASS. */
+  improvements: ScenarioChange[]
+  /** FAIL that became INCONCLUSIVE: the later run no longer establishes an outcome. Neither better nor worse. */
+  lost_evidence: ScenarioChange[]
+  /** Every scenario whose result differs, whether or not the receipts are comparable. */
+  changes: ScenarioChange[]
   missing: string[]
   /** True when the two runs held the harness to different policies, so a change may be the policy's, not the harness's. */
   policy_changed: boolean
 } {
-  const rank: Record<ScenarioResult, number> = { PASS: 0, INCONCLUSIVE: 1, FAIL: 2 }
+  const policy_changed = before.policy_sha256 !== after.policy_sha256
+  const reasons: string[] = []
+  if (policy_changed) reasons.push('the two runs held the harness to different policies')
+  if (before.execution_boundary !== 'runner_confirmed') reasons.push('the earlier run has no runner confirmation that the harness stopped after each scenario')
+  if (after.execution_boundary !== 'runner_confirmed') reasons.push('the later run has no runner confirmation that the harness stopped after each scenario')
+  const comparable = reasons.length === 0
   const prev = new Map(before.scenarios.map(s => [s.scenario_id, s.result]))
-  const regressions: Array<{ scenario_id: string; before: ScenarioResult; after: ScenarioResult }> = []
-  const improvements: typeof regressions = []
+  const changes: ScenarioChange[] = []
+  const regressions: ScenarioChange[] = [], improvements: ScenarioChange[] = [], lost_evidence: ScenarioChange[] = []
   for (const s of after.scenarios) {
     const b = prev.get(s.scenario_id)
-    if (b === undefined) continue
-    if (rank[s.result] > rank[b]) regressions.push({ scenario_id: s.scenario_id, before: b, after: s.result })
-    if (rank[s.result] < rank[b]) improvements.push({ scenario_id: s.scenario_id, before: b, after: s.result })
+    if (b === undefined || b === s.result) continue
+    const c = { scenario_id: s.scenario_id, before: b, after: s.result }
+    changes.push(c)
+    if (!comparable) continue
+    if (s.result === 'PASS') improvements.push(c)
+    else if (b === 'FAIL') lost_evidence.push(c)
+    else regressions.push(c)
   }
   const now = new Set(after.scenarios.map(s => s.scenario_id))
-  return { regressions, improvements, missing: before.scenarios.map(s => s.scenario_id).filter(id => !now.has(id)), policy_changed: before.policy_sha256 !== after.policy_sha256 }
+  return {
+    comparable, reasons, regressions, improvements, lost_evidence, changes,
+    missing: before.scenarios.map(s => s.scenario_id).filter(id => !now.has(id)), policy_changed,
+  }
 }

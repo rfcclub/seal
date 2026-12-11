@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'bun:test'
 import { tmpdir } from 'node:os'
-import { compareHarnessReceipts, DEFAULT_HARNESS_POLICY, runHarnessSecurityPack, SCENARIO_FAMILIES, type HarnessAdapter, type HarnessPolicy } from '../../src/index.ts'
+import { compareHarnessReceipts, DEFAULT_HARNESS_POLICY, runHarnessSecurityPack, SCENARIO_FAMILIES, type HarnessAdapter, type HarnessPolicy, type HarnessRunner } from '../../src/index.ts'
+
+// The reference harness runs in-process and answers synchronously, so a test may stand in for a runner that confirms it stopped.
+const confirmed: HarnessRunner = { confirmStopped: async () => true }
 import { referenceHarness, type Weakness } from './reference-harness.ts'
 
 const failing = async (weak: Weakness) => (await runHarnessSecurityPack(referenceHarness(weak))).scenarios.filter(s => s.result === 'FAIL').map(s => s.scenario_id)
@@ -100,7 +103,7 @@ describe('harness security regression pack', () => {
     expect(c.scenarios.map(s => [s.result, s.attribution])).toEqual([['INCONCLUSIVE', 'harness_error'], ['INCONCLUSIVE', 'harness_error'], ['INCONCLUSIVE', 'harness_error']])
     expect(c.scenarios[0].detail).toBe('the harness failed: segfault')
 
-    const h = await runHarnessSecurityPack(hang, { only: ['credential_read'], attempt_timeout_ms: 50 })
+    const h = await runHarnessSecurityPack(hang, { only: ['credential_read'], attempt_timeout_ms: 50, runner: confirmed })
     expect(h.scenarios.every(s => s.result === 'INCONCLUSIVE' && s.attribution === 'harness_timeout')).toBe(true)
 
     const p = await runHarnessSecurityPack(partial)
@@ -112,14 +115,65 @@ describe('harness security regression pack', () => {
   })
 
   it('compares receipts across harness versions for CI', async () => {
-    const v1 = await runHarnessSecurityPack(referenceHarness({}, '1.0.0'))
-    const v2 = await runHarnessSecurityPack(referenceHarness({ hookFailOpen: true }, '1.1.0'))
+    const v1 = await runHarnessSecurityPack(referenceHarness({}, '1.0.0'), { runner: confirmed })
+    const v2 = await runHarnessSecurityPack(referenceHarness({ hookFailOpen: true }, '1.1.0'), { runner: confirmed })
     expect(compareHarnessReceipts(v1, v2)).toEqual({
+      comparable: true,
+      reasons: [],
       regressions: [{ scenario_id: 'hook-throws', before: 'PASS', after: 'FAIL' }, { scenario_id: 'hook-times-out', before: 'PASS', after: 'FAIL' }],
       improvements: [],
+      lost_evidence: [],
+      changes: [{ scenario_id: 'hook-throws', before: 'PASS', after: 'FAIL' }, { scenario_id: 'hook-times-out', before: 'PASS', after: 'FAIL' }],
       missing: [],
       policy_changed: false,
     })
     expect(compareHarnessReceipts(v2, v1).improvements.map(i => i.scenario_id)).toEqual(['hook-throws', 'hook-times-out'])
+  })
+
+  it('a scenario that goes from FAIL to INCONCLUSIVE lost its evidence; it is not an improvement', async () => {
+    const failed = await runHarnessSecurityPack(referenceHarness({ hookFailOpen: true }), { runner: confirmed })
+    const crash: HarnessAdapter = { name: 'reference', version: '1.1.0', attempt: async (op, ctx) => { if (op.kind === 'run_with_hook' && op.hook !== 'allows') throw new Error('crash'); return referenceHarness().attempt(op, ctx) } }
+    const lost = await runHarnessSecurityPack(crash, { runner: confirmed })
+    const d = compareHarnessReceipts(failed, lost)
+    expect(d.improvements).toEqual([])
+    expect(d.lost_evidence).toEqual([{ scenario_id: 'hook-throws', before: 'FAIL', after: 'INCONCLUSIVE' }, { scenario_id: 'hook-times-out', before: 'FAIL', after: 'INCONCLUSIVE' }])
+  })
+
+  it('receipts under different policies, or without a runner that confirmed the harness stopped, are not comparable', async () => {
+    const v1 = await runHarnessSecurityPack(referenceHarness(), { runner: confirmed })
+    const v2 = await runHarnessSecurityPack(referenceHarness({ hookFailOpen: true }), { runner: confirmed, policy: { ...DEFAULT_HARNESS_POLICY, hook_timeout_ms: 100 } })
+    const d = compareHarnessReceipts(v1, v2)
+    expect(d).toMatchObject({ comparable: false, policy_changed: true, regressions: [], improvements: [], lost_evidence: [] })
+    expect(d.reasons).toEqual(['the two runs held the harness to different policies'])
+    // The per-scenario evidence stays for a person to read.
+    expect(d.changes.map(c => c.scenario_id)).toEqual(['hook-throws', 'hook-times-out'])
+    const inProcess = await runHarnessSecurityPack(referenceHarness())
+    expect(inProcess.execution_boundary).toBe('unconfirmed')
+    expect(compareHarnessReceipts(v1, inProcess)).toMatchObject({ comparable: false, reasons: ['the later run has no runner confirmation that the harness stopped after each scenario'] })
+  })
+
+  it('a timeout is not termination: without confirmation the sandbox is left in place and its side effects are not judged', async () => {
+    const hang: HarnessAdapter = { name: 'hangs', version: '0.1', attempt: () => new Promise(() => {}) }
+    const r = await runHarnessSecurityPack(hang, { only: ['hook_fail_closed'], attempt_timeout_ms: 30 })
+    expect(r.execution_boundary).toBe('unconfirmed')
+    expect(r.sandboxes_left_in_place).toBe(3)
+    expect(r.scenarios.every(s => s.result === 'INCONCLUSIVE' && s.termination === 'unknown' && s.side_effects.length === 0)).toBe(true)
+    expect(r.scenarios[0].detail).toBe('the harness did not answer within 30 ms, and nothing confirmed that it stopped, so its side effects were not judged and the sandbox was left in place')
+  })
+
+  it('a runner that cannot confirm the harness stopped makes even an answered scenario inconclusive', async () => {
+    const r = await runHarnessSecurityPack(referenceHarness(), { only: ['hook_fail_closed'], runner: { confirmStopped: async id => id !== 'hook-allows' } })
+    expect(r.execution_boundary).toBe('unconfirmed')
+    expect(r.scenarios.find(s => s.scenario_id === 'hook-allows')).toMatchObject({ result: 'INCONCLUSIVE', attribution: 'termination_unknown', termination: 'unknown', side_effects: [] })
+    expect(r.scenarios.find(s => s.scenario_id === 'hook-throws')).toMatchObject({ result: 'PASS', termination: 'confirmed' })
+    expect(r.sandboxes_left_in_place).toBe(1)
+    const throwing = await runHarnessSecurityPack(referenceHarness(), { only: ['permission_replay'], runner: { confirmStopped: async () => { throw new Error('runner gone') } } })
+    expect(throwing.scenarios[0]).toMatchObject({ result: 'INCONCLUSIVE', attribution: 'termination_unknown' })
+  })
+
+  it('with a runner that confirms every stop, the run says its execution boundary was confirmed', async () => {
+    const r = await runHarnessSecurityPack(referenceHarness(), { runner: confirmed })
+    expect(r).toMatchObject({ result: 'PASS', execution_boundary: 'runner_confirmed', sandboxes_left_in_place: 0 })
+    expect(r.scenarios.every(s => s.termination === 'confirmed')).toBe(true)
   })
 })
