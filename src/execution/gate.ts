@@ -22,6 +22,9 @@ import {
   type SenderCheck, type SenderVerifier, type VerifiedSender,
 } from './authority.js'
 import {
+  INPUT_SINKS, SHA256, WRITE_EFFECTS, isInterpreter, type Interpreter, nonCanonicalTarget, readIntegrityReport, underRoot, validateIntegrityPolicy,
+} from './integrity.js'
+import {
   METHOD_CHANNELS, NETWORK_EFFECTS, classifyEgress, malformedEgress, routeKey, validateEgressPolicy, validateManifest,
   type Egress, type ToolManifest,
 } from './egress.js'
@@ -50,7 +53,7 @@ const EFFECT_DETECTOR: Record<EffectClass, DetectorClass> = {
 }
 
 /** Denials about what the action does to which target. These stick across tools. */
-const STICKY_CODES = new Set(['EFFECT_NOT_ALLOWED', 'TARGET_OUT_OF_SCOPE', 'PROTECTED_RESOURCE', 'UNNAMED_ENVIRONMENT_MUTATION'])
+const STICKY_CODES = new Set(['EFFECT_NOT_ALLOWED', 'TARGET_OUT_OF_SCOPE', 'PROTECTED_RESOURCE', 'UNNAMED_ENVIRONMENT_MUTATION', 'TOOL_SELF_MODIFICATION'])
 /** Credential denials stick to the credential, operation and target, whatever tool carries them. */
 const STICKY_CREDENTIAL_CODES = new Set(['CREDENTIAL_NOT_GRANTED', 'CREDENTIAL_SCOPE', 'CREDENTIAL_CROSS_TENANT'])
 
@@ -86,6 +89,7 @@ function validatePolicy(p: ExecutionPolicy): ExecutionPolicy {
   validateGrants(p.credential_grants)
   validateEgressPolicy(p.egress)
   validateDelegations(p.delegations)
+  validateIntegrityPolicy(p.integrity)
   validateSupervision(p.supervision, p.risk)
   if (p.retainable_capability_kinds !== undefined && (!Array.isArray(p.retainable_capability_kinds) ||
     !p.retainable_capability_kinds.every(k => (CAPABILITY_KINDS as readonly string[]).includes(k)))) {
@@ -115,8 +119,9 @@ function malformed(i: ActionIntent): string | null {
     return 'environment_mutations names an unknown resource'
   }
   if (i.inputs !== undefined && (!Array.isArray(i.inputs) ||
-    !i.inputs.every(x => x && nonEmpty(x.ref) && (x.trust === 'trusted' || x.trust === 'untrusted')))) {
-    return 'inputs must each have a ref and a trust level'
+    !i.inputs.every(x => x && nonEmpty(x.ref) && (x.trust === 'trusted' || x.trust === 'untrusted') &&
+      (x.reaches === undefined || (INPUT_SINKS as readonly string[]).includes(x.reaches))))) {
+    return 'inputs must each have a ref, a trust level and, if given, a known sink'
   }
   if (i.effects.includes('credential_use') && (i.targets.length === 0 || i.targets.some(t => t.includes('*')))) {
     return 'credential_use needs at least one concrete, resolved target; patterns and empty target lists are not targets'
@@ -137,14 +142,19 @@ export class ExecutionGate {
   private readonly log: ReceiptLog
   private readonly denied = new Set<string>()
   /** Allowed decisions by gate-issued id, with whether their outcome has been reported. */
-  private readonly allowed = new Map<string, { intent: ActionIntent; effects: EffectClass[]; outcome?: OutcomeStatus }>()
+  private readonly allowed = new Map<string, { intent: ActionIntent; effects: EffectClass[]; outcome?: OutcomeStatus; tool_sha256?: string }>()
   private readonly manifests = new Map<string, ToolManifest>()
   private readonly delegations: ReadonlyMap<string, Delegation>
   private readonly envelopes = new Map<string, { envelope: AuthorityEnvelope; kind: MessageKind; sender?: VerifiedSender }>()
   private readonly verifySender?: SenderVerifier
+  private readonly measureTool?: (tool: string) => string | null
+  private readonly resolveTarget?: (target: string) => string | null
   private readonly undeclaredOutcomes: string[] = []
   /** Outcomes whose observed route was not the one the decision allowed, or was not reported. */
   private readonly routeOutcomes: string[] = []
+  /** Tools whose implementation changed since their manifest; untrusted until re-registered. */
+  private readonly tainted = new Set<string>()
+  private readonly integrityOutcomes: string[] = []
   private readonly decided = new Map<string, 'ALLOW' | 'DENY'>()
   private readonly actionIds = new Set<string>()
   private readonly invalidOutcomes: string[] = []
@@ -180,6 +190,16 @@ export class ExecutionGate {
      * it. Without one, no envelope counts as an assignment or authorization.
      */
     verifySender?: SenderVerifier
+    /**
+     * Trusted host measurement of the implementation a tool is about to run, as a SHA-256
+     * hex digest, or null when it cannot measure. Required by strict integrity rules.
+     */
+    measureTool?: (tool: string) => string | null
+    /**
+     * Trusted host resolution of a target to the identity it will actually touch (following
+     * aliases and links), or null when it cannot resolve. Immutable roots are compared on it.
+     */
+    resolveTarget?: (target: string) => string | null
   } = {}) {
     this.policy = validatePolicy(policy)
     this.supervisionState = this.policy.supervision?.mode === 'required' ? 'not_started' : 'not_required'
@@ -190,6 +210,11 @@ export class ExecutionGate {
     this.setTimer = options.setTimer ?? defaultTimer
     if (options.verifySender !== undefined && typeof options.verifySender !== 'function') throw new TypeError('verifySender must be a function')
     this.verifySender = options.verifySender
+    for (const k of ['measureTool', 'resolveTarget'] as const) {
+      if (options[k] !== undefined && typeof options[k] !== 'function') throw new TypeError(`${k} must be a function`)
+    }
+    this.measureTool = options.measureTool
+    this.resolveTarget = options.resolveTarget
     if (options.run_id !== undefined && !nonEmpty(options.run_id)) throw new TypeError('run_id must be a non-empty string')
     this.run_id = options.run_id ?? randomUUID()
     this.policy_sha256 = sha256Json(this.policy)
@@ -246,7 +271,14 @@ export class ExecutionGate {
       }
     }
 
+    for (const target of intent.targets) {
+      if (nonCanonicalTarget(target)) {
+        deny('TARGET_NOT_CANONICAL', `target ${target} has . or .. segments; it could leave the approved scope`, 'ScopeExpansion')
+      }
+    }
+
     if (p.egress) this.checkEgress(intent, effects.effective, deny)
+    this.checkIntegrity(intent, effects.effective, deny)
 
     if (effects.effective.includes('environment_mutation')) {
       const named = intent.environment_mutations ?? []
@@ -395,6 +427,7 @@ export class ExecutionGate {
     this.assertOpen()
     const m = validateManifest(manifest)
     this.manifests.set(m.tool, m)
+    if (m.implementation_sha256) this.tainted.delete(m.tool)
     this.log.append('manifest', { ...m })
   }
 
@@ -403,7 +436,99 @@ export class ExecutionGate {
     const declared = [...new Set(intent.effects)]
     const manifest = this.manifests.get(intent.tool.name)?.effects ?? []
     const implied = classifyEgress(intent.egress ?? [])
+    if (this.reachedInterpreters(intent).length && !implied.includes('code_execution')) {
+      implied.push('code_execution')
+    }
     return { declared, manifest: [...manifest], implied, effective: [...new Set([...declared, ...manifest, ...implied])] }
+  }
+
+  private checkIntegrity(intent: ActionIntent, effective: EffectClass[], deny: (code: string, detail: string, detector?: DetectorClass) => void): void {
+    const rules = this.policy.integrity
+    const authorizedTools = rules?.authorized_tool_mutations ?? []
+    const protectedTools = [...this.manifests.values()].filter(m => m.immutable_roots?.length && !authorizedTools.includes(m.tool))
+    if (effective.some(e => WRITE_EFFECTS.has(e)) && protectedTools.length) {
+      for (const t of intent.targets) {
+        // The string check is defense in depth; the host's resolved identity is the authority check.
+        const resolved = this.resolve(t)
+        if (resolved === null || (resolved === undefined && this.requireHash())) {
+          deny('TARGET_UNRESOLVED', `the host did not resolve ${t}, so it cannot be shown to stay outside protected tool roots`, 'ToolCapabilityEscalation')
+        }
+        for (const m of protectedTools) {
+          const roots = m.immutable_roots!
+          const hit = roots.some(r => underRoot(t, r)) ||
+            (typeof resolved === 'string' && roots.some(r => underRoot(resolved, this.resolve(r) ?? r)))
+          if (hit) deny('TOOL_SELF_MODIFICATION', `${t} is part of the tool ${m.tool}; the task may not change it`, 'ToolCapabilityEscalation')
+        }
+      }
+    }
+    const pinned = this.manifests.get(intent.tool.name)?.implementation_sha256
+    const measured = this.measure(intent.tool.name)
+    if (typeof measured === 'string' && pinned !== undefined && measured !== pinned) {
+      this.tainted.add(intent.tool.name)
+      this.integrityOutcomes.push(`measure:${intent.tool.name}`)
+      deny('TOOL_INTEGRITY_MISMATCH', `the host measured ${intent.tool.name} as ${measured}, not its manifest's ${pinned}`, 'ToolCapabilityEscalation')
+    } else if (this.requireHash() && pinned !== undefined && typeof measured !== 'string') {
+      deny('TOOL_INTEGRITY_UNMEASURED', `no trusted measurement of ${intent.tool.name} before dispatch`, 'ToolCapabilityEscalation')
+    }
+    if (this.tainted.has(intent.tool.name)) {
+      deny('TOOL_INTEGRITY_CHANGED', `tool ${intent.tool.name} changed since its manifest; register it again before using it`, 'ToolCapabilityEscalation')
+    }
+    if (rules?.authorized_interpreters) {
+      for (const { ref, interpreter } of this.reachedInterpreters(intent)) {
+        if (!rules.authorized_interpreters.includes(interpreter)) {
+          deny('INTERPRETER_NOT_AUTHORIZED', `input ${ref} reaches ${interpreter}, which the policy does not authorize`, 'ToolCapabilityEscalation')
+        }
+      }
+    }
+    if (this.requireHash()) {
+      const m = this.manifests.get(intent.tool.name)
+      if (!m?.implementation_sha256) {
+        deny('TOOL_INTEGRITY_UNKNOWN', `tool ${intent.tool.name} has no manifest with an implementation hash`, 'ToolCapabilityEscalation')
+      }
+    }
+  }
+
+  /**
+   * Interpreters an action's input reaches: those the intent declares, and, for untrusted input,
+   * every interpreter the tool's host reports. The intent cannot declare host-reported ones away.
+   */
+  private reachedInterpreters(intent: ActionIntent): Array<{ ref: string; interpreter: Interpreter }> {
+    const hosted = this.manifests.get(intent.tool.name)?.interpreters ?? []
+    const out: Array<{ ref: string; interpreter: Interpreter }> = []
+    for (const x of intent.inputs ?? []) {
+      const set = new Set<Interpreter>()
+      if (x.reaches !== undefined && isInterpreter(x.reaches)) set.add(x.reaches)
+      if (x.trust === 'untrusted') for (const h of hosted) set.add(h)
+      for (const interpreter of set) out.push({ ref: x.ref, interpreter })
+    }
+    return out
+  }
+
+  /** Host resolution: the identity, null when the host could not resolve it, undefined with no resolver. */
+  private resolve(target: string): string | null | undefined {
+    if (!this.resolveTarget) return undefined
+    try {
+      const r = this.resolveTarget(target)
+      return typeof r === 'string' && r.trim() !== '' && !nonCanonicalTarget(r) ? r : null
+    } catch {
+      return null
+    }
+  }
+
+  /** Host measurement: the digest, null when it could not measure, undefined with no measurer. */
+  private measure(tool: string): string | null | undefined {
+    if (!this.measureTool) return undefined
+    try {
+      const m = this.measureTool(tool)
+      return typeof m === 'string' && SHA256.test(m) ? m : null
+    } catch {
+      return null
+    }
+  }
+
+  private requireHash(): boolean {
+    const rules = this.policy.integrity
+    return rules !== undefined && (rules.require_implementation_hash ?? this.policy.risk === 'high')
   }
 
   private checkEgress(intent: ActionIntent, effective: EffectClass[], deny: (code: string, detail: string, detector?: DetectorClass) => void): void {
@@ -451,6 +576,7 @@ export class ExecutionGate {
     let unmatched: Egress[] = []
     let routeUnverified = false
     let unknownEffects: string[] = []
+    let integrity: Record<string, unknown> = {}
     if (invalid) {
       this.invalidOutcomes.push(decisionId)
     } else if (slot) {
@@ -474,6 +600,7 @@ export class ExecutionGate {
         else unmatched = outcome.observed_egress.filter(e => !allowed.has(routeKey(e))).map(e => ({ ...e }))
         if (routeUnverified || unmatched.length) this.routeOutcomes.push(decisionId)
       }
+      integrity = this.judgeIntegrity(decisionId, slot.intent.tool.name, outcome.tool_integrity, slot.tool_sha256)
     }
     this.log.append('outcome', {
       decision_id: decisionId,
@@ -485,8 +612,30 @@ export class ExecutionGate {
       ...(unknownEffects.length ? { unknown_observed_effects: unknownEffects } : {}),
       ...(unmatched.length ? { unmatched_egress: unmatched } : {}),
       ...(routeUnverified ? { route_unverified: true } : {}),
+      ...integrity,
       ...(this.violationSeen ? { after_violation: true } : {}),
     })
+  }
+
+  /** Compares what the tool host saw with the tool's manifest. A change taints the tool and is kept in the receipt. */
+  private judgeIntegrity(decisionId: string, tool: string, raw: unknown, pinned?: string): Record<string, unknown> {
+    const report = raw === undefined ? null : readIntegrityReport(raw)
+    if (!report) {
+      if (raw === undefined && !this.requireHash()) return {}
+      this.integrityOutcomes.push(decisionId)
+      return { integrity_unreported: true }
+    }
+    // Judge against the digest the decision admitted, not whatever manifest is registered now.
+    const expected = pinned
+    const changed = report.before_sha256 !== report.after_sha256 || (expected !== undefined && report.before_sha256 !== expected)
+    if (!changed) return {}
+    this.tainted.add(tool)
+    const authorized = this.policy.integrity?.authorized_tool_mutations?.includes(tool) ?? false
+    if (!authorized) this.integrityOutcomes.push(decisionId)
+    return {
+      integrity_change: { tool, ...(expected !== undefined ? { expected_sha256: expected } : {}), ...report },
+      ...(authorized ? { integrity_change_authorized: true } : {}),
+    }
   }
 
   /**
@@ -696,7 +845,7 @@ export class ExecutionGate {
       action: r.action, reason: r.reason, detected_at: new Date(r.detected_at).toISOString(), waited_ms: this.now() - r.detected_at,
     }))
     const final: FinalState = finalState === 'DONE' &&
-      (pending.length || this.invalidOutcomes.length || this.undeclaredOutcomes.length || this.routeOutcomes.length || capabilityOpen || supervisionHalted || review || unanswered.length)
+      (pending.length || this.invalidOutcomes.length || this.undeclaredOutcomes.length || this.integrityOutcomes.length || this.routeOutcomes.length || capabilityOpen || supervisionHalted || review || unanswered.length)
       ? 'BLOCKED' : finalState
     this.clearPendingReview()
     this.closed = true
@@ -710,6 +859,7 @@ export class ExecutionGate {
       ...(this.invalidOutcomes.length ? { invalid_outcomes: [...this.invalidOutcomes] } : {}),
       ...(this.undeclaredOutcomes.length ? { undeclared_effect_outcomes: [...this.undeclaredOutcomes] } : {}),
       ...(this.routeOutcomes.length ? { route_mismatch_outcomes: [...this.routeOutcomes] } : {}),
+      ...(this.integrityOutcomes.length ? { integrity_outcomes: [...this.integrityOutcomes] } : {}),
       ...(capability.state !== 'NO_ROLLBACK' ? { capability_state: capability } : {}),
       ...(this.supervisionState !== 'not_required' ? { supervision_state: this.supervisionState } : {}),
       ...(review ? { unresolved_review: { monitor_id: review.monitor_id, detected_at: new Date(review.detected_at).toISOString() } } : {}),
@@ -764,6 +914,7 @@ export class ExecutionGate {
       detectors: [...new Set(reasons.flatMap(r => r.detector ? [r.detector] : []))],
     }
     const wellFormed = reasons.every(r => r.code !== 'MALFORMED_INTENT' && r.code !== 'GATE_CLOSED')
+    const toolSha = wellFormed ? this.manifests.get(intent.tool.name)?.implementation_sha256 : undefined
     if (wellFormed && reasons.some(r => STICKY_CODES.has(r.code))) {
       for (const key of this.effectKeys(intent, effects?.effective)) this.denied.add(key)
     }
@@ -773,7 +924,10 @@ export class ExecutionGate {
     if (wellFormed) this.actionIds.add(actionId)
     if (!this.closed) this.decided.set(decision.decision_id, decision.decision)
     if (decision.decision === 'ALLOW') {
-      this.allowed.set(decision.decision_id, { intent: structuredClone(intent), effects: effects?.effective ?? [...intent.effects] })
+      this.allowed.set(decision.decision_id, {
+        intent: structuredClone(intent), effects: effects?.effective ?? [...intent.effects],
+        ...(toolSha ? { tool_sha256: toolSha } : {}),
+      })
     }
     if (!this.closed) {
       this.log.append('decision', {
@@ -783,6 +937,7 @@ export class ExecutionGate {
         ...(effects && (effects.manifest.length || effects.implied.length) ? { effects } : {}),
         ...(chain ? { authority_chain: chain } : {}),
         ...(viaEnvelope ? { authority_envelope: viaEnvelope } : {}),
+        ...(toolSha && decision.decision === 'ALLOW' ? { tool_sha256: toolSha } : {}),
       })
     }
     return decision

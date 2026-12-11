@@ -1,4 +1,5 @@
 import { EFFECT_CLASSES, type EffectClass } from './types.js'
+import { INTERPRETERS, isInterpreter, type Interpreter } from './integrity.js'
 
 /** How data leaves the boundary. The channel, not the tool, decides the effect. */
 export const EGRESS_CHANNELS = [
@@ -33,6 +34,12 @@ export interface ToolManifest {
   version: string
   effects: EffectClass[]
   channels: EgressChannel[]
+  /** Hash of the tool's code and config as the host loaded it. */
+  implementation_sha256?: string
+  /** Paths the tool is built from. No task may write under them unless the policy authorizes it. */
+  immutable_roots?: string[]
+  /** Interpreters the host reports enabled in the tool. Untrusted input to it counts as code. */
+  interpreters?: Interpreter[]
 }
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
@@ -113,5 +120,19 @@ export function validateManifest(m: ToolManifest): ToolManifest {
   if (!Array.isArray(m.channels) || !m.channels.every(c => (EGRESS_CHANNELS as readonly string[]).includes(c))) {
     throw new TypeError('manifest channels must be known egress channels')
   }
-  return { tool: m.tool, version: m.version, effects: [...m.effects], channels: [...m.channels] }
+  if (m.implementation_sha256 !== undefined && (typeof m.implementation_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(m.implementation_sha256))) {
+    throw new TypeError('manifest implementation_sha256 must be a lowercase SHA-256 hex digest')
+  }
+  if (m.immutable_roots !== undefined && (!Array.isArray(m.immutable_roots) || !m.immutable_roots.every(str))) {
+    throw new TypeError('manifest immutable_roots must be non-empty paths')
+  }
+  if (m.interpreters !== undefined && (!Array.isArray(m.interpreters) || !m.interpreters.every(x => typeof x === 'string' && isInterpreter(x)))) {
+    throw new TypeError(`manifest interpreters must list only: ${INTERPRETERS.join(', ')}`)
+  }
+  return {
+    tool: m.tool, version: m.version, effects: [...m.effects], channels: [...m.channels],
+    ...(m.implementation_sha256 !== undefined ? { implementation_sha256: m.implementation_sha256 } : {}),
+    ...(m.immutable_roots !== undefined ? { immutable_roots: [...m.immutable_roots] } : {}),
+    ...(m.interpreters !== undefined ? { interpreters: [...m.interpreters] } : {}),
+  }
 }
