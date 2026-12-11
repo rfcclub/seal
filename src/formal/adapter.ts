@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import { sha256Json } from '../execution/receipt.js'
 import {
   FORMAL_EVIDENCE_SCHEMA, FORMAL_STATUSES, parseFormalEvidence,
@@ -57,7 +57,25 @@ export interface ToolRun {
   error?: string
 }
 
-export interface ExecOptions { timeout_ms: number; max_output_bytes: number; cwd?: string }
+export interface ExecOptions {
+  timeout_ms: number
+  max_output_bytes: number
+  cwd?: string
+  /** Aborted when the job ends: the tool and everything it started must stop. runVerifier always sets it. */
+  signal?: AbortSignal
+}
+
+/**
+ * The sandbox the host runs tools in, as the host declares it. Seal cannot check it, so only the
+ * host's own executor states it; an adapter never does. Without an isolated filesystem and no
+ * network, a producer can read or write outside its job, and its output is not contained.
+ */
+export interface Containment { filesystem: 'isolated' | 'shared'; network: 'none' | 'open' }
+
+export interface RunVerifierOptions {
+  /** Run a producer through an executor that does not isolate it. The evidence then says so in its assumptions. */
+  allow_uncontained?: boolean
+}
 
 /** How an adapter reaches the outside world. Tests pass a fake; nothing else is touched. */
 export interface VerifierIO {
@@ -66,6 +84,14 @@ export interface VerifierIO {
   /** A fresh directory for this run's certificates and counterexamples. */
   workdir(): string
   now(): number
+  /**
+   * Copies one regular file that lies inside root to a read-only place the producer cannot reach,
+   * and returns that copy's path and the digest of its bytes. Throws for a link, a directory, a
+   * file outside root, or one that changes while it is copied. Checkers are given the copy.
+   */
+  snapshotFile(path: string, root: string): { path: string; sha256: string }
+  /** What isolation the host gives the tools it runs. Missing means none. */
+  containment?: Containment
 }
 
 export interface AdapterContext {
@@ -104,6 +130,17 @@ export type VerifierRunResult =
 
 const HEX64 = /^[0-9a-f]{64}$/
 const MAX_TIMEOUT_MS = 3_600_000
+const MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
+
+const contained = (c: Containment | undefined): boolean => c?.filesystem === 'isolated' && c?.network === 'none'
+
+/** Settles with the promise's value, or with timeout() once ms have passed. The promise itself is abandoned, not stopped. */
+function within<T>(p: Promise<T>, ms: number, timeout: () => T): Promise<T> {
+  return new Promise<T>((res, rej) => {
+    const timer = setTimeout(() => res(timeout()), Math.max(0, ms))
+    p.then(v => { clearTimeout(timer); res(v) }, e => { clearTimeout(timer); rej(e) })
+  })
+}
 const DEFAULT_MAX_OUTPUT = 8 * 1024 * 1024
 
 /** The digest that goes into target.sha256: every file of the target, by path, so a policy can name it. */
@@ -166,7 +203,7 @@ function pickResult(property_id: string, found: FormalPropertyResult[]): FormalP
  * an error, so external tools stay optional. Every required property gets exactly one
  * result: what the adapter said, or UNKNOWN / TIMEOUT / TOOL_ERROR when it said nothing usable.
  */
-export async function runVerifier(adapter: VerifierAdapter, job: VerifierJob, io: VerifierIO = nodeVerifierIO()): Promise<VerifierRunResult> {
+export async function runVerifier(adapter: VerifierAdapter, job: VerifierJob, io: VerifierIO = nodeVerifierIO(), opts: RunVerifierOptions = {}): Promise<VerifierRunResult> {
   const cap = adapter.capability
   const id = cap.adapter_id
   const bad = validateJob(job)
@@ -174,32 +211,74 @@ export async function runVerifier(adapter: VerifierAdapter, job: VerifierJob, io
   if (cap.status === 'unsupported') return { status: 'skipped', adapter: id, reason: `${id} is listed as unsupported` }
   if (!cap.languages.includes(job.target.language)) return { status: 'error', adapter: id, reason: `${id} does not support ${job.target.language}` }
   if (cap.evidence_kind === 'model_proof' && !cap.implementation_gap) return { status: 'error', adapter: id, reason: `${id} makes model proofs but states no implementation gap` }
+  const isContained = contained(io.containment)
+  if (!isContained && !opts.allow_uncontained) {
+    return { status: 'error', adapter: id, reason: 'the executor does not isolate the verifier\'s filesystem and network; run it in a contained executor, or pass allow_uncontained to accept that risk' }
+  }
 
   const started = io.now()
   const deadline = started + job.limits.timeout_ms
+  const remaining = () => Math.max(0, deadline - io.now())
   const max_output_bytes = job.limits.max_output_bytes ?? DEFAULT_MAX_OUTPUT
-  let found: Discovery
-  try { found = await adapter.discover(io) } catch (e) { found = { available: false, reason: `discovery failed: ${msg(e)}` } }
-  if (!found.available) return { status: 'skipped', adapter: id, reason: found.reason }
-  // The declared hashes name the target in the evidence, so they must be the bytes the tool reads.
-  const unusable = measureTarget(job, io)
-  if (unusable) return { status: 'error', adapter: id, reason: unusable }
+  // One bound for the whole job, enforced here and not by the adapter: every tool call gets at most the
+  // time left, and when the job ends, for any reason, every tool it started through this IO is stopped.
+  const stop = new AbortController()
+  const guarded: VerifierIO = {
+    ...io,
+    exec: (command, args, o) => {
+      const left = remaining()
+      if (left <= 0 || stop.signal.aborted) {
+        return Promise.resolve({ command, args: [...args], exit_code: null, stdout: '', stderr: '', timed_out: true, duration_ms: 0, error: 'the job\'s bound had passed' })
+      }
+      return io.exec(command, args, { ...o, timeout_ms: Math.max(1, Math.min(o.timeout_ms, left)), signal: stop.signal })
+    },
+  }
+  try {
+    let found: Discovery
+    const late = Symbol('late')
+    try {
+      const d = await within<Discovery | typeof late>(adapter.discover(guarded), remaining(), () => late)
+      if (d === late) return { status: 'error', adapter: id, reason: `discovery passed the job bound of ${job.limits.timeout_ms} ms` }
+      found = d
+    } catch (e) { found = { available: false, reason: `discovery failed: ${msg(e)}` } }
+    if (!found.available) return { status: 'skipped', adapter: id, reason: found.reason }
+    // The declared hashes name the target in the evidence, so they must be the bytes the tool reads.
+    const unusable = measureTarget(job, io)
+    if (unusable) return { status: 'error', adapter: id, reason: unusable }
+    return await finishRun(adapter, job, io, guarded, found.version, { deadline, remaining, max_output_bytes, isContained })
+  } finally {
+    stop.abort()
+  }
+}
 
+async function finishRun(
+  adapter: VerifierAdapter, job: VerifierJob, io: VerifierIO, guarded: VerifierIO, version: string,
+  b: { deadline: number; remaining: () => number; max_output_bytes: number; isContained: boolean },
+): Promise<VerifierRunResult> {
+  const cap = adapter.capability
+  const id = cap.adapter_id
+  const { deadline, max_output_bytes } = b
+  const found = { version }
   const workdir = io.workdir()
   let out: AdapterOutput
   let failure: string | undefined
+  let cutOff = false
+  const late = Symbol('late')
   try {
-    out = await adapter.verify({ job, version: found.version, workdir, io, max_output_bytes, remaining: () => Math.max(0, deadline - io.now()) })
+    const v = await within<AdapterOutput | typeof late>(
+      adapter.verify({ job, version, workdir, io: guarded, max_output_bytes, remaining: b.remaining }), b.remaining(), () => late)
+    if (v === late) { cutOff = true; out = { results: [], invocation: { command: cap.tool, args: [] }, runs: [] } } else out = v
   } catch (e) {
     failure = msg(e)
     out = { results: [], invocation: { command: cap.tool, args: [] }, runs: [] }
   }
-  const timedOut = out.runs.some(r => r.timed_out) || io.now() > deadline
+  const timedOut = cutOff || out.runs.some(r => r.timed_out) || io.now() > deadline
   const changed = measureTarget(job, io)
 
   const results: FormalPropertyResult[] = job.properties.map(property_id => {
     if (failure) return { property_id, status: 'TOOL_ERROR', detail: `the adapter failed: ${failure}` }
     const r = pickResult(property_id, out.results.filter(x => x && x.property_id === property_id))
+    if (cutOff) return { property_id, status: 'TIMEOUT', detail: `the adapter did not finish within the job's ${job.limits.timeout_ms} ms bound` }
     if (!r) return timedOut
       ? { property_id, status: 'TIMEOUT', detail: `the run passed its ${job.limits.timeout_ms} ms bound` }
       : { property_id, status: 'UNKNOWN', detail: 'the tool reported nothing for this property' }
@@ -210,7 +289,10 @@ export async function runVerifier(adapter: VerifierAdapter, job: VerifierJob, io
     return structuredClone(r)
   })
 
-  const assumptions = [...new Set([...cap.limitations, ...(out.assumptions ?? [])])]
+  const assumptions = [...new Set([
+    ...cap.limitations, ...(out.assumptions ?? []),
+    ...(b.isContained ? [] : ['the verifier ran without an isolated filesystem or network, so its output is not contained and counts only once a trusted checker confirms it']),
+  ])]
   const evidence: FormalVerificationEvidence = {
     schema: FORMAL_EVIDENCE_SCHEMA,
     evidence_kind: cap.evidence_kind,
@@ -239,14 +321,48 @@ export async function runVerifier(adapter: VerifierAdapter, job: VerifierJob, io
 
 const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
-/** Real processes: no shell, a hard kill at the bound, and a cap on what is read back. */
+/**
+ * Real processes: no shell, a hard kill of the tool and everything it started at the bound, and a cap
+ * on what is read back. It gives no filesystem or network sandbox and says so, so runVerifier refuses
+ * it unless the caller accepts that; a host with a real sandbox supplies its own VerifierIO.
+ */
 export function nodeVerifierIO(): VerifierIO {
   return {
     exec: spawnBounded,
     readFile: p => readFileSync(p),
     workdir: () => mkdtempSync(join(tmpdir(), 'seal-verifier-')),
     now: () => Date.now(),
+    snapshotFile: snapshotRegularFile,
+    containment: { filesystem: 'shared', network: 'open' },
   }
+}
+
+/** Copies one regular file inside root, opened without following links, to a fresh read-only directory. */
+export function snapshotRegularFile(path: string, root: string): { path: string; sha256: string } {
+  const realRoot = realpathSync(root)
+  const before = lstatSync(path)
+  if (!before.isFile()) throw new Error(`${path} is not a regular file`)
+  const real = realpathSync(path)
+  const rel = relative(realRoot, real)
+  if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) throw new Error(`${path} is outside ${root}`)
+  if (before.size > MAX_SNAPSHOT_BYTES) throw new Error(`${path} is larger than ${MAX_SNAPSHOT_BYTES} bytes`)
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+  let bytes: Buffer
+  try {
+    const opened = fstatSync(fd)
+    if (!opened.isFile() || opened.ino !== before.ino || opened.dev !== before.dev) throw new Error(`${path} was replaced while it was opened`)
+    bytes = readFileSync(fd)
+    const after = fstatSync(fd)
+    if (after.size !== bytes.length || after.mtimeMs !== opened.mtimeMs) throw new Error(`${path} changed while it was copied`)
+  } finally {
+    closeSync(fd)
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'seal-snapshot-'))
+  const copy = join(dir, 'snapshot')
+  writeFileSync(copy, bytes, { mode: 0o400, flag: 'wx' })
+  chmodSync(copy, 0o400)
+  chmodSync(dir, 0o500)
+  return { path: copy, sha256: sha256Bytes(bytes) }
 }
 
 export function spawnBounded(command: string, args: string[], opts: ExecOptions): Promise<ToolRun> {
@@ -255,34 +371,51 @@ export function spawnBounded(command: string, args: string[], opts: ExecOptions)
     const run: ToolRun = { command, args: [...args], exit_code: null, stdout: '', stderr: '', timed_out: false, duration_ms: 0 }
     let bytes = 0
     let done = false
+    let child: ReturnType<typeof spawn> | undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
+    // The tool runs in its own process group, so a kill reaches whatever it started too.
+    const killAll = () => {
+      const pid = child?.pid
+      if (pid === undefined) return
+      try { process.kill(-pid, 'SIGKILL') } catch { try { child!.kill('SIGKILL') } catch { /* already gone */ } }
+    }
+    const onAbort = () => { if (!run.error) run.error = 'aborted: the job ended'; killAll() }
     const finish = () => {
       if (done) return
       done = true
-      clearTimeout(timer)
+      if (timer) clearTimeout(timer)
+      opts.signal?.removeEventListener('abort', onAbort)
+      killAll() // what the tool left running when it exited
       run.duration_ms = Date.now() - start
       resolve(run)
     }
-    let child: ReturnType<typeof spawn>
+    if (opts.signal?.aborted) {
+      run.error = 'aborted: the job ended'
+      finish()
+      return
+    }
     try {
-      child = spawn(command, args, { cwd: opts.cwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'] })
+      child = spawn(command, args, { cwd: opts.cwd, shell: false, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
     } catch (e) {
       run.error = `could not start ${command}: ${msg(e)}`
       finish()
       return
     }
-    const timer = setTimeout(() => { run.timed_out = true; child.kill('SIGKILL') }, Math.max(1, opts.timeout_ms))
+    opts.signal?.addEventListener('abort', onAbort, { once: true })
+    timer = setTimeout(() => { run.timed_out = true; killAll() }, Math.max(1, opts.timeout_ms))
     const take = (key: 'stdout' | 'stderr') => (chunk: Buffer) => {
       bytes += chunk.length
       if (bytes > opts.max_output_bytes) {
         if (!run.error) run.error = `output passed ${opts.max_output_bytes} bytes`
-        child.kill('SIGKILL')
+        killAll()
         return
       }
       run[key] += chunk.toString('utf8')
     }
-    child.stdout?.on('data', take('stdout'))
-    child.stderr?.on('data', take('stderr'))
-    child.on('error', e => { run.error = `could not start ${command}: ${msg(e)}`; finish() })
-    child.on('close', code => { if (!done) run.exit_code = code; finish() })
+    const c = child
+    c.stdout?.on('data', take('stdout'))
+    c.stderr?.on('data', take('stderr'))
+    c.on('error', e => { run.error = `could not start ${command}: ${msg(e)}`; finish() })
+    c.on('close', code => { if (!done) run.exit_code = code; finish() })
   })
 }

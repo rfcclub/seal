@@ -167,19 +167,22 @@ export function gdpWiredAdapter(options: GdpWiredOptions): VerifierAdapter {
           return { property_id, status: 'INVALID_EVIDENCE', detail: `the certificate is outside this run's certificate directory: ${law.cert}` }
         }
         if (ctx.remaining() <= 0) return { property_id, status: 'TIMEOUT', detail: 'no time was left to check the certificate' }
-        const readCert = (): string | Error => {
-          try { return sha256Bytes(ctx.io.readFile(certPath)) } catch (e) { return e instanceof Error ? e : new Error(String(e)) }
+        // The producer has exited and its process group is gone. The host copies the certificate, a regular
+        // file opened without following links, to a read-only place the producer never had, and the kernel
+        // checks that copy: the digest in the evidence is of the bytes the kernel read, not of a pathname.
+        let snap: { path: string; sha256: string }
+        try { snap = ctx.io.snapshotFile(certPath, certDir) } catch (e) {
+          return { property_id, status: 'INVALID_EVIDENCE', detail: `the certificate could not be snapshotted: ${e instanceof Error ? e.message : String(e)}` }
         }
-        const before = readCert()
-        if (before instanceof Error) return { property_id, status: 'INVALID_EVIDENCE', detail: `the certificate could not be read: ${before.message}` }
-        const certificate_sha256 = before
-        const check = await ctx.io.exec(checkBin, [...checkBinArgs, '--json', certPath], { timeout_ms: ctx.remaining(), max_output_bytes: ctx.max_output_bytes, cwd: ctx.job.cwd })
+        const certificate_sha256 = snap.sha256
+        const check = await ctx.io.exec(checkBin, [...checkBinArgs, '--json', snap.path], { timeout_ms: ctx.remaining(), max_output_bytes: ctx.max_output_bytes, cwd: ctx.job.cwd })
         runs.push(check)
         if (check.timed_out) return { property_id, status: 'TIMEOUT', detail: 'the certificate check passed the bound' }
         const report = check.error ? undefined : readCertReport(check.stdout)
         if (!report) return { property_id, status: 'TOOL_ERROR', detail: `gdp-wired-check gave no readable result: ${failedRun(check)}` }
-        // The digest in the evidence must be of the bytes the kernel checked.
-        if (readCert() !== certificate_sha256) return { property_id, status: 'INVALID_EVIDENCE', detail: 'the certificate changed while it was checked' }
+        let after: string
+        try { after = sha256Bytes(ctx.io.readFile(snap.path)) } catch { after = '' }
+        if (after !== certificate_sha256) return { property_id, status: 'INVALID_EVIDENCE', detail: 'the certificate changed while it was checked' }
         artifacts.push({ ref: `gdp-wired:certificate:${property_id}`, sha256: certificate_sha256 })
         const refused = report.claims.filter(c => !c.accepted)
         if (!report.accepted || refused.length > 0 || report.claims.length === 0) {

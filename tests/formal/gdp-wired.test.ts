@@ -17,21 +17,36 @@ const H = (c: string) => c.repeat(64)
 const sha = (b: Uint8Array | string) => createHash('sha256').update(b).digest('hex')
 const WORK = '/work/run-1'
 const CERT = `${WORK}/certificates`
+/** Where the host's executor keeps its read-only copies, out of the producer's reach. */
+const SNAP = '/host/snapshots'
 
 type Scenario = { check: { exit: number; stdout: unknown }; certs: Record<string, { exit: number; stdout: unknown }> }
 
 /** Plays one recorded scenario back as the gdp-wired and gdp-wired-check processes. */
-function replayIO(name: string, over: { timeout?: boolean; garbage?: boolean; missing?: boolean; swapCert?: boolean; certPath?: string; claims?: unknown[] } = {}) {
+function replayIO(name: string, over: { timeout?: boolean; garbage?: boolean; missing?: boolean; swapCert?: boolean; swapSnapshot?: boolean; unsnapshottable?: boolean; certPath?: string; claims?: unknown[] } = {}) {
   const reads: Record<string, number> = {}
   const sc = recorded.scenarios[name] as Scenario
   const calls: Array<{ command: string; args: string[] }> = []
   const run = (command: string, args: string[], exit_code: number | null, stdout: string, extra: Partial<ToolRun> = {}): ToolRun =>
     ({ command, args, exit_code, stdout, stderr: '', timed_out: false, duration_ms: 1, ...extra })
+  const snapReads: Record<string, number> = {}
   const io: VerifierIO & { calls: typeof calls } = {
     calls,
     now: () => 0,
     workdir: () => WORK,
+    containment: { filesystem: 'isolated', network: 'none' },
+    snapshotFile: (p: string, root: string) => {
+      if (root !== CERT || !p.startsWith(`${CERT}/`)) throw new Error('outside the directory')
+      if (over.unsnapshottable) throw new Error('not a regular file')
+      const base = p.slice(CERT.length + 1)
+      return { path: `${SNAP}/${base}`, sha256: sha(io.readFile(p)) }
+    },
     readFile: (p: string) => {
+      if (p.startsWith(`${SNAP}/`)) {
+        const base = p.slice(SNAP.length + 1)
+        snapReads[base] = (snapReads[base] ?? 0) + 1
+        return new TextEncoder().encode(over.swapSnapshot ? `another certificate ${base}` : `certificate ${base}`)
+      }
       if (!p.startsWith(`${CERT}/`)) return readFileSync(p) // the target's own files
       const base = p.slice(CERT.length + 1)
       if (!(base in sc.certs)) throw new Error(`no such file ${p}`)
@@ -48,7 +63,9 @@ function replayIO(name: string, over: { timeout?: boolean; garbage?: boolean; mi
         if (over.garbage) return run(command, args, 2, 'not json', { stderr: 'gdp-wired: Counter.java: cannot parse' })
         return run(command, args, sc.check.exit, JSON.stringify(sc.check.stdout).replaceAll('{CERT}', over.certPath ?? CERT))
       }
-      const cert = args[args.length - 1].slice(CERT.length + 1)
+      const path = args[args.length - 1]
+      if (!path.startsWith(`${SNAP}/`)) throw new Error(`the kernel was given the producer's path ${path}`)
+      const cert = path.slice(SNAP.length + 1)
       const c = sc.certs[cert]
       return run(command, args, c.exit, JSON.stringify(over.claims ? { ...(c.stdout as object), claims: over.claims } : c.stdout))
     },
@@ -137,8 +154,27 @@ describe('gdp-wired adapter', () => {
     expect(sneaky.evidence.results[0].status).toBe('INVALID_EVIDENCE')
   })
 
-  it('a certificate that changes between its hash and its check is invalid', async () => {
-    const e = await evidenceFor('proven', job(), { swapCert: true })
+  it('the kernel checks the host\'s read-only snapshot of the certificate, so a swap of the producer\'s file changes nothing', async () => {
+    const io = replayIO('proven', { swapCert: true })
+    const r = await runVerifier(adapter, job(), io)
+    if (r.status !== 'ran') throw new Error(JSON.stringify(r))
+    const certChecks = io.calls.filter(c => c.command === 'gdp-wired-check' && c.args.length > 0)
+    expect(certChecks.every(c => c.args[c.args.length - 1].startsWith(`${SNAP}/`))).toBe(true)
+    expect(r.evidence.results.map(x => x.status)).toEqual(['PROVEN_CHECKED', 'PROVEN_CHECKED'])
+    expect(r.evidence.results[1].checker?.certificate_sha256).toBe(sha('certificate Counter.used-never-passes-the-cap.json'))
+  })
+
+  it('a certificate the executor will not snapshot (a link, a directory) is invalid and never checked', async () => {
+    const io = replayIO('proven', { unsnapshottable: true })
+    const r = await runVerifier(adapter, job(), io)
+    if (r.status !== 'ran') throw new Error(JSON.stringify(r))
+    expect(r.evidence.results.map(x => x.status)).toEqual(['INVALID_EVIDENCE', 'INVALID_EVIDENCE'])
+    expect(r.evidence.results[0].detail).toContain('could not be snapshotted')
+    expect(io.calls.some(c => c.command === 'gdp-wired-check' && c.args.includes('--json'))).toBe(false)
+  })
+
+  it('a snapshot that changes while it is checked is invalid', async () => {
+    const e = await evidenceFor('proven', job(), { swapSnapshot: true })
     expect(e.results.map(r => r.status)).toEqual(['INVALID_EVIDENCE', 'INVALID_EVIDENCE'])
     expect(e.results[0].detail).toContain('changed while it was checked')
   })
@@ -252,8 +288,8 @@ describe('gdp-wired live run', () => {
       const path = join(FIX, 'java', name)
       return { path, sha256: sha(readFileSync(path)) }
     }
-    const good = await runVerifier(real, job({ target: { revision: 'live', language: 'java', files: [file('Counter.java')] } }), nodeVerifierIO())
-    const bad = await runVerifier(real, job({ target: { revision: 'live', language: 'java', files: [file('CounterBroken.java')] } }), nodeVerifierIO())
+    const good = await runVerifier(real, job({ target: { revision: 'live', language: 'java', files: [file('Counter.java')] } }), nodeVerifierIO(), { allow_uncontained: true })
+    const bad = await runVerifier(real, job({ target: { revision: 'live', language: 'java', files: [file('CounterBroken.java')] } }), nodeVerifierIO(), { allow_uncontained: true })
     if (good.status !== 'ran' || bad.status !== 'ran') throw new Error(JSON.stringify([good, bad]))
     expect(good.evidence.results.map(r => r.status)).toEqual(['PROVEN_CHECKED', 'PROVEN_CHECKED'])
     expect(bad.evidence.results.find(r => r.property_id === LAW.cap)!.status).toBe('COUNTEREXAMPLE_CONFIRMED')

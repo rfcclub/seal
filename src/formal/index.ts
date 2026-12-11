@@ -10,11 +10,11 @@ export type {
 } from './evidence.js'
 export { runFormalCommand } from './cli.js'
 export {
-  runVerifier, validateJob, targetDigest, sha256Bytes, nodeVerifierIO, spawnBounded,
+  runVerifier, validateJob, targetDigest, sha256Bytes, nodeVerifierIO, spawnBounded, snapshotRegularFile,
 } from './adapter.js'
 export type {
   VerifierAdapter, VerifierCapability, VerifierJob, VerifierIO, VerifierRunResult, ToolRun, ExecOptions,
-  AdapterContext, AdapterOutput, Discovery,
+  AdapterContext, AdapterOutput, Discovery, Containment, RunVerifierOptions,
 } from './adapter.js'
 export { gdpWiredAdapter, GDP_WIRED_CAPABILITY } from './adapters/gdp-wired.js'
 export type { GdpWiredOptions } from './adapters/gdp-wired.js'

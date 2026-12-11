@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'bun:test'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
-  VERIFIER_CAPABILITIES, capabilityOf, evaluateFormalEvidence, parseFormalEvidence, runVerifier, spawnBounded, targetDigest, validateJob,
+  VERIFIER_CAPABILITIES, capabilityOf, evaluateFormalEvidence, nodeVerifierIO, parseFormalEvidence, runVerifier, sha256Bytes, spawnBounded, targetDigest, validateJob,
   type VerifierAdapter, type VerifierCapability, type VerifierIO, type VerifierJob,
 } from '../../src/formal/index.js'
 
@@ -29,6 +32,9 @@ function fakeIO(start = 1_000): VerifierIO & { clock: number } {
     readFile: () => new Uint8Array(),
     workdir: () => '/tmp/fake-workdir',
     now: () => io.clock,
+    snapshotFile: () => { throw new Error('no snapshots in this test') },
+    // The host declares the sandbox it runs tools in; the fake stands for a contained one.
+    containment: { filesystem: 'isolated' as const, network: 'none' as const },
   }
   return io
 }
@@ -40,6 +46,68 @@ function adapter(verify: VerifierAdapter['verify'], over: Partial<VerifierCapabi
 const checked = { name: 'fake-checker', version: '1', accepted: true }
 
 describe('runVerifier', () => {
+  it('refuses an executor that does not contain the verifier, unless the caller accepts the risk, and then says so', async () => {
+    const a = adapter(async () => ({ invocation: { command: 'f', args: [] }, runs: [], results: [{ property_id: 'p1', status: 'UNKNOWN' }] }))
+    const open = fakeIO(); open.containment = { filesystem: 'shared', network: 'open' }
+    const r = await runVerifier(a, job(), open)
+    expect(r).toMatchObject({ status: 'error' })
+    if (r.status !== 'error') throw new Error('expected an error')
+    expect(r.reason).toContain('does not isolate')
+    const undeclared = fakeIO(); delete (undeclared as Partial<VerifierIO>).containment
+    expect((await runVerifier(a, job(), undeclared)).status).toBe('error')
+    const accepted = await runVerifier(a, job(), open, { allow_uncontained: true })
+    if (accepted.status !== 'ran') throw new Error('expected a run')
+    expect(accepted.evidence.assumptions.join(' ')).toContain('without an isolated filesystem or network')
+  })
+
+  it('bounds discovery by the job deadline, not by the adapter', async () => {
+    const stuck = adapter(async () => ({ invocation: { command: 'f', args: [] }, runs: [], results: [] }), {}, () => new Promise(() => {}))
+    const io = fakeIO(); io.now = () => Date.now()
+    const r = await runVerifier(stuck, job({ limits: { timeout_ms: 50 } }), io)
+    expect(r).toMatchObject({ status: 'error' })
+    if (r.status !== 'error') throw new Error('expected an error')
+    expect(r.reason).toContain('discovery passed the job bound')
+  })
+
+  it('bounds verification by the job deadline: an adapter that never answers times every property out', async () => {
+    const stuck = adapter(() => new Promise(() => {}))
+    const io = fakeIO(); io.now = () => Date.now()
+    const r = await runVerifier(stuck, job({ limits: { timeout_ms: 50 } }), io)
+    if (r.status !== 'ran') throw new Error(JSON.stringify(r))
+    expect(r.evidence.results.map(x => x.status)).toEqual(['TIMEOUT', 'TIMEOUT'])
+  })
+
+  it('caps every tool call at the time left and stops the job\'s tools when it ends', async () => {
+    const seen: Array<{ timeout_ms: number; signal?: AbortSignal }> = []
+    const io = fakeIO(); io.now = () => Date.now()
+    io.exec = async (command, args, opts) => {
+      seen.push(opts)
+      return { command, args, exit_code: 0, stdout: '', stderr: '', timed_out: false, duration_ms: 0 }
+    }
+    const a = adapter(async ctx => {
+      await ctx.io.exec('tool', [], { timeout_ms: 3_600_000, max_output_bytes: 1024 })
+      return { invocation: { command: 'tool', args: [] }, runs: [], results: [] }
+    })
+    await runVerifier(a, job({ limits: { timeout_ms: 2_000 } }), io)
+    expect(seen).toHaveLength(1)
+    expect(seen[0].timeout_ms).toBeLessThanOrEqual(2_000)
+    expect(seen[0].signal?.aborted).toBe(true)
+  })
+
+  it('refuses a tool call made after the job\'s bound has passed', async () => {
+    const io = fakeIO()
+    let started = 0
+    io.exec = async (command, args) => { started++; return { command, args, exit_code: 0, stdout: '', stderr: '', timed_out: false, duration_ms: 0 } }
+    const a = adapter(async ctx => {
+      io.clock += 10_000
+      const late = await ctx.io.exec('tool', [], { timeout_ms: 1_000, max_output_bytes: 1024 })
+      expect(late.timed_out).toBe(true)
+      return { invocation: { command: 'tool', args: [] }, runs: [late], results: [] }
+    })
+    await runVerifier(a, job(), io)
+    expect(started).toBe(0)
+  })
+
   it('refuses a malformed job before it runs anything', async () => {
     let ran = false
     const a = adapter(async () => { ran = true; return { results: [], invocation: { command: 'x', args: [] }, runs: [] } })
@@ -255,5 +323,53 @@ describe('spawnBounded', () => {
     const r = await spawnBounded(node, ['-e', 'process.stdout.write(process.argv[1])', '$(echo hi); rm -rf /'], { timeout_ms: 5_000, max_output_bytes: 4096 })
     expect(r.exit_code).toBe(0)
     expect(r.stdout).toBe('$(echo hi); rm -rf /')
+  })
+
+  it('stops the tool when the job aborts it', async () => {
+    const ac = new AbortController()
+    setTimeout(() => ac.abort(), 100)
+    const r = await spawnBounded(node, ['-e', 'setTimeout(() => {}, 10000)'], { timeout_ms: 10_000, max_output_bytes: 1024, signal: ac.signal })
+    expect(r.duration_ms).toBeLessThan(5_000)
+    expect(r.error).toContain('aborted')
+  })
+
+  it('kills what the tool left running when it exits', async () => {
+    const script = "const c = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' }); process.stdout.write(String(c.pid)); process.exit(0)"
+    const r = await spawnBounded(node, ['-e', script], { timeout_ms: 10_000, max_output_bytes: 1024 })
+    const pid = Number(r.stdout)
+    expect(pid).toBeGreaterThan(0)
+    await new Promise(res => setTimeout(res, 200))
+    const alive = existsSync(`/proc/${pid}/stat`) && !/^\d+ \([^)]*\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8'))
+    expect(alive).toBe(false)
+  })
+})
+
+describe('nodeVerifierIO', () => {
+  it('declares that it does not isolate the tools it runs', () => {
+    expect(nodeVerifierIO().containment).toEqual({ filesystem: 'shared', network: 'open' })
+  })
+
+  it('snapshots a regular file inside the directory to a read-only copy outside it', () => {
+    const root = mkdtempSync(join(tmpdir(), 'seal-snap-test-'))
+    writeFileSync(join(root, 'cert.json'), 'certificate bytes')
+    const snap = nodeVerifierIO().snapshotFile(join(root, 'cert.json'), root)
+    expect(snap.path.startsWith(root)).toBe(false)
+    expect(readFileSync(snap.path, 'utf8')).toBe('certificate bytes')
+    expect(snap.sha256).toBe(sha256Bytes('certificate bytes'))
+    expect(statSync(snap.path).mode & 0o222).toBe(0)
+    writeFileSync(join(root, 'cert.json'), 'swapped later')
+    expect(readFileSync(snap.path, 'utf8')).toBe('certificate bytes')
+  })
+
+  it('refuses a link, a directory or a file that resolves outside the directory', () => {
+    const root = mkdtempSync(join(tmpdir(), 'seal-snap-test-'))
+    const outside = mkdtempSync(join(tmpdir(), 'seal-snap-out-'))
+    writeFileSync(join(outside, 'old.json'), 'an old certificate')
+    symlinkSync(join(outside, 'old.json'), join(root, 'link.json'))
+    mkdirSync(join(root, 'dir.json'))
+    const io = nodeVerifierIO()
+    expect(() => io.snapshotFile(join(root, 'link.json'), root)).toThrow()
+    expect(() => io.snapshotFile(join(root, 'dir.json'), root)).toThrow()
+    expect(() => io.snapshotFile(join(outside, 'old.json'), root)).toThrow()
   })
 })

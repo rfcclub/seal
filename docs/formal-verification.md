@@ -97,7 +97,8 @@ const job = {
   properties: ['used never passes the cap'],
   limits: { timeout_ms: 120_000 },
 }
-const run = await runVerifier(gdpWiredAdapter({ version: '0.66.0', bin: 'npx', binArgs: ['gdp-wired'] }), job)
+// sandboxedIO: the host's own executor, which isolates the tool's filesystem and network (see below).
+const run = await runVerifier(gdpWiredAdapter({ version: '0.66.0', bin: 'npx', binArgs: ['gdp-wired'] }), job, sandboxedIO)
 if (run.status === 'ran') {
   const report = evaluateFormalEvidence([run.evidence], {
     required: [{ property_id: 'used never passes the cap', contract_id: 'counter', contract_sha256: contractSha, requires: 'model_proof' }],
@@ -107,7 +108,13 @@ if (run.status === 'ran') {
 }
 ```
 
-`runVerifier` checks the job, asks the adapter whether its tool is installed, runs it under one bound for the whole job (every tool call is killed at the deadline and its output is capped), and bundles the result as `seal.formal-evidence/1`:
+`runVerifier` checks the job, asks the adapter whether its tool is installed, runs it under one bound for the whole job, and bundles the result as `seal.formal-evidence/1`.
+
+The bound is enforced by `runVerifier`, not by the adapter. Discovery and verification share one deadline; an adapter that has not answered by then is abandoned and every property it left is `TIMEOUT`. Every tool call is capped at the time left and refused once none is left, and when the job ends, for any reason, every tool it started is stopped. `nodeVerifierIO` starts each tool in its own process group without a shell, caps what it reads back, and kills the whole group at the deadline, on abort and when the tool exits.
+
+Containment is the host's to give. A `VerifierIO` declares its `containment`; `runVerifier` refuses to run a producer unless it declares an isolated filesystem and no network, or the caller passes `{ allow_uncontained: true }`. Then every result carries the assumption that the verifier ran without an isolated filesystem or network. `nodeVerifierIO` gives no such sandbox and declares `{ filesystem: 'shared', network: 'open' }`.
+
+The evidence:
 
 - `prover` carries the tool's pinned version and a `configuration_sha256` over the adapter, its options and its limits.
 - `target.sha256` is `targetDigest(files)`, so a policy can name the same files. Seal hashes each file itself (relative to `cwd` when the job gives one) before the run and refuses a job whose declared hashes do not match. It hashes them again after the run: if a file changed, every claimed proof or counterexample becomes `INVALID_EVIDENCE`.
@@ -129,12 +136,12 @@ Processes are started without a shell. The same job and the same tool output alw
 
 ### gdp-wired
 
-The adapter runs `gdp-wired check <files> --json --no-propose --ms <per-law ms> --cert <dir>`, then checks each certificate with `gdp-wired-check --json <cert>`, which uses the kernel alone. The mapping:
+The adapter runs `gdp-wired check <files> --json --no-propose --ms <per-law ms> --cert <dir>`, then checks each certificate with `gdp-wired-check --json <snapshot>`, which uses the kernel alone. The kernel never gets the producer's path: once the producer has exited, the host's `snapshotFile` copies the certificate, a regular file inside this run's certificate directory opened without following links, to a read-only place outside the producer's reach, and the certificate's SHA-256 in the evidence is of that copy. A link, a directory or a file outside the directory is not checked. The mapping:
 
 | gdp-wired says | Seal records |
 | --- | --- |
 | proven, certificate accepted by the kernel for this law | `PROVEN_CHECKED`, with the certificate's SHA-256 |
-| proven, certificate refused, accepted only for other laws, outside this run's certificate directory, or changed while it was checked | `INVALID_EVIDENCE` (the gate blocks) |
+| proven, certificate refused, accepted only for other laws, outside this run's certificate directory, not a regular file the host could snapshot, or changed while it was checked | `INVALID_EVIDENCE` (the gate blocks) |
 | proven, no certificate | `UNKNOWN` |
 | broken, with a run replayed on the code | `COUNTEREXAMPLE_CONFIRMED` (the gate blocks) |
 | broken, not replayed | `UNKNOWN` |
