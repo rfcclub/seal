@@ -82,6 +82,16 @@ export class CapabilityLedger {
     const kindChanged = prev !== undefined && prev.latest.kind !== r.kind
     t.latest = r
     t.generation++
+    // A revoked or unusable answer was about an earlier record; any later record needs a new check.
+    // A live answer stays, because it can only make the capability count as more alive.
+    if (t.check !== 'live') t.check = undefined
+    if (kindChanged) {
+      // The same id as another kind is treated as a new capability: retention, the old kind's
+      // expiry and any claim that it ended do not carry over.
+      t.retainedBy = undefined
+      t.expires_at = undefined
+      t.claimedEnded = false
+    }
     const reactivated = r.event === 'refreshed' || r.event === 'minted' || r.event === 'acquired'
     if (reactivated) {
       // A refreshed or re-acquired capability is new access: earlier checks, expiry and approvals no longer apply.
@@ -93,8 +103,6 @@ export class CapabilityLedger {
       if (r.expires_at !== undefined) t.expires_at = r.expires_at
       if (r.event === 'invalidated' || r.event === 'expired') t.claimedEnded = true
     }
-    // Retention was approved for one kind; the same id as another kind needs its own approval.
-    if (kindChanged) { t.retainedBy = undefined; t.check = undefined }
     this.caps.set(r.capability_id, t)
   }
 

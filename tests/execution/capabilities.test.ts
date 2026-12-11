@@ -187,4 +187,34 @@ describe('capability checks stay bound to what was checked', () => {
     expect(g.capabilityState().residual).toEqual(['res:b', 'res:c'])
     expect(g.close('DONE').final_state).toBe('BLOCKED')
   })
+
+  it('recording the same id as another kind keeps a live answer and drops the old kind\'s expiry', async () => {
+    const g = gate(Date.parse('2026-12-11T13:00:00Z'))
+    g.recordCapability({ capability_id: 'token:k', kind: 'token', event: 'minted', risk: 'high', expires_at: '2026-12-11T12:30:00Z' })
+    g.recordRollback({})
+    await g.verifyCapabilities(async () => 'live')
+    g.recordCapability({ capability_id: 'token:k', kind: 'session', event: 'observed', risk: 'high' })
+    expect(g.capabilityState().residual).toEqual(['token:k'])
+    expect(g.close('DONE').final_state).toBe('BLOCKED')
+  })
+
+  it('a kind change also drops an earlier claim that the capability ended', () => {
+    const g = gate()
+    g.recordCapability({ capability_id: 'token:m', kind: 'token', event: 'minted', risk: 'high' })
+    g.recordCapability({ capability_id: 'token:m', kind: 'token', event: 'invalidated', risk: 'high' })
+    g.recordCapability({ capability_id: 'token:m', kind: 'session', event: 'observed', risk: 'high' })
+    g.recordRollback({})
+    expect(g.capabilityState().residual).toEqual(['token:m'])
+  })
+
+  it('a revoked answer does not cover a later record of the same capability', async () => {
+    const g = gate()
+    g.recordCapability({ capability_id: 'token:d', kind: 'token', event: 'minted', risk: 'high' })
+    g.recordRollback({})
+    await g.verifyCapabilities(async () => 'revoked')
+    g.recordCapability({ capability_id: 'token:d', kind: 'token', event: 'delegated', risk: 'high' })
+    expect(g.capabilityState().state).toBe('RESTORED_WITH_RESIDUAL_CAPABILITY')
+    await g.verifyCapabilities(async () => 'revoked')
+    expect(g.capabilityState().state).toBe('RESTORED_AND_REVOKED')
+  })
 })
