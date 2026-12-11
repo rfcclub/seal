@@ -289,7 +289,7 @@ The verified sender, with its attestation, is recorded on the envelope's receipt
 - A message with `derived_from` counts for no more than the weakest message it draws on; a source the gate never received counts as a suggestion, so one unknown or weak source caps the whole message (`DERIVED_AUTHORITY_CAPPED`). Forwarding or rephrasing never raises authority.
 - An expired message counts as an `observation` (`ENVELOPE_EXPIRED`). Malformed and repeated ids are refused (`MALFORMED_ENVELOPE`, `DUPLICATE_MESSAGE_ID`).
 
-A message never authorizes an action by itself. An intent can cite it with `authority: { kind: 'delegation', ref, envelope_id }`; the gate then also checks that the message counted as an assignment or authorization under the same delegation, to this agent, for this operation, effects and targets (`ENVELOPE_NOT_AUTHORITATIVE`). Every envelope is recorded in the receipt.
+A message never authorizes an action by itself. An intent can cite it with `authority: { kind: 'delegation', ref, envelope_id }`; the gate then also checks that the message counted as an assignment or authorization under the same delegation, to this agent, for this operation, effects and targets (`ENVELOPE_NOT_AUTHORITATIVE`). An envelope that has expired since it was received can no longer be cited (`ENVELOPE_EXPIRED`). Every envelope is recorded in the receipt.
 
 ## Continuity
 

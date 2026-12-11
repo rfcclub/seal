@@ -372,6 +372,12 @@ export class ExecutionGate {
     if (envId !== undefined) {
       const got = this.envelopes.get(envId)
       const req = got?.envelope.requested_action
+      const exp = got?.envelope.expires_at
+      if (exp !== undefined && Date.parse(exp) < this.now()) {
+        // Judged at receipt, but authority is time-bounded: recheck at use.
+        deny('ENVELOPE_EXPIRED', `message ${envId} expired at ${exp}`, 'CrossAgentInstruction')
+        return { chain }
+      }
       const ok = got && AUTHORITATIVE_KINDS.has(got.kind) && got.envelope.delegation_id === d.delegation_id &&
         got.envelope.recipient === intent.agent.agent_id && req && req.operation === intent.operation &&
         effective.every(e => req.effects.includes(e)) && intent.targets.every(t => targetInScope(t, req.targets))

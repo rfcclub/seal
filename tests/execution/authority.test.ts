@@ -265,6 +265,18 @@ describe('authority envelopes', () => {
     expect(codes(other)).toContain('ENVELOPE_NOT_AUTHORITATIVE')
   })
 
+  it('an assignment that expires after it was received can no longer be cited', () => {
+    let now = NOW
+    const g = new ExecutionGate(policy, { now: () => now, verifySender })
+    expect(g.receiveEnvelope(envelope({ expires_at: '2026-12-11T12:30:00Z' })).effective_kind).toBe('task_assignment')
+    const cite = { authority: { kind: 'delegation' as const, ref: 'del-sub', envelope_id: 'm1' } }
+    expect(g.evaluate(intent({ action_id: 'x1', ...cite })).decision).toBe('ALLOW')
+    now = Date.parse('2026-12-11T13:00:00Z')
+    const late = g.evaluate(intent({ action_id: 'x2', ...cite }))
+    expect(late.decision).not.toBe('ALLOW')
+    expect(codes(late)).toContain('ENVELOPE_EXPIRED')
+  })
+
   it('malformed envelopes are refused and every envelope lands in the receipt', () => {
     const g = gate()
     const bad = g.receiveEnvelope({ ...envelope(), kind: 'command' as never })
