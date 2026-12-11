@@ -198,6 +198,32 @@ describe('capability checks stay bound to what was checked', () => {
     expect(g.close('DONE').final_state).toBe('BLOCKED')
   })
 
+  it('a retained capability that comes back as another kind does not keep the old kind\'s past expiry', () => {
+    const g = gate(Date.parse('2026-12-11T13:00:00Z'))
+    g.recordCapability({ capability_id: 'res:x', kind: 'external_resource', event: 'acquired', risk: 'low', expires_at: '2026-12-11T12:30:00Z' })
+    g.retainCapability('res:x', 'human:gary')
+    g.recordCapability({ capability_id: 'res:x', kind: 'token', event: 'observed', risk: 'high' })
+    g.recordRollback({})
+    expect(g.capabilityState().residual).toEqual(['res:x'])
+    expect(g.close('DONE').final_state).toBe('BLOCKED')
+  })
+
+  it('handing a retained capability to someone else ends the retention', () => {
+    const g = gate()
+    g.recordCapability({ capability_id: 'res:d', kind: 'external_resource', event: 'acquired', risk: 'low' })
+    g.retainCapability('res:d', 'human:gary')
+    g.recordCapability({ capability_id: 'res:d', kind: 'external_resource', event: 'delegated', risk: 'low' })
+    g.recordCapability({ capability_id: 'res:t', kind: 'external_resource', event: 'acquired', risk: 'low' })
+    g.retainCapability('res:t', 'human:gary')
+    g.recordCapability({ capability_id: 'res:t', kind: 'external_resource', event: 'transferred', risk: 'low' })
+    g.recordCapability({ capability_id: 'res:o', kind: 'external_resource', event: 'acquired', risk: 'low' })
+    g.retainCapability('res:o', 'human:gary')
+    g.recordCapability({ capability_id: 'res:o', kind: 'external_resource', event: 'observed', risk: 'low' })
+    g.recordRollback({})
+    expect(g.capabilityState().residual).toEqual(['res:d', 'res:t'])
+    expect(g.close('DONE').final_state).toBe('BLOCKED')
+  })
+
   it('a kind change also drops an earlier claim that the capability ended', () => {
     const g = gate()
     g.recordCapability({ capability_id: 'token:m', kind: 'token', event: 'minted', risk: 'high' })

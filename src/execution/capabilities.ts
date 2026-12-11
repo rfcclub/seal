@@ -85,6 +85,8 @@ export class CapabilityLedger {
     // A revoked or unusable answer was about an earlier record; any later record needs a new check.
     // A live answer stays, because it can only make the capability count as more alive.
     if (t.check !== 'live') t.check = undefined
+    // Handing the capability to someone else is a new exposure; the approval to keep it covered the old holder.
+    if (r.event === 'delegated' || r.event === 'transferred') t.retainedBy = undefined
     if (kindChanged) {
       // The same id as another kind is treated as a new capability: retention, the old kind's
       // expiry and any claim that it ended do not carry over.
