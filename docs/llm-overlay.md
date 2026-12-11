@@ -125,7 +125,7 @@ The reviewer returns five lists and two numbers: `suspected_issues`, `missing_re
 | `evidence_gaps` | `MISSING_EVIDENCE` | MEDIUM |
 | `possible_edge_cases` | `AMBIGUITY` | LOW |
 
-These go in `llm_findings` with layer L2 and source `llm-overlay`. **They do not change `trust_score` or `verdict`.** In a test, a reviewer that reported a missing requirement (HIGH) left the review at `PASS` 100 while the HIGH finding showed up in `blocking_issues`. So `blocking_issues` can be non-empty on a `PASS` when the LLM reviewer is on.
+These go in `llm_findings` with layer L2 and source `llm-overlay`. **They do not change `trust_score` or `verdict`.** In a test, a reviewer that reported a missing requirement (HIGH) left the review at `PASS` 100 while the HIGH finding showed up in `blocking_issues`. So `blocking_issues` can be non-empty on a `PASS` when the LLM reviewer is on. To turn a reviewer's findings into obligations that a trusted verifier or a named person must settle, see [Semantic obligations](semantic-obligations.md).
 
 Exactly two things from the reviewer can affect the outcome:
 

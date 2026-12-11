@@ -181,6 +181,7 @@ The reviewer's finding is listed but the verdict is unchanged (see [what the rev
 | [Test reports](docs/test-reports.md) | `evidence.test_reports`: JUnit (Godot GUT) and .NET TRX reports, bound to criteria by id; only reports the calling application attests count as coverage |
 | [Execution evidence](docs/execution-evidence.md) | Strict mode: build, test, regression, static analysis and benchmark obligations checked through a trusted verifier, not read from logs |
 | [Harness security pack](docs/harness-security.md) | Credential, path, hook, resume, OAuth redirect and permission replay checks against your agent harness, with deterministic receipts |
+| [Semantic obligations](docs/semantic-obligations.md) | Model findings as proposals with source spans, settled only by a trusted verifier or a scoped human disposition |
 | [API workflow evidence](docs/api-workflow.md) | REST workflow traces checked against a state-machine model, kept apart from model proofs, with coverage and replay |
 | [Python](docs/python.md) | Calling Seal from Python |
 | [Agent hooks and Orca](docs/agent-hooks.md) | Hooks and the agent/git workflow |
