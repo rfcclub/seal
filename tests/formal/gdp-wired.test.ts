@@ -247,6 +247,13 @@ describe('gdp-wired adapter', () => {
     expect(evaluateFormalEvidence([e], policyFor(job({ properties: [LAW.cap, 'used is never negative'] }))).verdict).toBe('ESCALATE_TO_REVIEWER')
   })
 
+  it('refuses GDScript and C# targets rather than claiming a result for them', async () => {
+    for (const language of ['gdscript', 'csharp']) {
+      const r = await runVerifier(adapter, job({ target: { revision: 'r', language, files: [{ path: 'x', sha256: H('a') }] } }), replayIO('proven'))
+      expect(r).toEqual({ status: 'error', adapter: 'gdp-wired', reason: `gdp-wired does not support ${language}` })
+    }
+  })
+
   it('unreadable tool output is TOOL_ERROR with the tool\'s own message', async () => {
     const e = await evidenceFor('proven', job(), { garbage: true })
     expect(e.results.map(r => r.status)).toEqual(['TOOL_ERROR', 'TOOL_ERROR'])

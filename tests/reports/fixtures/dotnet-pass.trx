@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="7d1f0d64-0000-4000-8000-000000000001" name="ci@build 2026-12-11 10:00:00" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Results>
+    <UnitTestResult executionId="e1" testId="t1" testName="SC_0003_SaveThenRespawn_RestoresCheckpoint" computerName="ci" duration="00:00:00.0123456" startTime="2026-12-11T10:00:00.000+00:00" endTime="2026-12-11T10:00:00.012+00:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="l1" relativeResultsDirectory="e1" />
+    <UnitTestResult executionId="e2" testId="t2" testName="SC_0004_Reconstructor_KeepsMethodOrder" computerName="ci" duration="00:00:01.5000000" startTime="2026-12-11T10:00:00.000+00:00" endTime="2026-12-11T10:00:01.500+00:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="NotExecuted" testListId="l1" relativeResultsDirectory="e2" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="SC_0003_SaveThenRespawn_RestoresCheckpoint" storage="game.tests.dll" id="t1">
+      <TestMethod codeBase="game.tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="Game.Tests.SaveSystemTests" name="SC_0003_SaveThenRespawn_RestoresCheckpoint" />
+    </UnitTest>
+    <UnitTest name="SC_0004_Reconstructor_KeepsMethodOrder" storage="game.tests.dll" id="t2">
+      <TestMethod codeBase="game.tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="Game.Tests.ReconstructorTests" name="SC_0004_Reconstructor_KeepsMethodOrder" />
+    </UnitTest>
+  </TestDefinitions>
+  <ResultSummary outcome="Completed">
+    <Counters total="2" executed="1" passed="1" failed="0" />
+  </ResultSummary>
+</TestRun>
