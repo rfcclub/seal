@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'bun:test'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runFormalCommand } from '../../src/formal/index.js'
+import { sha256Json } from '../../src/execution/index.js'
 
 const fx = (n: string) => join(import.meta.dir, 'fixtures', `${n}.json`)
 const dir = mkdtempSync(join(tmpdir(), 'seal-formal-'))
@@ -15,7 +16,12 @@ writeFileSync(policyPath, JSON.stringify({
 const attestPath = join(dir, 'attestations.json')
 writeFileSync(attestPath, JSON.stringify([{
   property_id: 'withdraw-never-negative', contract_sha256: 'c'.repeat(64), target_sha256: 'a'.repeat(64), certificate_sha256: 'd'.repeat(64),
-  checker: { name: 'openjml-check', version: '21-0.21' },
+  evidence_sha256: sha256Json(JSON.parse(readFileSync(fx('proven-checked'), 'utf8'))), checker: { name: 'openjml-check', version: '21-0.21' },
+}]))
+const replayPath = join(dir, 'replays.json')
+writeFileSync(replayPath, JSON.stringify([{
+  property_id: 'withdraw-never-negative', contract_sha256: 'c'.repeat(64), target_sha256: 'a'.repeat(64), counterexample_sha256: 'b'.repeat(64),
+  evidence_sha256: sha256Json(JSON.parse(readFileSync(fx('counterexample-confirmed'), 'utf8'))), replayed: true,
 }]))
 
 function run(files: string[], flags: Record<string, string | boolean>) {
@@ -35,6 +41,14 @@ describe('seal formal', () => {
     const r = run([fx('proven-checked')], { policy: policyPath })
     expect(r.code).toBe(1)
     expect(r.out).toContain('no trusted checker verified the proof')
+  })
+
+  it('blocks on a counterexample a trusted replay confirmed, and escalates on one it did not', () => {
+    const confirmed = run([fx('counterexample-confirmed')], { policy: policyPath, 'replay-attestations': replayPath })
+    expect(confirmed.code).toBe(1)
+    expect(confirmed.out).toContain('Formal verification: BLOCK')
+    expect(run([fx('counterexample-confirmed')], { policy: policyPath }).out).toContain('Formal verification: ESCALATE_TO_REVIEWER')
+    expect(run([fx('counterexample-confirmed')], { policy: policyPath, 'replay-attestations': true }).code).toBe(2)
   })
 
   it('exits 2 on unusable checker attestations', () => {

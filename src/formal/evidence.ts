@@ -91,18 +91,52 @@ export interface VerifiedChecker { name: string; version: string }
  */
 export type CheckerVerifier = (binding: Readonly<CheckerBinding>) => VerifiedChecker | null | undefined
 
+/** What a trusted replay step is asked about one reported counterexample. */
+export interface ReplayBinding {
+  property_id: string
+  contract_id: string
+  contract_sha256: string
+  target_sha256: string
+  evidence_kind: 'source_proof' | 'model_proof'
+  counterexample: { artifact_ref: string; sha256: string }
+  evidence_sha256: string
+}
+
+/**
+ * A host adapter backed by a replay the host ran itself on the target. Return `{ replayed: true }`
+ * when the counterexample reproduced, null otherwise.
+ */
+export type ReplayVerifier = (binding: Readonly<ReplayBinding>) => { replayed: true } | null | undefined
+
 export interface FormalEvaluationOptions {
   /** Without it no proof counts: a claimed proof reads CHECKER_UNVERIFIED. */
   verifyChecker?: CheckerVerifier
+  /** Without it no counterexample is confirmed: a reported one reads REPLAY_UNVERIFIED, which still stops a pass. */
+  verifyReplay?: ReplayVerifier
 }
 
-/** One record written by a trusted checker step: this certificate was accepted for this property, contract and target. */
+/**
+ * One record written by a trusted checker step: this certificate was accepted for this property,
+ * contract and target, in exactly this evidence (its digest covers the prover, its configuration,
+ * the assumptions and the evidence kind).
+ */
 export interface CheckerAttestation {
   property_id: string
   contract_sha256: string
   target_sha256: string
+  evidence_sha256: string
   certificate_sha256: string
   checker: VerifiedChecker
+}
+
+/** One record written by a trusted replay step: this counterexample, from exactly this evidence, reproduced on the target. */
+export interface ReplayAttestation {
+  property_id: string
+  contract_sha256: string
+  target_sha256: string
+  evidence_sha256: string
+  counterexample_sha256: string
+  replayed: true
 }
 
 export interface FormalPropertyVerdict {
@@ -111,9 +145,10 @@ export interface FormalPropertyVerdict {
   outcome: PropertyOutcome
   /**
    * The status after the gate's checks: a claimed proof that fails them reads INVALID_EVIDENCE,
-   * and one no trusted verifier confirmed reads CHECKER_UNVERIFIED.
+   * one no trusted verifier confirmed reads CHECKER_UNVERIFIED, and a counterexample no trusted
+   * replay confirmed reads REPLAY_UNVERIFIED.
    */
-  status: FormalStatus | 'MISSING' | 'CHECKER_UNVERIFIED'
+  status: FormalStatus | 'MISSING' | 'CHECKER_UNVERIFIED' | 'REPLAY_UNVERIFIED'
   /** The checker the trusted verifier confirmed, for a proven property. */
   checker?: VerifiedChecker
   evidence_kind?: FormalEvidenceKind
@@ -238,7 +273,17 @@ export function evaluateFormalEvidence(rawEvidence: readonly unknown[], policy: 
           else if (check === null) { status = 'CHECKER_UNVERIFIED'; reasons.push('no trusted checker verified the proof') }
           else verified = check
         }
-        if (status === 'CHECKER_UNVERIFIED') {
+        if (!reasons.length && r.status === 'COUNTEREXAMPLE_CONFIRMED' && !confirmReplay(options.verifyReplay, {
+          property_id: req.property_id, contract_id: req.contract_id, contract_sha256: req.contract_sha256,
+          target_sha256: (e.evidence_kind === 'model_proof' ? policy.model_sha256 : policy.source_sha256)!,
+          evidence_kind: e.evidence_kind as 'source_proof' | 'model_proof',
+          counterexample: { artifact_ref: r.counterexample!.artifact_ref, sha256: r.counterexample!.sha256 },
+          evidence_sha256: evidenceSha[index],
+        })) {
+          status = 'REPLAY_UNVERIFIED'
+          reasons.push('no trusted replay confirmed the counterexample')
+        }
+        if (status === 'CHECKER_UNVERIFIED' || status === 'REPLAY_UNVERIFIED') {
           // not proven, and not invalid: nothing contradicts the claim, nothing trusted confirms it
         } else if (reasons.length && (r.status === 'PROVEN_CHECKED' || r.status === 'COUNTEREXAMPLE_CONFIRMED')) {
           status = 'INVALID_EVIDENCE'
@@ -258,9 +303,10 @@ export function evaluateFormalEvidence(rawEvidence: readonly unknown[], policy: 
         })
       }
     }
-    // A refutation outranks everything, and invalid evidence is never hidden behind another run's proof.
+    // A refutation outranks everything, and invalid evidence or an unconfirmed refutation is never hidden behind another run's proof.
     return candidates.find(c => c.outcome === 'refuted') ??
       candidates.find(c => c.status === 'INVALID_EVIDENCE') ??
+      candidates.find(c => c.status === 'REPLAY_UNVERIFIED') ??
       candidates.find(c => c.outcome === 'proven') ??
       candidates[0] ?? {
         property_id: req.property_id, requires: req.requires, outcome: 'not_proven', status: 'MISSING', assumptions: [],
@@ -268,8 +314,9 @@ export function evaluateFormalEvidence(rawEvidence: readonly unknown[], policy: 
       }
   })
 
+  // Evidence the gate could not read is invalid evidence: it blocks, whatever else passed.
   const verdict: Verdict =
-    properties.some(p => p.outcome === 'refuted' || p.status === 'INVALID_EVIDENCE') ? 'BLOCK'
+    rejected.length > 0 || properties.some(p => p.outcome === 'refuted' || p.status === 'INVALID_EVIDENCE') ? 'BLOCK'
       : properties.every(p => p.outcome === 'proven') ? 'PASS'
         : 'ESCALATE_TO_REVIEWER'
 
@@ -296,28 +343,59 @@ function confirmChecker(verify: CheckerVerifier | undefined, binding: CheckerBin
   return { name: answer.name, version: answer.version }
 }
 
+/** Asks the replay verifier. Only an exact `{ replayed: true }` confirms; a throw or anything else does not. */
+function confirmReplay(verify: ReplayVerifier | undefined, binding: ReplayBinding): boolean {
+  if (!verify) return false
+  try {
+    const answer: unknown = verify(Object.freeze(structuredClone(binding)))
+    return obj(answer) && answer.replayed === true
+  } catch { return false }
+}
+
+const hex = (...hs: unknown[]) => hs.every(h => typeof h === 'string' && HEX64.test(h))
+
 /**
  * Builds a verifier from a trusted checker step's attestations. A proof is confirmed only when an
- * attestation names the same property, contract hash, target hash and certificate hash.
+ * attestation names the same property, contract hash, target hash, evidence digest and certificate hash.
  */
 export function checkerVerifierFromAttestations(list: readonly CheckerAttestation[]): CheckerVerifier {
   if (!Array.isArray(list)) throw new TypeError('checker attestations must be an array')
   const records = list.map(a => {
     if (!obj(a) || !str(a.property_id) || !obj(a.checker) || !str(a.checker.name) || !str(a.checker.version) ||
-      ![a.contract_sha256, a.target_sha256, a.certificate_sha256].every(h => typeof h === 'string' && HEX64.test(h))) {
-      throw new TypeError('each checker attestation needs property_id, contract_sha256, target_sha256, certificate_sha256 and checker name and version')
+      !hex(a.contract_sha256, a.target_sha256, a.evidence_sha256, a.certificate_sha256)) {
+      throw new TypeError('each checker attestation needs property_id, contract_sha256, target_sha256, evidence_sha256, certificate_sha256 and checker name and version')
     }
     return structuredClone(a) as unknown as CheckerAttestation
   })
   return b => {
     const hit = records.find(a => a.property_id === b.property_id && a.contract_sha256 === b.contract_sha256 &&
-      a.target_sha256 === b.target_sha256 && b.certificate_sha256 !== undefined && a.certificate_sha256 === b.certificate_sha256)
+      a.target_sha256 === b.target_sha256 && a.evidence_sha256 === b.evidence_sha256 &&
+      b.certificate_sha256 !== undefined && a.certificate_sha256 === b.certificate_sha256)
     return hit ? { name: hit.checker.name, version: hit.checker.version } : null
   }
 }
 
+/**
+ * Builds a replay verifier from a trusted replay step's attestations. A counterexample is confirmed
+ * only when an attestation names the same property, contract hash, target hash, evidence digest and artifact hash.
+ */
+export function replayVerifierFromAttestations(list: readonly ReplayAttestation[]): ReplayVerifier {
+  if (!Array.isArray(list)) throw new TypeError('replay attestations must be an array')
+  const records = list.map(a => {
+    if (!obj(a) || !str(a.property_id) || a.replayed !== true || !hex(a.contract_sha256, a.target_sha256, a.evidence_sha256, a.counterexample_sha256)) {
+      throw new TypeError('each replay attestation needs property_id, contract_sha256, target_sha256, evidence_sha256, counterexample_sha256 and replayed: true')
+    }
+    return structuredClone(a) as unknown as ReplayAttestation
+  })
+  return b => records.some(a => a.property_id === b.property_id && a.contract_sha256 === b.contract_sha256 &&
+    a.target_sha256 === b.target_sha256 && a.evidence_sha256 === b.evidence_sha256 && a.counterexample_sha256 === b.counterexample.sha256)
+    ? { replayed: true } : null
+}
+
 function validatePolicy(p: FormalPolicy): void {
-  if (!obj(p) || !Array.isArray(p.required)) throw new TypeError('FormalPolicy.required must be an array')
+  if (!obj(p) || !Array.isArray(p.required) || p.required.length === 0) {
+    throw new TypeError('FormalPolicy.required must name at least one property; a policy that requires nothing would pass anything')
+  }
   if (typeof p.source_sha256 !== 'string' || !HEX64.test(p.source_sha256)) throw new TypeError('FormalPolicy.source_sha256 must be a SHA-256 hex digest')
   if (p.model_sha256 !== undefined && (typeof p.model_sha256 !== 'string' || !HEX64.test(p.model_sha256))) {
     throw new TypeError('FormalPolicy.model_sha256 must be a SHA-256 hex digest')

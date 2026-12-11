@@ -2,9 +2,10 @@ import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  FORMAL_STATUSES, checkerVerifierFromAttestations, evaluateFormalEvidence, formatFormalSummary, parseFormalEvidence,
-  type CheckerBinding, type FormalPolicy,
+  FORMAL_STATUSES, checkerVerifierFromAttestations, evaluateFormalEvidence, formatFormalSummary, parseFormalEvidence, replayVerifierFromAttestations,
+  type CheckerAttestation, type CheckerBinding, type FormalPolicy, type ReplayAttestation, type ReplayBinding,
 } from '../../src/formal/index.js'
+import { sha256Json } from '../../src/execution/index.js'
 
 const fixture = (name: string) => JSON.parse(readFileSync(join(import.meta.dir, 'fixtures', `${name}.json`), 'utf8'))
 const H = (c: string) => c.repeat(64)
@@ -14,14 +15,31 @@ const policy: FormalPolicy = {
   source_sha256: H('a'),
 }
 
-// What the trusted checker step in CI recorded for the fixtures' proofs.
-const attest = (target: string) => ({
+// What the host's trusted checker and replay steps recorded for exactly this evidence.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function attestations(evidence: any[], p: FormalPolicy) {
+  const checks: CheckerAttestation[] = [], replays: ReplayAttestation[] = []
+  for (const e of evidence) {
+    for (const r of e?.results ?? []) {
+      const req = p.required.find(x => x.property_id === r.property_id)
+      if (!req) continue
+      const base = {
+        property_id: r.property_id, contract_sha256: req.contract_sha256, evidence_sha256: sha256Json(e),
+        target_sha256: (e.evidence_kind === 'model_proof' ? p.model_sha256 : p.source_sha256) ?? H('0'),
+      }
+      if (r.checker?.certificate_sha256) checks.push({ ...base, certificate_sha256: r.checker.certificate_sha256, checker: { name: r.checker.name, version: r.checker.version } })
+      if (r.counterexample?.sha256) replays.push({ ...base, counterexample_sha256: r.counterexample.sha256, replayed: true })
+    }
+  }
+  return { verifyChecker: checkerVerifierFromAttestations(checks), verifyReplay: replayVerifierFromAttestations(replays) }
+}
+const attest = (target: string, evidence: unknown = fixture('proven-checked')) => ({
   property_id: 'withdraw-never-negative', contract_sha256: H('c'), target_sha256: target, certificate_sha256: H('d'),
-  checker: { name: 'openjml-check', version: '21-0.21' },
+  evidence_sha256: sha256Json(evidence), checker: { name: 'openjml-check', version: '21-0.21' },
 })
-const trusted = checkerVerifierFromAttestations([attest(H('a')), attest(H('9'))])
+const trusted = checkerVerifierFromAttestations([attest(H('a'))])
 
-const one = (evidence: unknown[], p: FormalPolicy = policy) => evaluateFormalEvidence(evidence, p, { verifyChecker: trusted })
+const one = (evidence: unknown[], p: FormalPolicy = policy) => evaluateFormalEvidence(evidence, p, attestations(evidence, p))
 
 describe('formal verification evidence', () => {
   it('every fixture parses against the schema', () => {
@@ -81,7 +99,7 @@ describe('formal verification evidence', () => {
     const outOfScope = fixture('proven-checked'); outOfScope.scope.properties = ['something-else']
     const r = one([forged, incomplete, outOfScope])
     expect(r.rejected_evidence.map(x => x.index)).toEqual([0, 1, 2])
-    expect(r.verdict).toBe('ESCALATE_TO_REVIEWER')
+    expect(r.verdict).toBe('BLOCK')
   })
 
   it('a counterexample that was not replayed is invalid evidence', () => {
@@ -188,17 +206,84 @@ describe('checker acceptance comes from a trusted verifier, not the evidence', (
   })
 
   it('attestations match only the exact property, contract, target and certificate', () => {
+    const verdictWith = (e: unknown) => evaluateFormalEvidence([e], policy, { verifyChecker: trusted }).properties[0].status
+    expect(verdictWith(fixture('proven-checked'))).toBe('PROVEN_CHECKED')
     const otherCert = fixture('proven-checked'); otherCert.results[0].checker.certificate_sha256 = H('7')
-    expect(one([otherCert]).properties[0].status).toBe('CHECKER_UNVERIFIED')
+    expect(verdictWith(otherCert)).toBe('CHECKER_UNVERIFIED')
     const noCert = fixture('proven-checked'); delete noCert.results[0].checker.certificate_sha256
-    expect(one([noCert]).properties[0].status).toBe('CHECKER_UNVERIFIED')
+    expect(verdictWith(noCert)).toBe('CHECKER_UNVERIFIED')
     const onlyModel = checkerVerifierFromAttestations([attest(H('9'))])
     expect(evaluateFormalEvidence([fixture('proven-checked')], policy, { verifyChecker: onlyModel }).verdict).toBe('ESCALATE_TO_REVIEWER')
+  })
+
+  it('an attestation binds the exact evidence: the same certificate with other assumptions or prover settings is not confirmed', () => {
+    const verdictWith = (e: unknown) => evaluateFormalEvidence([e], policy, { verifyChecker: trusted }).properties[0].status
+    const fewer = fixture('proven-checked'); fewer.assumptions = []
+    expect(verdictWith(fewer)).toBe('CHECKER_UNVERIFIED')
+    const config = fixture('proven-checked'); config.prover.configuration_sha256 = H('8')
+    expect(verdictWith(config)).toBe('CHECKER_UNVERIFIED')
   })
 
   it('rejects malformed attestations', () => {
     expect(() => checkerVerifierFromAttestations({} as never)).toThrow(TypeError)
     expect(() => checkerVerifierFromAttestations([{ ...attest(H('a')), certificate_sha256: 'x' }])).toThrow(TypeError)
     expect(() => checkerVerifierFromAttestations([{ ...attest(H('a')), checker: { name: 'c' } } as never])).toThrow(TypeError)
+    const { evidence_sha256: _, ...unbound } = attest(H('a'))
+    expect(() => checkerVerifierFromAttestations([unbound as never])).toThrow(TypeError)
+    expect(() => replayVerifierFromAttestations([{ property_id: 'p' } as never])).toThrow(TypeError)
+  })
+})
+
+describe('a gate that cannot read its input does not pass', () => {
+  it('rejected evidence blocks, even beside a valid proof', () => {
+    const good = fixture('proven-checked')
+    const r = evaluateFormalEvidence([good, { schema: 'nope' }], policy, attestations([good], policy))
+    expect(r.properties[0].outcome).toBe('proven')
+    expect(r.verdict).toBe('BLOCK')
+  })
+
+  it('refuses a policy that requires nothing', () => {
+    expect(() => evaluateFormalEvidence([], { ...policy, required: [] })).toThrow(TypeError)
+  })
+})
+
+describe('a counterexample is confirmed by a trusted replay, not by the producer', () => {
+  const cx = () => fixture('counterexample-confirmed')
+
+  it('a reported counterexample with no trusted replay is not a confirmed refutation, and still stops a pass', () => {
+    const r = evaluateFormalEvidence([cx()], policy)
+    expect(r.verdict).toBe('ESCALATE_TO_REVIEWER')
+    expect(r.properties[0]).toMatchObject({ outcome: 'not_proven', status: 'REPLAY_UNVERIFIED' })
+    expect(r.properties[0].reasons).toContain('no trusted replay confirmed the counterexample')
+    const good = fixture('proven-checked')
+    const both = evaluateFormalEvidence([good, cx()], policy, attestations([good], policy))
+    expect(both.verdict).toBe('ESCALATE_TO_REVIEWER')
+  })
+
+  it('the replay verifier is asked about the policy hashes, the artifact and the evidence digest', () => {
+    const seen: ReplayBinding[] = []
+    const e = cx()
+    const r = evaluateFormalEvidence([e], policy, { verifyReplay: b => { seen.push(b); return { replayed: true } } })
+    expect(r.verdict).toBe('BLOCK')
+    expect(r.properties[0].outcome).toBe('refuted')
+    expect(seen[0]).toMatchObject({
+      property_id: 'withdraw-never-negative', contract_id: 'account-withdraw', contract_sha256: H('c'), target_sha256: H('a'),
+      evidence_kind: 'source_proof', counterexample: { artifact_ref: 'cex/withdraw-negative.json', sha256: H('b') }, evidence_sha256: sha256Json(e),
+    })
+  })
+
+  it('a replay verifier that refuses, throws or answers badly leaves the counterexample unverified', () => {
+    for (const verifyReplay of [() => null, () => { throw new Error('down') }, () => ({ replayed: 'yes' }) as never]) {
+      expect(evaluateFormalEvidence([cx()], policy, { verifyReplay }).properties[0].status).toBe('REPLAY_UNVERIFIED')
+    }
+  })
+
+  it('replay attestations match only the exact property, contract, target, evidence and artifact', () => {
+    const e = cx()
+    const rec = { property_id: 'withdraw-never-negative', contract_sha256: H('c'), target_sha256: H('a'), evidence_sha256: sha256Json(e), counterexample_sha256: H('b'), replayed: true as const }
+    expect(evaluateFormalEvidence([e], policy, { verifyReplay: replayVerifierFromAttestations([rec]) }).verdict).toBe('BLOCK')
+    expect(evaluateFormalEvidence([e], policy, { verifyReplay: replayVerifierFromAttestations([{ ...rec, counterexample_sha256: H('6') }]) }).verdict).toBe('ESCALATE_TO_REVIEWER')
+    const edited = cx(); edited.results[0].detail = 'something else'
+    expect(evaluateFormalEvidence([edited], policy, { verifyReplay: replayVerifierFromAttestations([rec]) }).verdict).toBe('ESCALATE_TO_REVIEWER')
   })
 })

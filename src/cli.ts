@@ -48,7 +48,7 @@ ${BOLD}COMMANDS${RESET}
   ${CYAN}code${RESET}     <file>       Review code output / diff (default mode)
   ${CYAN}plan${RESET}     <file>       Review plan, design, or spec (plan_review mode)
   ${CYAN}review${RESET}   <file>       Review with full control over artifact type
-  ${CYAN}formal${RESET}   <evidence>   Judge formal-verification evidence (--policy <file> [--checker-attestations <file>])
+  ${CYAN}formal${RESET}   <evidence>   Judge formal-verification evidence (--policy <file>, see docs/formal-verification.md)
 
 ${BOLD}OPTIONS${RESET}
   --llm                        Enable the LLM reviewer (any OpenAI-compatible endpoint; no default provider)
