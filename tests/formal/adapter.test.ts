@@ -372,4 +372,19 @@ describe('nodeVerifierIO', () => {
     expect(() => io.snapshotFile(join(root, 'dir.json'), root)).toThrow()
     expect(() => io.snapshotFile(join(outside, 'old.json'), root)).toThrow()
   })
+
+  it('refuses a certificate directory that is itself a link to another directory', () => {
+    const workdir = mkdtempSync(join(tmpdir(), 'seal-snap-run-'))
+    const older = mkdtempSync(join(tmpdir(), 'seal-snap-older-'))
+    writeFileSync(join(older, 'old.json'), 'a certificate from an earlier run')
+    symlinkSync(older, join(workdir, 'certificates'))
+    const io = nodeVerifierIO()
+    expect(() => io.snapshotFile(join(workdir, 'certificates', 'old.json'), join(workdir, 'certificates'))).toThrow(/link|not a directory/)
+  })
+
+  it('refuses a certificate directory that is not a directory', () => {
+    const workdir = mkdtempSync(join(tmpdir(), 'seal-snap-run-'))
+    writeFileSync(join(workdir, 'certificates'), 'not a directory')
+    expect(() => nodeVerifierIO().snapshotFile(join(workdir, 'certificates', 'x.json'), join(workdir, 'certificates'))).toThrow(/not a directory/)
+  })
 })

@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { sha256Json } from '../execution/receipt.js'
 import {
   FORMAL_EVIDENCE_SCHEMA, FORMAL_STATUSES, parseFormalEvidence,
@@ -339,7 +339,12 @@ export function nodeVerifierIO(): VerifierIO {
 
 /** Copies one regular file inside root, opened without following links, to a fresh read-only directory. */
 export function snapshotRegularFile(path: string, root: string): { path: string; sha256: string } {
+  // The directory must be this run's own: a link at its place could point at an earlier run's certificates.
+  const rootStat = lstatSync(root)
+  if (rootStat.isSymbolicLink()) throw new Error(`${root} is a link, not this run's own directory`)
+  if (!rootStat.isDirectory()) throw new Error(`${root} is not a directory`)
   const realRoot = realpathSync(root)
+  if (realRoot !== join(realpathSync(dirname(resolve(root))), basename(resolve(root)))) throw new Error(`${root} resolves through a link to ${realRoot}`)
   const before = lstatSync(path)
   if (!before.isFile()) throw new Error(`${path} is not a regular file`)
   const real = realpathSync(path)
@@ -357,6 +362,8 @@ export function snapshotRegularFile(path: string, root: string): { path: string;
   } finally {
     closeSync(fd)
   }
+  const rootAfter = lstatSync(root)
+  if (rootAfter.isSymbolicLink() || rootAfter.ino !== rootStat.ino || rootAfter.dev !== rootStat.dev) throw new Error(`${root} was replaced while the certificate was copied`)
   const dir = mkdtempSync(join(tmpdir(), 'seal-snapshot-'))
   const copy = join(dir, 'snapshot')
   writeFileSync(copy, bytes, { mode: 0o400, flag: 'wx' })

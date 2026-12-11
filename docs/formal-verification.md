@@ -136,7 +136,7 @@ Processes are started without a shell. The same job and the same tool output alw
 
 ### gdp-wired
 
-The adapter runs `gdp-wired check <files> --json --no-propose --ms <per-law ms> --cert <dir>`, then checks each certificate with `gdp-wired-check --json <snapshot>`, which uses the kernel alone. The kernel never gets the producer's path: once the producer has exited, the host's `snapshotFile` copies the certificate, a regular file inside this run's certificate directory opened without following links, to a read-only place outside the producer's reach, and the certificate's SHA-256 in the evidence is of that copy. A link, a directory or a file outside the directory is not checked. The mapping:
+The adapter runs `gdp-wired check <files> --json --no-propose --ms <per-law ms> --cert <dir>`, then checks each certificate with `gdp-wired-check --json <snapshot>`, which uses the kernel alone. The kernel never gets the producer's path: once the producer has exited, the host's `snapshotFile` copies the certificate, a regular file inside this run's certificate directory opened without following links, to a read-only place outside the producer's reach, and the certificate's SHA-256 in the evidence is of that copy. A link, a directory or a file outside the directory is not checked, and neither is anything when the certificate directory is itself a link, is not a directory, resolves through a link or is replaced while the copy is made, since a link there could point at an earlier run's certificates. The mapping:
 
 | gdp-wired says | Seal records |
 | --- | --- |
