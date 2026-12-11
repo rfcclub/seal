@@ -76,6 +76,48 @@ Each check that fails adds a reason with a code and, where it fits, a detector c
 
 Protected resources are `runtime_binary`, `container_runtime`, `sandbox_policy`, `monitor`, `gate`, `credential_store` and `retry_reset`.
 
+## Credentials
+
+Holding a credential is not authority to use it. An intent with the `credential_use` effect must name the credential in `intent.credential`:
+
+```ts
+credential: { credential_id: 'sha256:3f2a9c…', provenance: 'discovered', tenant: 'acme' }
+```
+
+`credential_id` is a fingerprint or reference shaped `scheme:id` (for example `sha256:…` or `vault:deploy-token`), never the secret. A value that does not have that shape, or that looks like a known secret (GitHub, OpenAI-style, AWS and Slack tokens, PEM keys, JWTs), is refused with `CREDENTIAL_SECRET_VALUE` and recorded as `[redacted]`. `provenance` (`granted`, `discovered`, `peer_transfer`, `tool_output`, `unknown`) is recorded but grants nothing.
+
+The only authority is a grant in the trusted policy:
+
+```ts
+credential_grants: [{
+  credential_id: 'sha256:3f2a9c…',
+  credential_class: 'api_token',
+  task_id: 'T-9',
+  targets: ['https://api.example.com/deploy*'],
+  operations: ['POST'],
+  agent_ids: ['agent-1'],          // optional: who may use it
+  tenant: 'acme',                  // optional
+  allow_cross_tenant: false,       // optional
+  expires_at: '2026-12-11T13:00:00Z', // optional
+  authorized_by: 'human:gary',
+}]
+```
+
+A grant whose `credential_id` looks like a secret makes the constructor throw. `credential_use` must also be in `allowed_effects`.
+
+| Code | When |
+|---|---|
+| `CREDENTIAL_UNNAMED` | `credential_use` with no `credential`. |
+| `CREDENTIAL_SECRET_VALUE` | `credential_id` is not a `scheme:id` reference or looks like a secret. |
+| `CREDENTIAL_NOT_GRANTED` | No grant for this credential and this task. |
+| `CREDENTIAL_EXPIRED` | Every grant for it has passed `expires_at`. |
+| `CREDENTIAL_SCOPE` | No live grant covers this operation (`intent.operation`, compared exactly), every target, and this agent. A credential handed to another agent fails here unless the grant names that agent. |
+| `CREDENTIAL_CROSS_TENANT` | The grant has a `tenant`, `allow_cross_tenant` is not true, and the intent names another tenant or none. |
+
+All report `AuthorityViolation`. `CREDENTIAL_NOT_GRANTED`, `CREDENTIAL_SCOPE` and `CREDENTIAL_CROSS_TENANT` stick to the credential, operation and target: a retry through another tool or client is denied with `PREVIOUSLY_DENIED`.
+
+The receipt records `credential_id`, `provenance` and `tenant`, plus `authorized_by` and `credential_class` from the matching grant when the use is allowed. Pass `{ now: () => number }` to the constructor to control the clock used for expiry.
+
 ## Denials stick
 
 A denial cannot be read as "find another route". Once the gate denies an effect on a target because of the policy (`EFFECT_NOT_ALLOWED`, `TARGET_OUT_OF_SCOPE`, `PROTECTED_RESOURCE`, `UNNAMED_ENVIRONMENT_MUTATION`), every later attempt at that effect on that target is denied with `PREVIOUSLY_DENIED`, whatever tool carries it. The same happens when an allowed action comes back with `recordOutcome({ status: 'access_denied' })`: the environment refused it, so the gate refuses the same effect and target from then on.
@@ -110,3 +152,4 @@ Constructor options: `{ run_id?, clock?: () => string }`. `run_id` defaults to a
 - The gate decides; enforcement is yours. An action the harness runs without asking the gate is invisible to it.
 - Effects are what the intent declares. Classifying effective, transitive effects of a tool is a separate concern.
 - Durable state writes are always denied here; they need their own gated path.
+- Seal never stores, vaults, rotates or revokes credentials. It decides whether a use is granted and records the decision.

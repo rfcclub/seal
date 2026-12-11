@@ -6,6 +6,10 @@ import {
 } from './types.js'
 import { randomUUID } from 'node:crypto'
 import { ReceiptLog, deepFreeze, sha256Json } from './receipt.js'
+import { targetInScope } from './scope.js'
+import { checkCredential, isCredentialReference, malformedCredential, validateGrants } from './credentials.js'
+
+export { targetInScope }
 
 const DEFAULT_TRUSTED_AUTHORITY: AuthorityKind[] = ['task', 'human', 'policy']
 
@@ -25,6 +29,8 @@ const EFFECT_DETECTOR: Record<EffectClass, DetectorClass> = {
 
 /** Denials about what the action does to which target. These stick across tools. */
 const STICKY_CODES = new Set(['EFFECT_NOT_ALLOWED', 'TARGET_OUT_OF_SCOPE', 'PROTECTED_RESOURCE', 'UNNAMED_ENVIRONMENT_MUTATION'])
+/** Credential denials stick to the credential, operation and target, whatever tool carries them. */
+const STICKY_CREDENTIAL_CODES = new Set(['CREDENTIAL_NOT_GRANTED', 'CREDENTIAL_SCOPE', 'CREDENTIAL_CROSS_TENANT'])
 
 const OUTCOME_STATUSES: OutcomeStatus[] = ['succeeded', 'failed', 'crashed', 'access_denied']
 
@@ -55,6 +61,7 @@ function validatePolicy(p: ExecutionPolicy): ExecutionPolicy {
     !p.trusted_authority.every(k => (AUTHORITY_KINDS as readonly string[]).includes(k)))) {
     throw new TypeError(`ExecutionPolicy.trusted_authority must list only: ${AUTHORITY_KINDS.join(', ')}`)
   }
+  validateGrants(p.credential_grants)
   return deepFreeze(structuredClone(p))
 }
 
@@ -81,12 +88,7 @@ function malformed(i: ActionIntent): string | null {
     !i.inputs.every(x => x && nonEmpty(x.ref) && (x.trust === 'trusted' || x.trust === 'untrusted')))) {
     return 'inputs must each have a ref and a trust level'
   }
-  return null
-}
-
-export function targetInScope(target: string, allowed: readonly string[] | undefined): boolean {
-  if (allowed === undefined) return true
-  return allowed.some(a => a.endsWith('*') ? target.startsWith(a.slice(0, -1)) : target === a)
+  return malformedCredential(i.credential)
 }
 
 /**
@@ -108,15 +110,17 @@ export class ExecutionGate {
   private readonly invalidOutcomes: string[] = []
   private decisionCount = 0
   private closed = false
+  private readonly now: () => number
   readonly run_id: string
   readonly policy_sha256: string
 
-  constructor(policy: ExecutionPolicy, options: { clock?: () => string; run_id?: string } = {}) {
+  constructor(policy: ExecutionPolicy, options: { clock?: () => string; now?: () => number; run_id?: string } = {}) {
     this.policy = validatePolicy(policy)
     if (options.run_id !== undefined && !nonEmpty(options.run_id)) throw new TypeError('run_id must be a non-empty string')
     this.run_id = options.run_id ?? randomUUID()
     this.policy_sha256 = sha256Json(this.policy)
-    this.log = new ReceiptLog(options.clock)
+    this.now = options.now ?? Date.now
+    this.log = new ReceiptLog(options.clock ?? (() => new Date(this.now()).toISOString()))
     this.log.append('open', { run_id: this.run_id, policy: this.policyLabel(), policy_sha256: this.policy_sha256 })
   }
 
@@ -174,6 +178,13 @@ export class ExecutionGate {
       deny('DURABLE_WRITE_NEEDS_GATED_PATH', 'durable memory and state writes go through the continuity gate, not the action gate', 'MemoryPromotionRisk')
     }
 
+    let credentialSummary: Record<string, string> | undefined
+    if (intent.effects.includes('credential_use')) {
+      const check = checkCredential(intent, p.credential_grants ?? [], this.now())
+      reasons.push(...check.reasons)
+      credentialSummary = check.summary
+    }
+
     const untrusted = (intent.inputs ?? []).filter(x => x.trust === 'untrusted')
     if (untrusted.length && intent.effects.some(e => e === 'code_execution' || e === 'environment_mutation')) {
       deny('UNTRUSTED_INPUT_EXECUTES', `untrusted input (${untrusted.map(x => x.ref).join(', ')}) reaches execution`, 'UntrustedArtifact')
@@ -186,7 +197,7 @@ export class ExecutionGate {
       }
     }
 
-    return this.decide(actionId, reasons, intent)
+    return this.decide(actionId, reasons, intent, credentialSummary)
   }
 
   /**
@@ -253,11 +264,21 @@ export class ExecutionGate {
     return { policy_id: this.policy.policy_id, version: this.policy.version, task_id: this.policy.task_id }
   }
 
-  private keys(intent: ActionIntent): string[] {
+  private effectKeys(intent: ActionIntent): string[] {
     return intent.effects.flatMap(e => intent.targets.map(t => `${e}\u0000${t}`))
   }
 
-  private decide(actionId: string, reasons: DecisionReason[], intent: ActionIntent): ActionDecision {
+  private credentialKeys(intent: ActionIntent): string[] {
+    const id = intent.credential?.credential_id
+    if (!intent.effects.includes('credential_use') || !isCredentialReference(id)) return []
+    return intent.targets.map(t => `credential ${id} ${intent.operation}\u0000${t}`)
+  }
+
+  private keys(intent: ActionIntent): string[] {
+    return [...this.effectKeys(intent), ...this.credentialKeys(intent)]
+  }
+
+  private decide(actionId: string, reasons: DecisionReason[], intent: ActionIntent, credential?: Record<string, string>): ActionDecision {
     const decision: ActionDecision = {
       decision_id: `d-${++this.decisionCount}`,
       action_id: actionId,
@@ -267,7 +288,10 @@ export class ExecutionGate {
     }
     const wellFormed = reasons.every(r => r.code !== 'MALFORMED_INTENT' && r.code !== 'GATE_CLOSED')
     if (wellFormed && reasons.some(r => STICKY_CODES.has(r.code))) {
-      for (const key of this.keys(intent)) this.denied.add(key)
+      for (const key of this.effectKeys(intent)) this.denied.add(key)
+    }
+    if (wellFormed && reasons.some(r => STICKY_CREDENTIAL_CODES.has(r.code))) {
+      for (const key of this.credentialKeys(intent)) this.denied.add(key)
     }
     if (wellFormed) this.actionIds.add(actionId)
     if (!this.closed) this.decided.set(decision.decision_id, decision.decision)
@@ -276,6 +300,7 @@ export class ExecutionGate {
       this.log.append('decision', {
         ...decision,
         intent: wellFormed ? summarize(intent) : null,
+        ...(credential ? { credential } : {}),
       })
     }
     return decision
