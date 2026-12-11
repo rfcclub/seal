@@ -14,7 +14,7 @@ Only what `dist/index.js` exports is the public API:
 
 | Export | Kind |
 |---|---|
-| `Seal` | object with `review`, `extend`, `withLLM`, `withTrustMemory` |
+| `Seal` | object with `review`, `extend`, `withLLM`, `withFalsification`, `withTrustMemory` |
 | `TrustMemory` | class |
 | `VERSION` | string |
 | `createReviewer`, `resolveReviewerOptions` | Provider-neutral LLM reviewer factory and its options resolver (see [LLM overlay](llm-overlay.md)) |
@@ -23,6 +23,7 @@ Only what `dist/index.js` exports is the public API:
 | `evaluatePropertyEvidence` | function, plus types `PropertyContract`, `PropertyEvidenceReview`, `PropertyReviewOptions` |
 | `SealInputError` | error class |
 | `ExecutionGate`, `verifyReceipt`, `EFFECT_CLASSES`, `PROTECTED_RESOURCES`, `AUTHORITY_KINDS`, `DETECTOR_CLASSES` | agent execution policy, plus its types (see [Agent execution policy](execution-policy.md)) |
+| `FALSIFICATION_PROBES`, types `FalsificationAdapter`, `FalsificationProbeResult`, `ProbeId` | the plan-review falsification probes (`PR004`) and the adapter that runs them |
 | types `SealInput`, `SealVerdict`, `SealExtension`, `LLMReviewerAdapter` | TypeScript types |
 
 The package has no `exports` map, so deep imports such as `seal-gate/dist/types.js` or `seal-gate/dist/extensions/context-guard/index.js` resolve today. They are **not** a stable API and may move without notice. That covers the context-guard extension, the `drift` module (a separate experimental feature that keeps a SQLite database under `~/.seal/`; not documented here), the `openai-provider` adapter, and helper types such as `SealIssue` and `Verdict`. The types `SealIssue` and `SealEvidence` are reachable as `SealVerdict['blocking_issues'][number]` and `SealInput['evidence']`.
@@ -33,6 +34,7 @@ The package has no `exports` map, so deep imports such as `seal-gate/dist/types.
 
 - `Seal.extend(ext)` adds an extension. There is no way to remove one.
 - `Seal.withLLM(adapter, { mode? })` sets or clears (`null`) the LLM reviewer. `mode` is `'always'` (default) or `'auto'`.
+- `Seal.withFalsification(adapter)` sets or clears (`null`) the adapter that runs the four `PR004` falsification probes in plan reviews ([#46](https://github.com/rfcclub/seal/issues/46)). The adapter implements `runProbes(input, FALSIFICATION_PROBES)` and returns `{ probe, finding, evidence_file?, evidence_lines?, confidence }` items. A finding shorter than 10 characters is dropped. A finding with a file and line and confidence 0.8 or more is HIGH and requires at least `REVISE`; anything else is MEDIUM. None is blocking, and together they can move the verdict down to `REVISE` at most: they still lower `trust_score`, but a plan that would otherwise pass does not end at `ESCALATE_TO_REVIEWER` or `BLOCK` because of them. The adapter is process-wide, like `withLLM`, and receives the full input of every later plan review in the process: set it once at startup, and do not swap it per request in a process that reviews plans for independent callers. Code reviews never call it, and the CLI does not set one.
 - `Seal.withTrustMemory(mem)` sets the trust memory.
 
 In a long-lived process, or in tests, set these once at start-up and do not assume a clean slate between modules that import Seal. `Seal.withLLM(null)` resets the reviewer.

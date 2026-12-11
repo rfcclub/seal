@@ -103,7 +103,7 @@ Plan mode also honours `required_verdict` on every finding, so a non-blocking fi
 
 The result is `trust_score`. The `score_breakdown` object in the output restates the pieces, but it is informational. The `overconfidence_deductions` field reports what overconfident wording would cost, but neither `trust_score` nor `score_breakdown.final` subtracts it: word choice does not cost points ([#45](https://github.com/rfcclub/seal/issues/45)). Treat `trust_score` and `verdict` as authoritative.
 
-Plan mode starts at 100, subtracts finding deductions, adds +5 per covered locked criterion (capped at +15), and subtracts any falsification-stage deductions (that stage cannot be reached through the public API, see [Rules](rules.md#plan-mode-rules)). It does not apply the evidence bonus.
+Plan mode starts at 100, subtracts finding deductions, adds +5 per covered locked criterion (capped at +15), and subtracts any falsification-stage deductions (`PR004`, only when a library caller registers an adapter with `Seal.withFalsification`, see [Rules](rules.md#plan-mode-rules)). Those deductions can move the verdict down to `REVISE` at most. It does not apply the evidence bonus.
 
 ## Policy rules
 

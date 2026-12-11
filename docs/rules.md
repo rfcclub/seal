@@ -122,7 +122,7 @@ Plan mode runs these four stages on a `plan_review` artifact.
 | `PR002` | MEDIUM, requires `ESCALATE_TO_REVIEWER` | 15 | No locked criteria were supplied. (run) |
 | `PR002` | MEDIUM, requires `REVISE` | 10 each | A locked criterion is not covered. A criterion is covered if its id appears in the artifact (case-insensitive), or at least half of its words longer than 4 characters (leaving out shall, must, should, when, then, given, that, this, with) appear in the artifact. Each covered criterion adds +5 to the score, capped at +15. (run) |
 | `PR003` | LOW | 5 | Intended: a claim with no traceability anchor (REQ-n, AC-n, intent.md, and so on). **Dead in this release:** plan mode extracts no claims, so it never fires. (from source) |
-| `PR004:<probe>` | MEDIUM or HIGH, never blocking | 3 or 8 | Four LLM "falsification" probes (failure_mode, assumption_collapse, missing_step, reversibility). **Unreachable from the public API:** the function that registers the probe adapter is not exported, and `--llm` is ignored for plan reviews. (from source) |
+| `PR004:<probe>` | MEDIUM or HIGH, never blocking; together they cap at `REVISE` | 3 or 8 | Four LLM "falsification" probes (failure_mode, assumption_collapse, missing_step, reversibility). Runs only when a caller registers a probe adapter with `Seal.withFalsification(adapter)` ([#46](https://github.com/rfcclub/seal/issues/46), see [API](api.md#seal)). The CLI does not register one, and `--llm` is ignored for plan reviews. (from source) |
 
 Plan-mode policy rules are added after those stages:
 
