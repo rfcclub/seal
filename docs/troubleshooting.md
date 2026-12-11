@@ -85,7 +85,7 @@ Everything below was confirmed against `0.6.0-beta.1` (a build of this branch) o
 | 7 | Runtime errors share exit code 1 with failing verdicts. | [CLI](cli.md) |
 | 8 | The hooks are not in the npm package; they hard-code agent names and example paths; `qwen-drift-guard.ts` has a broken import; the Stop hooks report the first blocking finding (often `TW201`) as the reason. | [Agent hooks](agent-hooks.md) |
 | 9 | The npm package ships the `src/drift/__tests__` test files and `docs/`, but not `hooks/`; `dist/adapters/openai-provider.js` is present but not exported from the entry point and is unsupported. | [Library API](api.md#what-is-public), [LLM overlay](llm-overlay.md#not-supported) |
-| 10 | Risk is never `LOW`: the classifier starts at `MEDIUM` and a hint can only raise it. | [Concepts](concepts.md#risk) |
+| 10 | Without a `LOW` hint, risk is never `LOW`: the classifier starts at `MEDIUM`. A `LOW` hint is honoured when no risk word matched ([#47](https://github.com/rfcclub/seal/issues/47)). | [Concepts](concepts.md#risk) |
 | 11 | No Python package exists. | [Python](python.md) |
 | 12 | The rule-activation table in the source is computed but never used. | [Rules](rules.md) |
 | 13 | The `Seal` object is global state: extensions cannot be removed, and the LLM reviewer and trust memory persist across calls. | [API](api.md) |

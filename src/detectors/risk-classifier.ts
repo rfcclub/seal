@@ -166,6 +166,9 @@ export class RiskClassifier {
         if (risk_level === 'CRITICAL') trust_deduction += 10
         else if (risk_level === 'HIGH') trust_deduction += 5
       }
+      // Issue #47: the caller may lower the MEDIUM default to LOW, but only when no risk pattern
+      // matched. Any matched pattern still wins over the hint.
+      if (risk_hint === 'LOW' && matched_rules.length === 0) risk_level = 'LOW'
     }
 
     return { risk_level, trust_deduction, matched_rules, high_matches, removed_high_matches }
