@@ -19,7 +19,7 @@ Only what `dist/index.js` exports is the public API:
 | `VERSION` | string |
 | `createReviewer`, `resolveReviewerOptions` | Provider-neutral LLM reviewer factory and its options resolver (see [LLM overlay](llm-overlay.md)) |
 | `SpecCoverageValidator` | class with static `validate` and `validateWithProbe` |
-| `checkTestPinsBehavior`, `breedMutations`, `DEFAULT_FAILURE_PATTERN` | mutation-probe helpers |
+| `checkTestPinsBehavior`, `breedMutations`, `DEFAULT_FAILURE_PATTERN`, `bunAssertionPreload`, `bunFailures` | mutation-probe helpers |
 | `evaluatePropertyEvidence` | function, plus types `PropertyContract`, `PropertyEvidenceReview`, `PropertyReviewOptions` |
 | `SealInputError` | error class |
 | `ExecutionGate`, `verifyReceipt`, `EFFECT_CLASSES`, `PROTECTED_RESOURCES`, `AUTHORITY_KINDS`, `DETECTOR_CLASSES` | agent execution policy, plus its types (see [Agent execution policy](execution-policy.md)) |
@@ -209,14 +209,16 @@ An adapter is any object with `review(input, partial)` returning the signal obje
 
 `SpecCoverageValidator.validate(spec, testLog, diff)` is the check behind rule `SV101`. It returns `{ issues, assumptions, trust_deductions, coverage }`, where `coverage` has one entry per spec bullet.
 
-`SpecCoverageValidator.validateWithProbe(spec, testLog, diff, probes)` additionally mutation-probes tests. Each probe is `{ criterion, test_file, run_command: [command, args], workdir }`. It produces rule `TE201` findings for tests that stay green after a mutation. `Seal.review()` does not call it; the Orca harness does.
+`SpecCoverageValidator.validateWithProbe(spec, testLog, diff, probes)` additionally mutation-probes tests. Each probe is `{ criterion, test_file, run_command: [command, args], workdir, assertion_evidence? }`. It produces rule `TE201` findings for tests that stay green after a mutation. `Seal.review()` does not call it; the Orca harness does.
 
-`checkTestPinsBehavior({ test_file, run_command, workdir, cap?, timeout_ms?, failure_pattern? })` is the probe itself. Read these properties before using it:
+`checkTestPinsBehavior({ test_file, run_command, workdir, cap?, timeout_ms?, failure_pattern?, assertion_evidence? })` is the probe itself. Read these properties before using it:
 
 - It **rewrites the test file on disk** for each mutation, runs `run_command`, and restores the original in a `finally` block. A hard kill of the process during a run could leave a mutated file, so run it on a clean working tree (a hard kill during a run was not tested).
-- It first runs the unmutated test. If that fails or errors, or already prints assertion-failure text, the result is `{ skipped: true, reason: 'inconclusive: ...' }`.
+- It first runs the unmutated test. If that fails or errors, or (with `output-text` evidence) already prints assertion-failure text, the result is `{ skipped: true, reason: 'inconclusive: ...' }`.
 - Mutations are simple text rewrites: `expect(...).toBe(x)` to `.not.toBe(x)` (and the same for `toEqual`, `toMatch`, `toContain`, `toBeDefined`, `toBeTruthy`, `toBeFalsy`), `===` and `!==` swapped, `true` and `false` swapped, the first integer of 2 or more increased by 1, and `<=` and `>` flipped.
-- A mutation counts as killed only if the run exits with code 1 and its output matches `DEFAULT_FAILURE_PATTERN` (an `AssertionError` or `expect(received)` line at the start of a line). Output text cannot say whose assertion failed; exact attribution is an open limitation, [issue #10](https://github.com/rfcclub/seal/issues/10).
+- `assertion_evidence` decides what shows that a failing mutation run is a kill. The default, `auto`, uses `bun` when `run_command` is `bun test …` and `output-text` otherwise.
+  - `bun`: every run gets a preload, written to a new temporary directory and removed afterwards, that wraps the test's `expect` matchers (also through `.not`, `.resolves` and `.rejects`) and starts the message of a failing expectation with a fresh random mark. The probe adds `--preload <file>` after `test`. A run is a kill only if it exits with code 1 and Bun reports a failed test whose own error, the last `error:` line before its `(fail)` line, starts with that run's mark. So these are not kills: an assertion failure inside a tool or child process the test runs, assertion-like text the test prints, an ordinary error whose message starts with `AssertionError`, and an `expect` failure the test catches and prints before it fails on something else. `GITHUB_ACTIONS` is unset for these runs so that Bun's output keeps the same shape. `bunAssertionPreload(mark)` and `bunFailures(output, mark)` are exported. Limit: a test that rethrows its own caught `expect` failure later still counts, as it should, but a test that deliberately prints a caught marked failure and then a fake `(fail)` line could be miscounted; the probe is a check on honest tests, not on adversarial ones.
+  - `output-text`: the run must exit with code 1 and its output must match `failure_pattern` (default `DEFAULT_FAILURE_PATTERN`, an `AssertionError` or `expect(received)` line at the start of a line). Output text cannot say whose assertion failed, so the cases listed above count as kills. Use it only for runners that have no structured evidence yet.
 - Result: `{ pinned: true, survivors: [] }`, `{ pinned: false, survivors: [...] }` (a survivor is the full mutated source) or `{ skipped: true, reason }`.
 
 `breedMutations(source)` returns the mutated sources without running anything.
