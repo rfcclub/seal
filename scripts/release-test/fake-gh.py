@@ -2,6 +2,7 @@
 """A stand-in for `gh api` used by test-release-milestone.sh.
 
 State lives in the JSON file named by FAKE_GH_STATE: milestones, issues, releases
+(a release may name its "repo"; without one it belongs to every repo)
 and a list of one-shot failures ("create_release", "upload:N" fails the upload after
 N successful ones). Lists honour pagination: without --paginate only the first 100
 items come back; with it, one JSON array per page, as gh prints them.
@@ -95,9 +96,10 @@ def main(argv):
         n = int(q["milestone"][0])
         items = [x for x in s["issues"] if x["milestone"] == n and x["state"] == q.get("state", ["open"])[0]]
         emit_list(items, paginate); return
-    if re.fullmatch(r"repos/[^/]+/[^/]+/releases", path):
+    m = re.fullmatch(r"repos/([^/]+/[^/]+)/releases", path)
+    if m:
         if method == "GET":
-            emit_list([{k: v for k, v in r.items() if k != "assets"} for r in s["releases"]], paginate); return
+            emit_list([{k: v for k, v in r.items() if k != "assets"} for r in s["releases"] if r.get("repo", m[1]) == m[1]], paginate); return
         one_shot(s, "create_release")
         rel = {"id": s.setdefault("next_id", 1000), "tag_name": fields["tag_name"], "name": fields.get("name"),
                "body": fields.get("body", ""), "draft": fields.get("draft", False),
@@ -105,6 +107,14 @@ def main(argv):
         s["next_id"] += 1
         s["releases"].append(rel); save(s)
         print(json.dumps({k: v for k, v in rel.items() if k != "assets"})); return
+    m = re.fullmatch(r"repos/([^/]+/[^/]+)/releases/tags/(.+)", path)
+    if m and method == "GET":
+        for r in s["releases"]:
+            if r.get("repo", m[1]) == m[1] and r["tag_name"] == m[2] and not r["draft"]:
+                out = {k: v for k, v in r.items() if k != "assets"}
+                out["assets"] = [{"id": a["id"], "name": a["name"]} for a in r["assets"]]
+                print(json.dumps(out)); return
+        fail("HTTP 404: release not found")
     m = re.fullmatch(r"repos/[^/]+/[^/]+/releases/(\d+)", path)
     if m:
         rel = next((r for r in s["releases"] if r["id"] == int(m[1])), None) or fail("HTTP 404")
