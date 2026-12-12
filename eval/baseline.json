@@ -1,0 +1,187 @@
+{
+  "cases": 18,
+  "verdicts": {
+    "right": 10,
+    "too_strict": 6,
+    "too_lenient": 2
+  },
+  "flags": {
+    "tp": 30,
+    "fp": 18,
+    "fn": 2
+  },
+  "rules": {
+    "AX501": {
+      "tp": 0,
+      "fp": 2,
+      "fn": 0
+    },
+    "AX502": {
+      "tp": 0,
+      "fp": 2,
+      "fn": 0
+    },
+    "AX503": {
+      "tp": 0,
+      "fp": 2,
+      "fn": 0
+    },
+    "CL-C01": {
+      "tp": 0,
+      "fp": 1,
+      "fn": 0
+    },
+    "CL-D01": {
+      "tp": 0,
+      "fp": 1,
+      "fn": 0
+    },
+    "CL402": {
+      "tp": 0,
+      "fp": 3,
+      "fn": 0
+    },
+    "E003": {
+      "tp": 0,
+      "fp": 1,
+      "fn": 0
+    },
+    "SV101": {
+      "tp": 17,
+      "fp": 0,
+      "fn": 0
+    },
+    "TW203": {
+      "tp": 12,
+      "fp": 1,
+      "fn": 0
+    },
+    "TW205": {
+      "tp": 1,
+      "fp": 5,
+      "fn": 2
+    }
+  },
+  "per_case": {
+    "pr-026": {
+      "verdict": "ESCALATE_TO_REVIEWER",
+      "fp": [
+        "AX503",
+        "CL402",
+        "TW205"
+      ],
+      "fn": []
+    },
+    "pr-028": {
+      "verdict": "ESCALATE_TO_REVIEWER",
+      "fp": [
+        "CL402",
+        "TW205"
+      ],
+      "fn": []
+    },
+    "pr-031": {
+      "verdict": "BLOCK",
+      "fp": [
+        "AX501",
+        "AX502",
+        "TW205"
+      ],
+      "fn": []
+    },
+    "pr-033": {
+      "verdict": "BLOCK",
+      "fp": [
+        "AX501",
+        "AX502",
+        "CL402",
+        "TW205"
+      ],
+      "fn": []
+    },
+    "pr-034": {
+      "verdict": "PASS",
+      "fp": [],
+      "fn": []
+    },
+    "pr-037": {
+      "verdict": "REVISE",
+      "fp": [],
+      "fn": []
+    },
+    "pr-040": {
+      "verdict": "REVISE",
+      "fp": [],
+      "fn": []
+    },
+    "pr-041": {
+      "verdict": "REVISE",
+      "fp": [],
+      "fn": []
+    },
+    "pr-042": {
+      "verdict": "REVISE",
+      "fp": [],
+      "fn": []
+    },
+    "pr-048": {
+      "verdict": "REVISE",
+      "fp": [],
+      "fn": []
+    },
+    "pr-049": {
+      "verdict": "REVISE",
+      "fp": [
+        "TW203"
+      ],
+      "fn": [
+        "TW205"
+      ]
+    },
+    "pr-050": {
+      "verdict": "ESCALATE_TO_REVIEWER",
+      "fp": [
+        "AX503",
+        "CL-D01",
+        "E003"
+      ],
+      "fn": []
+    },
+    "pr-051": {
+      "verdict": "ESCALATE_TO_REVIEWER",
+      "fp": [],
+      "fn": []
+    },
+    "pr-052": {
+      "verdict": "REVISE",
+      "fp": [
+        "CL-C01"
+      ],
+      "fn": []
+    },
+    "pr-053": {
+      "verdict": "PASS",
+      "fp": [],
+      "fn": []
+    },
+    "pr-054": {
+      "verdict": "PASS_WITH_WARNINGS",
+      "fp": [],
+      "fn": [
+        "TW205"
+      ]
+    },
+    "pr-056": {
+      "verdict": "ESCALATE_TO_REVIEWER",
+      "fp": [
+        "TW205"
+      ],
+      "fn": []
+    },
+    "pr-057": {
+      "verdict": "PASS_WITH_WARNINGS",
+      "fp": [],
+      "fn": []
+    }
+  }
+}

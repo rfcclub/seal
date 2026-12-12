@@ -190,6 +190,7 @@ The reviewer's finding is listed but the verdict is unchanged (see [what the rev
 | [Agent hooks and Orca](docs/agent-hooks.md) | Hooks and the agent/git workflow |
 | [Family](docs/family.md) | Orca, Pilotfish, Hammerhead and how they relate |
 | [Troubleshooting](docs/troubleshooting.md) | Symptoms, causes, and the full list of known problems |
+| [Eval corpus](eval/README.md) | Real inputs with labelled answers; `bun run eval` counts false positives and false negatives per rule |
 
 ## Known limitations
 
