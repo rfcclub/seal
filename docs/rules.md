@@ -55,7 +55,11 @@ A `feat:` PR that also fixes a bug ("feat: add export; also fixes #12") still tr
 
 ### What sets the auth flag (TW205)
 
-The HIGH-risk pattern is auth, authentication, authorization, JWT, OAuth, sudo, admin, privilege or chmod (whole words, any case). It is matched against:
+The HIGH-risk pattern is auth, authentication, authorization, JWT, OAuth, sudo, admin, privilege or chmod (whole words, any case).
+
+Credential, secret and permission-grant code is HIGH risk too ([#62](https://github.com/rfcclub/seal/issues/62)): credential(s), secret(s), grant(s/ed/ing), revoke(d/s), revoking, revocation, permission(s), bearer, authorize (and its forms, either spelling), access token, refresh token, auth token, bearer token, id token, API key, private key and client secret. These are matched as whole words and as parts of an identifier (`canUseCredential`, `secretRef`, `API_KEY`, `refresh_token`, `getSecrets`): a part starts at a non-alphanumeric character or a lower-to-upper case change, and ends before a lowercase letter, so `secretary`, `migrant` and `authority` do not match. Bare `token` is left out and stays MEDIUM, because lexers and tokenizers use it everywhere.
+
+Both lists are matched against:
 
 - **Added or changed lines** of `evidence.diff` (the `+` lines of a unified diff, minus the `+++` file headers) of the files in scope. Unchanged context lines never set the flag. A match sets `RK-HIGH`. The `+++` header is recognised only in a file header, so an added line whose text starts with `++` still counts.
 - **Added comment-only lines** ([#60](https://github.com/rfcclub/seal/issues/60)) set nothing, the same as removed comment-only lines: a comment does not run. Whether a line is a comment comes from its file's language, by extension: a line comment (`//` in C-like files, `#` in Python, shell, YAML and the like, `--` in SQL); `/*` or `<!--` with nothing after its terminator; a lone `*/`; or a `*` continuation below a row in the same hunk that starts an open block comment. A file Seal does not know, a line with no file, a shebang (`#!`), code after a closed block comment, and a comment after code all count as code (fail closed). A comment in an auth file is still caught through the code lines around it.
