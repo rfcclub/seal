@@ -116,3 +116,26 @@ describe('AX501 — test context in a code diff (#13)', () => {
     expect(run(out).verdict).toBe('BLOCK')
   })
 })
+
+// Review on #88: attribution must scale with the text, not with matches × text. The diff below is
+// only text handed to the policy engine; nothing in it is executed.
+describe('AX501 attribution on a large diff', () => {
+  const N = 20000
+  const tests = diffFile('tests/fixtures/cleanup.test.ts', Array.from({ length: N }, (_, i) => `run('DELETE FROM t${i}')`))
+  const prod = diffFile('src/db/cleanup.ts', ["db.run('DELETE FROM sessions')"])
+
+  it('attributes every match in a large test-only diff and stays fast', () => {
+    const started = performance.now()
+    const r = run(tests)
+    const ms = performance.now() - started
+    expect(r.verdict).toBe('ESCALATE_TO_REVIEWER')
+    expect(r.ax501[0]!.evidence).toContain('tests/fixtures/cleanup.test.ts')
+    expect(ms).toBeLessThan(1500)
+  })
+
+  it('a production match after 20000 test matches still blocks and is named', () => {
+    const r = run(tests + '\n' + prod)
+    expect(r.verdict).toBe('BLOCK')
+    expect(r.ax501[0]!.evidence).toContain('src/db/cleanup.ts')
+  })
+})

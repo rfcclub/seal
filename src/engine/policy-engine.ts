@@ -42,8 +42,13 @@ function destructiveMatches(output: string): Array<{ index: number; text: string
     }
   }
   const out: Array<{ index: number; text: string; file?: string }> = []
+  // Matches come in ascending order, so one cursor counts the newlines before each (review on
+  // #88): linear in the text, where re-splitting the prefix per match was quadratic.
+  let row = 0
+  let at = 0
   for (const m of output.matchAll(pattern)) {
-    const row = output.slice(0, m.index).split(/\r?\n/).length - 1
+    for (let i = output.indexOf('\n', at); i !== -1 && i < m.index!; i = output.indexOf('\n', i + 1)) row++
+    at = m.index!
     out.push({ index: m.index!, text: m[0], file: fileOfRow.get(row) })
   }
   return out
