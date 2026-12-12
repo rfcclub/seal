@@ -75,8 +75,10 @@ describe('genuine auth changes still escalate', () => {
     expect(v.verdict).not.toBe('PASS')
   })
 
+  // The file-kind exemption covers documentation files only. A comment-only line in a source file
+  // is skipped on its own grounds since #60, so the control is the sentence as code.
   test('the same sentence in a source file is not exempt (documentation files only)', async () => {
-    const v = await review(addedLine('src/scope.ts', '// No deployment or release authorization.'))
+    const v = await review(addedLine('src/scope.ts', "const note = 'No deployment or release authorization.'"))
     expect(tw205(v)).toBeDefined()
   })
 
