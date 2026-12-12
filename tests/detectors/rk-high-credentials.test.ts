@@ -127,3 +127,44 @@ describe('grant, revoke and permission need access-control context', () => {
     expect(v.blocking_issues.some(i => i.rule_id === 'TW205')).toBe(false)
   })
 })
+
+// Review on #84: risk must not depend on line breaks. Context on a neighbouring line of the same
+// statement counts, as long as it is in the same hunk and on the same side.
+describe('context across the lines of one statement', () => {
+  const rawDiff = (file: string, rows: string[]) => [
+    `diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`,
+    `@@ -1,${rows.filter(r => !r.startsWith('+')).length} +1,${rows.filter(r => !r.startsWith('-')).length} @@`, ...rows,
+  ].join('\n')
+  const highRows = (rows: string[]) => classify(rawDiff('src/a.ts', rows)).matched_rules.includes('RK-HIGH')
+
+  test('one statement on one line and split over three lines give the same answer', () => {
+    expect(highRows(['+if (!grant || user.role !== "editor") return deny()'])).toBe(true)
+    expect(highRows(['+if (!grant', '+    || member.role !== "editor") {', '+  return null', '+}'])).toBe(true)
+  })
+
+  test('a wrapped call keeps its context', () => {
+    expect(highRows(['+await store.revoke(', '+  principal,', '+  entryId,', '+)'])).toBe(true)
+  })
+
+  test('context in an unchanged line of the same hunk counts', () => {
+    expect(highRows([' export function canEdit(user: User): boolean {', '+  return grant.active', ' }'])).toBe(true)
+  })
+
+  test('a domain use split over lines stays below HIGH', () => {
+    expect(highRows(['+researchGrant.amount =', '+  baseAmount * 2', '+notifyApplicant(researchGrant)'])).toBe(false)
+  })
+
+  test('context from a removed line does not lend itself to an added one', () => {
+    expect(highRows(['-const owner = load()', '+const total = grant.amount'])).toBe(false)
+  })
+
+  test('context in another hunk does not count', () => {
+    const diff = rawDiff('src/a.ts', [' const user = load()']) + '\n@@ -40,1 +40,2 @@\n x()\n+const total = grant.amount'
+    expect(classify(diff).matched_rules.includes('RK-HIGH')).toBe(false)
+  })
+
+  test('wrapped prose keeps its context', () => {
+    const r = RiskClassifier.classify({ output: 'This change makes each grant\napply to the user who requested it.', diff: '', risk_hint: null })
+    expect(r.matched_rules).toContain('RK-HIGH')
+  })
+})

@@ -1,5 +1,5 @@
 import { RiskLevel } from '../types.js'
-import { parseUnifiedDiff, startsLikeDiff, fileInScope, splitDiffRows, ChangedLine } from './diff-lines.js'
+import { parseUnifiedDiff, startsLikeDiff, fileInScope, splitDiffRows, ChangedLine, type DiffRow } from './diff-lines.js'
 import { skipForAllRules } from './file-kinds.js'
 import { commentOnlyAddedLines } from './comment-lines.js'
 
@@ -66,14 +66,45 @@ const CONTEXTUAL_PATTERN = partsPattern(CONTEXTUAL_WORDS, 'g')
 const ACCESS_CONTEXT_PATTERN = partsPattern(ACCESS_CONTEXT_WORDS)
 const CHECK_VERB_PATTERN = /(?:has|check|require|ensure|verify|assert|can)(?:_|-)?(?:permissions?|grants?|revoke)(?![a-z])/i
 
-/** A grant, revoke or permission word on a line with access-control context, or null. */
-function contextualToken(line: string): string | null {
-  const hits = [...line.matchAll(CONTEXTUAL_PATTERN)]
-  if (hits.length === 0) return null
+/**
+ * A grant, revoke or permission word on the line with access-control context in `around`, or
+ * null. `around` is the line and its neighbours in the same statement area (review on #84: a
+ * multiline statement must not lose its context to line breaks); it defaults to the line.
+ */
+function contextualToken(line: string, around: string = line): string | null {
+  const hit = CONTEXTUAL_PATTERN.exec(line)
+  CONTEXTUAL_PATTERN.lastIndex = 0
+  if (!hit) return null
   // Two of them count only when they differ in kind (revokeGrant), not grantTotal = grants.sum().
-  const kinds = new Set(hits.map(h => h[0].toLowerCase().slice(0, 4)))
-  if (kinds.size > 1 || ACCESS_CONTEXT_PATTERN.test(line) || CHECK_VERB_PATTERN.test(line)) return hits[0]![0]
+  const kinds = new Set([...around.matchAll(CONTEXTUAL_PATTERN)].map(h => h[0].toLowerCase().slice(0, 4)))
+  if (kinds.size > 1 || ACCESS_CONTEXT_PATTERN.test(around) || CHECK_VERB_PATTERN.test(around)
+    || HIGH_PATTERN.test(around) || CREDENTIAL_PATTERN.test(around)) return hit[0]
   return null
+}
+
+/** Rows on each side of a line that lend it context: enough for a wrapped call or condition. */
+const CONTEXT_WINDOW = 3
+
+/** The line and its neighbours in the same text block: same hunk side, or the same prose run. */
+type Around = (row: { file?: string; kind: string; line: number }) => string | undefined
+
+function aroundFromRows(rows: DiffRow[]): Around {
+  const byKey = new Map<string, string>()
+  rows.forEach((r, i) => {
+    if (r.kind === 'header') return
+    const near: string[] = []
+    for (let j = Math.max(0, i - CONTEXT_WINDOW); j <= Math.min(rows.length - 1, i + CONTEXT_WINDOW); j++) {
+      const o = rows[j]!
+      if (o.kind === 'header' || o.file !== r.file) continue
+      if (j !== i && (r.kind === 'prose' ? o.kind !== 'prose' : o.kind !== r.kind && o.kind !== 'context')) continue
+      // A header between them ends the window: a different hunk or file.
+      const lo = Math.min(i, j), hi = Math.max(i, j)
+      if (rows.slice(lo, hi).some(x => x.kind === 'header')) continue
+      near.push(o.text)
+    }
+    byKey.set(`${r.kind}|${r.file ?? ''}|${r.kind === 'prose' ? r.row + 1 : r.line}`, near.join('\n'))
+  })
+  return row => byKey.get(`${row.kind}|${row.file ?? ''}|${row.line}`)
 }
 const MEDIUM_PATTERN = /\b(migration|rollback|schema\s+change|token|session|password)\b/i
 // A removed line that is only a comment is not removed auth code. (Added lines are checked by
@@ -103,9 +134,9 @@ export interface RiskResult {
   removed_high_matches: RiskMatch[]
 }
 
-function firstToken(line: string): string | null {
+function firstToken(line: string, around?: string): string | null {
   const m = HIGH_PATTERN.exec(line) ?? CREDENTIAL_PATTERN.exec(line)
-  return m ? m[0] : contextualToken(line)
+  return m ? m[0] : contextualToken(line, around ?? line)
 }
 
 /** The HIGH-risk token a line would match (RK-HIGH), or null. Used to check an adjudicator's answer (#63). */
@@ -122,8 +153,9 @@ export interface RiskLineExclusion {
 
 function scanProse(text: string, source: RiskMatch['source']): RiskMatch[] {
   const out: RiskMatch[] = []
-  text.split(/\r?\n/).forEach((line, i) => {
-    const token = firstToken(line)
+  const lines = text.split(/\r?\n/)
+  lines.forEach((line, i) => {
+    const token = firstToken(line, lines.slice(Math.max(0, i - CONTEXT_WINDOW), i + CONTEXT_WINDOW + 1).join('\n'))
     if (token) out.push({ token, line: i + 1, text: line.trim(), kind: 'text', source })
   })
   return out
@@ -137,14 +169,14 @@ type Scan = { added: RiskMatch[]; removed: RiskMatch[] }
  * Issue #60: an added line that is only a comment in its file's language is not auth code, the
  * same as a removed comment-only line. `addedComment` says which added lines are comments.
  */
-function scanChanged(lines: ChangedLine[], source: RiskMatch['source'], scope: string[] | undefined, addedComment: (file: string | undefined, line: number) => boolean): Scan {
+function scanChanged(lines: ChangedLine[], source: RiskMatch['source'], scope: string[] | undefined, addedComment: (file: string | undefined, line: number) => boolean, around: Around): Scan {
   const added: RiskMatch[] = []
   const removed: RiskMatch[] = []
   for (const cl of lines) {
     if (!fileInScope(cl.file, scope)) continue
     if (skipForAllRules(cl.file)) continue
     if (cl.kind === 'removed' && COMMENT_LINE.test(cl.text)) continue
-    const token = firstToken(cl.text)
+    const token = firstToken(cl.text, around(cl))
     if (!token) continue
     if (cl.kind === 'added' && addedComment(cl.file, cl.line)) continue
     const m: RiskMatch = { token, file: cl.file, line: cl.line, text: cl.text.trim(), kind: cl.kind, source }
@@ -167,21 +199,23 @@ function scanHigh(text: string, source: RiskMatch['source'], scope: string[] | u
     const parsed = parseUnifiedDiff(text)
     // Prose is scanned whole with no exemption, so a description cannot talk its way out of the flag.
     if (!parsed.unified) return { added: scanProse(text, source), removed: [] }
-    return scanChanged(parsed.lines, source, scope, commentOnlyAddedLines(splitDiffRows(text).rows))
+    const rows = splitDiffRows(text).rows
+    return scanChanged(parsed.lines, source, scope, commentOnlyAddedLines(rows), aroundFromRows(rows))
   }
   const split = splitDiffRows(text)
   if (!split.unified) return { added: scanProse(text, source), removed: [] }
   const prose: RiskMatch[] = []
   const changed: ChangedLine[] = []
+  const around = aroundFromRows(split.rows)
   for (const r of split.rows) {
     if (r.kind === 'prose') {
-      const token = firstToken(r.text)
+      const token = firstToken(r.text, around({ kind: 'prose', line: r.row + 1 }))
       if (token) prose.push({ token, line: r.row + 1, text: r.text.trim(), kind: 'text', source })
     } else if (r.kind === 'added' || r.kind === 'removed') {
       changed.push({ file: r.file, line: r.line!, text: r.text, kind: r.kind })
     }
   }
-  const fromDiff = scanChanged(changed, source, scope, commentOnlyAddedLines(split.rows))
+  const fromDiff = scanChanged(changed, source, scope, commentOnlyAddedLines(split.rows), around)
   return { added: [...prose, ...fromDiff.added], removed: fromDiff.removed }
 }
 
