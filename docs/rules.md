@@ -27,7 +27,7 @@ Evidence-envelope findings have no rule id (they print without a bracket in the 
 |---|---|---|---|
 | `TW201` | HIGH, blocking | 15 | `artifact_type` is `code_diff` or `llm_response` and `test_log` is empty. (run) |
 | `TW202` | MEDIUM | 10 | Risk is MEDIUM or higher, `test_log` is non-empty, and it contains none of: fail, error, exception, invalid, unauthorized, forbidden, edge, negative, reject, timeout, backoff (whole words, any case). I.e. "happy path only". (run) |
-| `TW203` | HIGH, blocking | none | The text contains fix, fixed, bug, defect or regression, `test_log` is non-empty, and there is no fail-before/pass-after evidence (below). The finding lists exactly which pieces are missing. A keyword such as "regression" is never evidence. (run) |
+| `TW203` | HIGH, blocking | none | The text claims a bug fix (below), `test_log` is non-empty, and there is no fail-before/pass-after evidence (below). The finding lists exactly which pieces are missing. A keyword such as "regression" is never evidence. (run) |
 | `TW204` | MEDIUM | none | The text mentions retry, retries, exponential backoff, timeout or circuit breaker, `test_log` is non-empty, and it has none of the `TW202` words. (run) |
 | `TW205` | CRITICAL, blocking | none; the policy escalates | The auth risk flag is set (below), `test_log` is non-empty, and it contains none of: unauthorized, forbidden, 403, 401, permission denied, access denied, exhausted, "no candidate/access/permission", "not allowed/permitted/authorized", "reject(ed) access/action/request". Result: at least `ESCALATE_TO_REVIEWER`. The finding names the matched token and its line (`file:line` for a diff). (run) |
 
@@ -40,7 +40,18 @@ TW203 is satisfied only by fail-before/pass-after evidence: a RED run of a named
 - **Structured:** `evidence.red_green = { red: { test, exit_code, output }, green: { test, exit_code, output } }`. `red.exit_code` must be a nonzero integer, `red.output` must show an assertion failure (a crash or syntax error does not count), `green.exit_code` must be 0, and both records must name the same test. A malformed record fails closed.
 - **Free text** in `test_log`: a section labelled `RED` (or "before fix") that shows a failing run and an assertion failure, and a section labelled `GREEN` (or "after fix") that shows a passing run with no failures, both naming the same test (a `*.test.*` path, a `(fail)`/`(pass)` line, or `test("name")`).
 
-The trigger side is unchanged and still loose: any mention of "fix" or "bug" in the text counts as a bug-fix claim.
+### What counts as a bug-fix claim
+
+A passing mention of the word is not a claim ([#61](https://github.com/rfcclub/seal/issues/61)): "the review fix added tests", "the bug tracker client" or a `feat:` title that names an earlier fix do not trigger TW203. Any of these does:
+
+- a conventional-commit fix type on the first line: `fix:`, `fix(scope)!:`, `bugfix:`, `hotfix:`;
+- "fixes #N" or "fixed #N" (and `owner/repo#N`). "Closes #N" and "resolves #N" do not count, because feature PRs close issues too;
+- the change as the subject: "this fixes", "the patch fixed", "it resolves";
+- a fix verb on a fault: "fixed a bug", "fixes the crash", "resolves the defect in", "repaired an off-by-one";
+- "bug fix", "regression fix", "bugfix", "hotfix";
+- a sentence or line that starts with the verb: "Fix the crash when …", "Fixed: …".
+
+A `feat:` PR that also fixes a bug ("feat: add export; also fixes #12") still triggers it.
 
 ### What sets the auth flag (TW205)
 
