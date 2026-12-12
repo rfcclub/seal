@@ -22,6 +22,7 @@ CLI options:
 | `--llm-model <name>` | `SEAL_LLM_MODEL` | Required. The model name sent in the request. |
 | `--llm-key-env <VAR>` | `SEAL_LLM_KEY_ENV` | Optional. The **name** of the environment variable that holds the API key (not the key itself). Leave it out for an endpoint that needs no key. |
 | `--llm-mode <always\|auto>` | | `always` (default) or `auto`; see [Mode](#mode-always-and-auto). |
+| `--llm-policy <off\|optional\|required>` | | `optional` (default), `required` or `off`; see [Policy](#policy-off-optional-and-required). Library: `Seal.review(input, { l2Policy })`. |
 
 A flag overrides its environment variable. Timeout (30 seconds) and a literal key can be set only in the library.
 
@@ -112,7 +113,31 @@ The `spec` and `output` are wrapped in `<<<UNTRUSTED_CLAIM_TEXT>>>` markers and 
 ### Mode: `always` and `auto`
 
 - `always` (default): the reviewer is called on every code-mode review.
-- `auto` (CLI `--llm-mode auto`, library `Seal.withLLM(adapter, { mode: 'auto' })`): the reviewer is called only when the deterministic score before policy is below 85. When it is skipped, the review records the assumption "L2 (semantic correctness) skipped — heuristic score confident enough (auto mode, score=N)" (checked: the demo server received no request for the `change.md` design review, score 100).
+- `auto` (CLI `--llm-mode auto`, library `Seal.withLLM(adapter, { mode: 'auto' })`): the reviewer is called only when the deterministic score before policy is below 85. When it is skipped, the review records the assumption "L2 (semantic correctness) skipped — heuristic score confident enough (auto mode, score=N)" (checked: the demo server received no request for the `change.md` design review, score 100). Under the `required` policy, `auto` never skips: the score cannot waive a required review.
+
+### Policy: `off`, `optional` and `required`
+
+The policy says what the reviewer's findings mean ([#23](https://github.com/rfcclub/seal/issues/23)). Set it from trusted code (`Seal.review(input, { l2Policy })`) or the operator's command line (`--llm-policy`), never from the reviewed input.
+
+| Policy | Reviewer called | Findings | Reviewer missing, failed or invalid output |
+|---|---|---|---|
+| `off` | never, even with one registered | none | not applicable |
+| `optional` (default) | yes (`auto` may skip at score 85 or higher) | advisory: severity kept, never blocking, verdict unchanged | verdict unchanged; LOW "L2 unreviewed" finding |
+| `required` | always | MEDIUM or higher block and raise the verdict to at least `ESCALATE_TO_REVIEWER`; LOW stays advisory | HIGH finding `L2REQ` and at least `ESCALATE_TO_REVIEWER` |
+
+A completed review is not proof the change is right. Under `required`, a clean review only means nothing the reviewer saw needs a person; the deterministic checks still decide. The reviewer can never lower a verdict: a deterministic `BLOCK` stays `BLOCK` whatever the reviewer returns, at any confidence.
+
+Every review reports `l2_review`:
+
+```json
+{ "status": "COMPLETED", "policy": "optional", "mode": "always", "adapter": "my-model at gateway.example", "findings": 1 }
+```
+
+- `status`: `NOT_CONFIGURED` (no reviewer registered), `OFF`, `SKIPPED` (with `skip_reason`), `COMPLETED`, `FAILED` (with `error`), or `NOT_SUPPORTED` (plan reviews).
+- `adapter`: the `name` given to `Seal.withLLM(adapter, { name })`, else the adapter's own `name`. The built-in reviewer reports `<model> at <host>`, never the URL path or the key.
+- `truncated: true` when the reviewer's output was cut to the bounds below.
+
+The reviewer's output is checked before it is used. It must be an object; each of the four lists, when present, must be a list of text; `confidence`, when present, a number from 0 to 1; `risk_guess`, when present, one of `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`. Anything else is `FAILED` with the reason. Each list keeps at most 20 items and each item at most 500 characters.
 
 ## What the reviewer can change
 
@@ -125,16 +150,22 @@ The reviewer returns five lists and two numbers: `suspected_issues`, `missing_re
 | `evidence_gaps` | `MISSING_EVIDENCE` | MEDIUM |
 | `possible_edge_cases` | `AMBIGUITY` | LOW |
 
-These go in `llm_findings` with layer L2 and source `llm-overlay`. **They do not change `trust_score` or `verdict`.** In a test, a reviewer that reported a missing requirement (HIGH) left the review at `PASS` 100 while the HIGH finding showed up in `blocking_issues`. So `blocking_issues` can be non-empty on a `PASS` when the LLM reviewer is on. To turn a reviewer's findings into obligations that a trusted verifier or a named person must settle, see [Semantic obligations](semantic-obligations.md).
+These go in `llm_findings` with layer L2 and source `llm-overlay`. Under the default `optional` policy they are advisory: they keep their severity, are listed in `non_blocking_issues`, and do not change `trust_score` or `verdict`, so a `PASS` never holds blocking issues. Under `required`, MEDIUM or higher findings are blocking and the verdict is at least `ESCALATE_TO_REVIEWER` (see [Policy](#policy-off-optional-and-required)). To turn a reviewer's findings into obligations that a trusted verifier or a named person must settle, see [Semantic obligations](semantic-obligations.md).
 
-Exactly two things from the reviewer can affect the outcome:
+Two more things from the reviewer can affect the outcome, under any policy other than `off`:
 
-1. `confidence` below 0.6 at MEDIUM or higher risk adds finding `CL403`, removes 20 points and raises the verdict to at least `ESCALATE_TO_REVIEWER`.
+1. `confidence` below 0.6 at MEDIUM or higher risk adds finding `CL403`, removes 20 points and raises the verdict to at least `ESCALATE_TO_REVIEWER`. The model's self-rated confidence is not calibrated evidence, so it only ever asks for more review: low confidence escalates, high confidence changes nothing and never satisfies an evidence requirement.
 2. A `risk_guess` higher than the detected risk adds a MEDIUM, non-blocking "LLM reviewer assessed risk as X" finding. It does not change the risk level.
 
-If the request fails for any reason (no network, HTTP error, timeout, invalid JSON, a named key variable that is unset) the review continues: Seal adds the LOW finding "LLM reviewer failed — L2 unreviewed" and the assumption "L2 (semantic correctness) not reviewed — LLM reviewer error". The verdict is unaffected. The CLI then prints a tip to check the endpoint and the variable named by `--llm-key-env`.
+If the request fails for any reason (no network, HTTP error, timeout, invalid JSON, output that fails the checks above, a named key variable that is unset), `l2_review.status` is `FAILED` with the reason in `error`, and the assumption "L2 (semantic correctness) not reviewed — LLM reviewer error: <reason>" is recorded. Under `optional` the verdict is unaffected and Seal adds the LOW finding "LLM reviewer failed — L2 unreviewed"; under `required` it adds `L2REQ` and escalates. The CLI then prints a tip to check the endpoint and the variable named by `--llm-key-env`.
 
-Plan reviews never call the reviewer. This means `seal plan --llm ...` is a silent no-op once the flags validate (checked: the demo server received no request), and so is `orca gate-plan --llm` when Orca uses this version of Seal.
+Plan reviews never call the reviewer. They report `l2_review.status` `NOT_SUPPORTED` instead of a silent no-op, and under `--llm-policy required` they add `L2REQ` and escalate.
+
+### Migrating from 0.x behavior
+
+- A HIGH reviewer finding used to appear in `blocking_issues` while the verdict stayed `PASS`. Under the default `optional` policy it now appears in `non_blocking_issues` with `is_blocking: false` and its severity unchanged. A consumer that read `blocking_issues` to catch reviewer findings should read `llm_findings`, or set `required`.
+- A failed review used to be reported only through assumptions and the LOW finding. It is now also `l2_review.status: "FAILED"` with `error`; the old finding and assumption stay under `optional`.
+- `auto` mode, `CL403` and `risk_guess` behave as before under `optional`. Nothing changes for callers that never register a reviewer, except the new `l2_review` field (`NOT_CONFIGURED`).
 
 ## Writing your own reviewer
 

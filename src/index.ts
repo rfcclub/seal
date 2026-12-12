@@ -1,4 +1,4 @@
-import { SealInput, SealVerdict, SealExtension, LLMReviewerAdapter, SealIssue, makeIssue, maxVerdict, ScoreBreakdown, FabricatedEvidence } from './types.js'
+import { SealInput, SealVerdict, SealExtension, LLMReviewerAdapter, LLMSignals, SealIssue, makeIssue, maxVerdict, ScoreBreakdown, FabricatedEvidence } from './types.js'
 import { TrustMemory } from './trust-memory.js'
 import { InputNormalizer } from './engine/input-normalizer.js'
 import { ClaimExtractor } from './detectors/claim-extractor.js'
@@ -28,6 +28,7 @@ import { evaluateSemanticFindings, type SemanticOptions } from './semantic/oblig
 import { evaluateExperimentEvidence, type ExperimentEvidenceOptions } from './evolution/experiment.js'
 import { stripDiagnostics } from './diagnostics/diagnostics.js'
 import { buildAssurance, type LlmReviewStatus } from './assurance/assurance.js'
+import { decideL2Run, validateLLMSignals, applyL2Policy, l2RequiredIssue, type L2Policy, type L2ReviewReport } from './engine/l2-policy.js'
 import { VERSION } from './version.js'
 
 /** Options from the calling application, separate from the reviewed input. */
@@ -51,11 +52,20 @@ export interface ReviewOptions extends PropertyReviewOptions {
    * without it, no report counts.
    */
   reviewedRevision?: string
+  /**
+   * Issue #23: what the L2 (LLM reviewer) findings mean. 'optional' (default): advisory, never
+   * blocking; a failure keeps the deterministic verdict. 'required': the review must complete,
+   * MEDIUM or higher findings block and escalate, and a missing, failed or unsupported review
+   * escalates (L2REQ); the heuristic score cannot skip it. 'off': the reviewer is never called.
+   * Set it from trusted code or the operator's command line, never from the reviewed input.
+   */
+  l2Policy?: L2Policy
 }
 
 const registry = new ExtensionRegistry()
 let llmAdapter: LLMReviewerAdapter | null = null
 let llmMode: 'always' | 'auto' = 'always'
+let llmName: string | undefined
 let trustMemory: TrustMemory | null = null
 let adjudicator: AdjudicatorAdapter | null = null
 let adjudicatorOptions: WithAdjudicatorOptions = {}
@@ -95,9 +105,11 @@ export const Seal = {
 
   // mode 'auto' (AD-5): only call the LLM reviewer when HeuristicScorer.isAmbiguous(detectorScore)
   // — additive, default ('always') behavior is unchanged.
-  withLLM(adapter: LLMReviewerAdapter | null, opts?: { mode?: 'always' | 'auto' }): void {
+  // Issue #23: name is reported in l2_review.adapter; without it the adapter's own name is used.
+  withLLM(adapter: LLMReviewerAdapter | null, opts?: { mode?: 'always' | 'auto'; name?: string }): void {
     llmAdapter = adapter
     llmMode = opts?.mode ?? 'always'
+    llmName = opts?.name ?? (typeof adapter?.name === 'string' ? adapter.name : undefined)
   },
 
   /**
@@ -135,7 +147,17 @@ export const Seal = {
 
     // plan_review mode: dedicated 4-stage pipeline (unchanged)
     if (input.artifact_type === 'plan_review') {
-      return runPlanReviewPipeline(input, registry, trustMemory, { operatorLowRisk: options.operatorLowRisk === true })
+      // Issue #23: plan reviews run no L2 review; say so rather than a silent no-op.
+      const policy = options.l2Policy ?? 'optional'
+      const l2_review: L2ReviewReport = {
+        status: policy === 'off' ? 'OFF' : 'NOT_SUPPORTED', policy, mode: llmMode, findings: 0,
+        ...(llmAdapter && llmName ? { adapter: llmName } : {}),
+      }
+      const plan = await runPlanReviewPipeline(input, registry, trustMemory, {
+        operatorLowRisk: options.operatorLowRisk === true,
+        l2Required: l2RequiredIssue(l2_review),
+      })
+      return { ...plan, l2_review }
     }
 
     // Issue #59: phrases the output only names are set aside for the claim and wording rules.
@@ -341,15 +363,18 @@ export const Seal = {
     ]
     const detectorScore = Math.min(100, HeuristicScorer.computeDetectorScore(allDeductions) + evidenceBonus)
 
-    // Step 11: Optional LLM reviewer
-    let llmSignals = null
-    let llmReview: LlmReviewStatus = 'NOT_RUN'
+    // Step 11: LLM reviewer (L2), under the policy the caller set (issue #23)
+    const l2Policy: L2Policy = options.l2Policy ?? 'optional'
+    let llmSignals: LLMSignals | null = null
     let llmIssues: SealIssue[] = []
     const assumptions_detected = [...specCoverageResult.assumptions, ...specDetectorResult.assumptions]
+    const l2: L2ReviewReport = {
+      status: 'NOT_CONFIGURED', policy: l2Policy, mode: llmMode, findings: 0,
+      ...(llmAdapter && llmName ? { adapter: llmName } : {}),
+    }
 
-    const shouldRunLLM = !!llmAdapter && (llmMode === 'always' || HeuristicScorer.isAmbiguous(detectorScore))
-
-    if (shouldRunLLM) {
+    const decision = decideL2Run({ policy: l2Policy, mode: llmMode, score: detectorScore, hasAdapter: !!llmAdapter })
+    if (decision.run) {
       const partialVerdict = {
         trust_score: detectorScore,
         risk_level: riskResult.risk_level,
@@ -358,34 +383,55 @@ export const Seal = {
         missing_evidence: gapResult.missing_evidence,
         assumptions_detected,
       }
+      let raw: unknown
+      let error: string | null = null
       try {
         const cache = internal.llmCache
-        if (cache?.done && cache.failed) throw new Error('LLM reviewer failed in the first pass')
-        llmSignals = cache?.done ? cache.signals : await llmAdapter!.review(input, partialVerdict)
-        if (cache) { cache.done = true; cache.signals = llmSignals }
-        llmIssues = PolicyEngine.convertLLMSignals(llmSignals!)
-        llmReview = 'RAN'
-      } catch {
-        if (internal.llmCache) { internal.llmCache.done = true; internal.llmCache.failed = true }
-        llmReview = 'UNAVAILABLE'
+        if (cache?.done && cache.failed) throw new Error(cache.error ?? 'LLM reviewer failed in the first pass')
+        raw = cache?.done ? cache.signals : await llmAdapter!.review(input, partialVerdict)
+        if (cache) { cache.done = true; cache.signals = raw as LLMSignals }
+      } catch (e) {
+        error = e instanceof Error ? e.message : String(e)
+        if (internal.llmCache) { internal.llmCache.done = true; internal.llmCache.failed = true; internal.llmCache.error = error }
+      }
+      const checked = error === null ? validateLLMSignals(raw) : null
+      if (checked?.ok) {
+        llmSignals = checked.signals as LLMSignals
+        llmIssues = applyL2Policy(PolicyEngine.convertLLMSignals(llmSignals), l2Policy)
+        l2.status = 'COMPLETED'
+        l2.findings = llmIssues.length
+        if (checked.truncated) l2.truncated = true
+      } else {
+        l2.status = 'FAILED'
+        l2.error = (error ?? (checked && !checked.ok ? checked.error : 'unknown error')).slice(0, 300)
+        if (l2Policy === 'optional') {
+          verifiedFindings.push(makeIssue({
+            type: 'OTHER', severity: 'LOW', layer: 'L2', source: 'core',
+            evidence: 'LLM reviewer failed — L2 unreviewed',
+          }))
+        }
+        assumptions_detected.push(`L2 (semantic correctness) not reviewed — LLM reviewer error: ${l2.error}`)
+      }
+    } else if (decision.status === 'SKIPPED') {
+      // Auto mode under an optional policy: the score was confident enough. An intentional skip.
+      l2.status = 'SKIPPED'
+      l2.skip_reason = decision.skip_reason
+      assumptions_detected.push(`L2 (semantic correctness) skipped — ${decision.skip_reason}`)
+    } else {
+      l2.status = decision.status
+      assumptions_detected.push(decision.status === 'OFF'
+        ? 'L2 (semantic correctness) not reviewed — L2 policy is off'
+        : 'L2 (semantic correctness) not reviewed — no LLM reviewer registered')
+      if (l2Policy === 'optional' || l2Policy === 'off') {
         verifiedFindings.push(makeIssue({
           type: 'OTHER', severity: 'LOW', layer: 'L2', source: 'core',
-          evidence: 'LLM reviewer failed — L2 unreviewed',
+          evidence: 'L2 unreviewed — semantic issues may exist',
         }))
-        assumptions_detected.push('L2 (semantic correctness) not reviewed — LLM reviewer error')
       }
-    } else if (llmAdapter && llmMode === 'auto') {
-      // Auto mode: heuristic score was confident enough (not ambiguous) — skip the LLM
-      // reviewer. This is an intentional skip, not a failure, so no synthetic L2 finding.
-      llmReview = 'SKIPPED'
-      assumptions_detected.push(`L2 (semantic correctness) skipped — heuristic score confident enough (auto mode, score=${detectorScore})`)
-    } else {
-      assumptions_detected.push('L2 (semantic correctness) not reviewed — no LLM reviewer registered')
-      verifiedFindings.push(makeIssue({
-        type: 'OTHER', severity: 'LOW', layer: 'L2', source: 'core',
-        evidence: 'L2 unreviewed — semantic issues may exist',
-      }))
     }
+    const l2Required = l2RequiredIssue(l2)
+    if (l2Required) verifiedFindings.push(l2Required)
+    const llmReview: LlmReviewStatus = l2.status === 'COMPLETED' ? 'RAN' : l2.status === 'FAILED' ? 'UNAVAILABLE' : l2.status === 'SKIPPED' ? 'SKIPPED' : 'NOT_RUN'
 
     // Step 12: Policy engine
     const baseVerdict = HeuristicScorer.toVerdict(detectorScore, verifiedFindings.filter(f => f.is_blocking))
@@ -434,6 +480,9 @@ export const Seal = {
     let finalVerdict = maxVerdict(policyResult.verdict, HeuristicScorer.toVerdict(finalScore, allIssues.filter(i => i.is_blocking)))
     if (policyResult.verdict === 'BLOCK') finalVerdict = 'BLOCK'
     if (!integrityPassed) finalVerdict = maxVerdict(finalVerdict, 'ESCALATE_TO_REVIEWER')
+    // Issue #23: a required L2 review that did not complete, or that found MEDIUM or higher, goes
+    // to a reviewer. worstOf only: the reviewer can never lower a deterministic verdict.
+    if (l2Required || llmIssues.some(i => i.is_blocking)) finalVerdict = maxVerdict(finalVerdict, 'ESCALATE_TO_REVIEWER')
 
     // Step 13: Extensions
     const extResult = registry.run(input)
@@ -501,6 +550,7 @@ export const Seal = {
       ...(execution.report ? { execution_evidence: execution.report } : {}),
       ...(semantic.report ? { semantic_review: semantic.report } : {}),
       ...(experiment.report ? { experiment_evidence: experiment.report } : {}),
+      l2_review: l2,
     }
   },
 }

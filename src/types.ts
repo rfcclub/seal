@@ -5,6 +5,7 @@ import type { ExperimentEvidenceReport } from './evolution/experiment.js'
 import type { TestReportInput } from './reports/test-reports.js'
 import type { DiagnosticsReport, SealDiagnostic } from './diagnostics/diagnostics.js'
 import type { AssuranceReport } from './assurance/assurance.js'
+import type { L2ReviewReport } from './engine/l2-policy.js'
 export type ArtifactType = 'llm_response' | 'code_diff' | 'test_plan' | 'design' | 'migration' | 'plan_review'
 export type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'
 export type Verdict = 'PASS' | 'PASS_WITH_WARNINGS' | 'REVISE' | 'ESCALATE_TO_REVIEWER' | 'BLOCK'
@@ -238,6 +239,8 @@ export interface SealVerdict {
   diagnostics: DiagnosticsReport
   /** Issue #22: what each check rests on (verified, observed, claimed or not run). Never changes the verdict. */
   assurance: AssuranceReport
+  /** Issue #23: what the L2 (LLM reviewer) policy asked for and what happened. Set on every Seal.review. */
+  l2_review?: L2ReviewReport
 }
 
 export interface SealExtension {
@@ -247,6 +250,8 @@ export interface SealExtension {
 }
 
 export interface LLMReviewerAdapter {
+  /** Issue #23: optional name reported in l2_review.adapter (withLLM's name option wins). */
+  name?: string
   review(input: SealInput, partial: PartialVerdict): Promise<LLMSignals> | LLMSignals
 }
 
