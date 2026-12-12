@@ -17,7 +17,7 @@ const race = (over: Record<string, unknown> = {}) => ({
 
 const input = (extra: Record<string, unknown> = {}) => ({
   artifact_type: 'code_diff' as const, spec: null, output: 'Routine returns consistent values.',
-  evidence: { test_log: '12 tests passed', build_log: 'Build passed', diff: 'secret diff body', references: [] }, risk_hint: 'LOW' as const, ...extra,
+  evidence: { test_log: '12 tests passed', build_log: 'Build passed', diff: 'opaque diff body', references: [] }, risk_hint: 'LOW' as const, ...extra,
 })
 const opts = (answer: unknown, extra: Partial<NonNullable<SemanticOptions['semantic']>> = {}): SemanticOptions => ({
   semantic: { reviewer: async () => answer, excerpts, source_sha256: SRC, ...extra },
@@ -250,7 +250,7 @@ describe('the reviewer is untrusted', () => {
     let seen: unknown
     await Seal.review(input(), { semantic: { reviewer: async req => { seen = req; return [] }, excerpts, source_sha256: SRC } })
     expect(Object.isFrozen(seen)).toBe(true)
-    expect(JSON.stringify(seen)).not.toContain('secret diff body')
+    expect(JSON.stringify(seen)).not.toContain('opaque diff body')
     expect(seen).toEqual({ spec: null, excerpts, scope: 'reviewed 1 excerpt: src/counter.ts; nothing else of the source was shown' })
   })
 

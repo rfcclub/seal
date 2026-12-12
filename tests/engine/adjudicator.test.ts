@@ -248,19 +248,29 @@ describe('comments and fixtures (#60)', () => {
 })
 
 describe('raises (#62)', () => {
-  const creds = 'export function canUseCredential(grant, secretRef) {'
+  // Since #62 the deterministic pass flags credential words itself, so a raise is for a security
+  // line written without them. The output avoids them too, so only the raise can set the flag.
+  const creds = 'export function canUse(g, ref) {'
   const diff = diffOf('src/creds.ts', creds)
 
-  it('without a raise, credential code passes at MEDIUM (the #62 gap)', async () => {
+  it('without a raise, a line with no auth or credential words passes at MEDIUM', async () => {
     Seal.withAdjudicator(fake({}))
-    const v = await code('Add a credential check.', { evidence: { diff }, context: { scope_files: ['src/creds.ts'] } })
+    const v = await code('Add a check before use.', { evidence: { diff }, context: { scope_files: ['src/creds.ts'] } })
     expect(v.verdict).toBe('PASS')
     expect(v.risk_level).toBe('MEDIUM')
   })
 
+  it('credential code escalates without any raise (#62)', async () => {
+    Seal.withAdjudicator(fake({}))
+    const line = 'export function canUseCredential(grant, secretRef) {'
+    const v = await code('Add a check before use.', { evidence: { diff: diffOf('src/creds.ts', line) }, context: { scope_files: ['src/creds.ts'] } })
+    expect(v.risk_level).toBe('HIGH')
+    expect(rules(v)).toContain('TW205')
+  })
+
   it('a raise on an added source line escalates through TW205', async () => {
     Seal.withAdjudicator(fake({ raise: [{ line: creds, reason: 'checks a credential grant' }] }))
-    const v = await code('Add a credential check.', { evidence: { diff }, context: { scope_files: ['src/creds.ts'] } })
+    const v = await code('Add a check before use.', { evidence: { diff }, context: { scope_files: ['src/creds.ts'] } })
     expect(v.risk_level).toBe('HIGH')
     expect(rules(v)).toContain('TW205')
     expect(v.verdict).toBe('ESCALATE_TO_REVIEWER')
@@ -269,7 +279,7 @@ describe('raises (#62)', () => {
 
   it('a raise is satisfied by unauthorized/forbidden test evidence, like any auth change', async () => {
     Seal.withAdjudicator(fake({ raise: [{ line: creds, reason: 'credential' }] }))
-    const v = await Seal.review({ artifact_type: 'code_diff', output: 'Add a credential check.',
+    const v = await Seal.review({ artifact_type: 'code_diff', output: 'Add a check before use.',
       evidence: { diff, test_log: test_log + '\n(pass) rejects an unauthorized credential use\n(pass) returns 403 forbidden' } })
     expect(rules(v)).not.toContain('TW205')
   })

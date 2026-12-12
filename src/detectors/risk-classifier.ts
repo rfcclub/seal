@@ -13,6 +13,34 @@ const CRITICAL_PATTERN = /\b(DROP\s+TABLE|delete.{0,20}production|rm\s+-rf|irrev
 // HIGH: auth/security constructs that require elevated access or auth test evidence
 // MEDIUM-risk operational terms (migration, rollback, session, token, password) moved to MEDIUM_PATTERN
 const HIGH_PATTERN = /\b(auth(?:entication|orization)?|JWT|OAuth|sudo|admin|privilege|chmod)\b/i
+/**
+ * Issue #62: credential, secret and permission-grant code is HIGH risk too. These words are
+ * matched as whole words and as parts of an identifier: `canUseCredential`, `secretRef`,
+ * `API_KEY`, `refresh_token`, `getSecrets`. A part starts at a non-alphanumeric character or at a
+ * lower-to-upper case change, and ends before a lowercase letter, so `secretary`, `migrant` and
+ * `authority` do not match. Bare `token` is left out (it stays MEDIUM): lexers use it everywhere.
+ */
+const CREDENTIAL_WORDS: string[][] = [
+  ...['credential', 'credentials', 'secret', 'secrets', 'grant', 'grants', 'granted', 'granting',
+    'revoke', 'revoked', 'revokes', 'revoking', 'revocation', 'permission', 'permissions', 'bearer',
+    'authorize', 'authorized', 'authorizes', 'authorizer', 'authorizing',
+    'authorise', 'authorised', 'authorises', 'authorising'].map(w => [w]),
+  ['access', 'token'], ['access', 'tokens'], ['refresh', 'token'], ['refresh', 'tokens'],
+  ['auth', 'token'], ['auth', 'tokens'], ['bearer', 'token'], ['id', 'token'],
+  ['api', 'key'], ['api', 'keys'], ['private', 'key'], ['private', 'keys'], ['client', 'secret'],
+]
+
+function casings(part: string): string {
+  const cap = part[0]!.toUpperCase() + part.slice(1)
+  return `(?:${part}|${cap}|${part.toUpperCase()})`
+}
+
+const CREDENTIAL_PATTERN = new RegExp(
+  CREDENTIAL_WORDS
+    .sort((a, b) => b.join('').length - a.join('').length)
+    .map(parts => `(?:(?<![A-Za-z0-9])|(?<=[a-z0-9])(?=[A-Z]))${parts.map(casings).join('[_\\s-]?')}(?![a-z])`)
+    .join('|'),
+)
 const MEDIUM_PATTERN = /\b(migration|rollback|schema\s+change|token|session|password)\b/i
 // A removed line that is only a comment is not removed auth code. (Added lines are checked by
 // their file's comment syntax instead: see comment-lines.ts, issue #60.)
@@ -42,7 +70,7 @@ export interface RiskResult {
 }
 
 function firstToken(line: string): string | null {
-  const m = HIGH_PATTERN.exec(line)
+  const m = HIGH_PATTERN.exec(line) ?? CREDENTIAL_PATTERN.exec(line)
   return m ? m[0] : null
 }
 
