@@ -1,6 +1,7 @@
 import { SealVerdict, SealIssue, Verdict, RiskLevel, TrustMemorySummary, NEXT_ACTION, SCHEMA_VERSION, ScoreBreakdown, FabricatedEvidence } from '../types.js'
 import { VERSION } from '../version.js'
 import { buildDiagnostics, stripDiagnostics } from '../diagnostics/diagnostics.js'
+import { buildAssurance, type AssuranceReport } from '../assurance/assurance.js'
 
 export interface FormatParams {
   verdict: Verdict
@@ -14,6 +15,7 @@ export interface FormatParams {
   score_breakdown: ScoreBreakdown
   fabricated_evidence: FabricatedEvidence[]
   trust_memory_summary?: TrustMemorySummary
+  assurance?: AssuranceReport
 }
 
 export class VerdictFormatter {
@@ -54,6 +56,7 @@ export class VerdictFormatter {
       version: VERSION,
       schema_version: SCHEMA_VERSION,
       diagnostics: buildDiagnostics(all_for_partition),
+      assurance: params.assurance ?? buildAssurance({ version: VERSION }),
     }
 
     if (trust_memory_summary) {

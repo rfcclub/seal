@@ -4,6 +4,7 @@ import type { SemanticReport } from './semantic/obligations.js'
 import type { ExperimentEvidenceReport } from './evolution/experiment.js'
 import type { TestReportInput } from './reports/test-reports.js'
 import type { DiagnosticsReport, SealDiagnostic } from './diagnostics/diagnostics.js'
+import type { AssuranceReport } from './assurance/assurance.js'
 export type ArtifactType = 'llm_response' | 'code_diff' | 'test_plan' | 'design' | 'migration' | 'plan_review'
 export type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'
 export type Verdict = 'PASS' | 'PASS_WITH_WARNINGS' | 'REVISE' | 'ESCALATE_TO_REVIEWER' | 'BLOCK'
@@ -235,6 +236,8 @@ export interface SealVerdict {
   experiment_evidence?: ExperimentEvidenceReport
   /** Issue #29: typed diagnoses and bounded repair kinds for every finding; never changes the verdict. */
   diagnostics: DiagnosticsReport
+  /** Issue #22: what each check rests on (verified, observed, claimed or not run). Never changes the verdict. */
+  assurance: AssuranceReport
 }
 
 export interface SealExtension {
