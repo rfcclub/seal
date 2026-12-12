@@ -54,7 +54,7 @@ describe('credential, secret and grant code sets RK-HIGH', () => {
     'body.refresh_token = rt',
     'const all = await store.getSecrets()',
     'headers.set("x", CLIENT_SECRET)',
-    'if (entry.revoked) return null',
+    'if (token.revoked) return null',
     'await auditLog.record("authorized", who)',
     'const header = `Bearer ${t}`',
     'const credentials = load()',
@@ -88,5 +88,42 @@ describe('code that only looks like it does not', () => {
     'const secretion = 1',
   ])('a word that contains one of them: %s', line => {
     expect(high('src/a.ts', line)).toBe(false)
+  })
+})
+
+// Review on #83: grant, revoke and permission also name ordinary things. They count only with
+// access-control context on the line.
+describe('grant, revoke and permission need access-control context', () => {
+  test.each([
+    'researchGrant.amount = 5000',
+    'const grantTotal = grants.reduce((s, g) => s + g.amount, 0)',
+    'if (offer.revoked) notifyCandidate(offer)',
+    'const slip = form.permission ?? defaultPermission',
+    'scholarship.granted = true',
+    'export function grantDeadline(grant: GrantApplication): Date {',
+  ])('a domain use stays below HIGH: %s', line => {
+    expect(high('src/a.ts', line)).toBe(false)
+  })
+
+  test.each([
+    'grantRole(member, "editor")',
+    'await revokeGrant(id)',
+    'if (!hasPermission(action)) return',
+    'user.permissions.push(p)',
+    'if (token.revoked) return null',
+    'const ok = require_permission(ctx, "write")',
+    'policy.grants.push(entry)',
+  ])('with context it is HIGH: %s', line => {
+    expect(high('src/a.ts', line)).toBe(true)
+  })
+
+  test('a research-grant change does not escalate with TW205', async () => {
+    const diff = 'diff --git a/src/grants.ts b/src/grants.ts\n--- a/src/grants.ts\n+++ b/src/grants.ts\n@@ -1,1 +1,2 @@\n export {}\n'
+      + '+researchGrant.amount = 5000\n'
+    const v = await Seal.review({ artifact_type: 'code_diff', output: 'Raise the grant amount.',
+      evidence: { diff, test_log: '$ bun test\n 12 pass\n 0 fail', build_log: '', references: [] },
+      risk_hint: null, context: { scope_files: ['src/grants.ts'] } })
+    expect(v.risk_level).not.toBe('HIGH')
+    expect(v.blocking_issues.some(i => i.rule_id === 'TW205')).toBe(false)
   })
 })

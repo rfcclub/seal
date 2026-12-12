@@ -21,26 +21,60 @@ const HIGH_PATTERN = /\b(auth(?:entication|orization)?|JWT|OAuth|sudo|admin|priv
  * `authority` do not match. Bare `token` is left out (it stays MEDIUM): lexers use it everywhere.
  */
 const CREDENTIAL_WORDS: string[][] = [
-  ...['credential', 'credentials', 'secret', 'secrets', 'grant', 'grants', 'granted', 'granting',
-    'revoke', 'revoked', 'revokes', 'revoking', 'revocation', 'permission', 'permissions', 'bearer',
+  ...['credential', 'credentials', 'secret', 'secrets', 'bearer',
     'authorize', 'authorized', 'authorizes', 'authorizer', 'authorizing',
     'authorise', 'authorised', 'authorises', 'authorising'].map(w => [w]),
   ['access', 'token'], ['access', 'tokens'], ['refresh', 'token'], ['refresh', 'tokens'],
   ['auth', 'token'], ['auth', 'tokens'], ['bearer', 'token'], ['id', 'token'],
   ['api', 'key'], ['api', 'keys'], ['private', 'key'], ['private', 'keys'], ['client', 'secret'],
 ]
+/**
+ * Grant, revoke and permission words also name ordinary things (a research grant, a revoked
+ * offer, a photo permission), so they count only with access-control context on the same line:
+ * another of these words or a credential word (`revokeGrant`, `grantPermission`), an
+ * access-control word (`grantRole(user)`, `if (!grant) return deny()`), or a check verb joined to
+ * the word (`hasPermission`, `require_permission`, `canGrant`).
+ */
+const CONTEXTUAL_WORDS: string[][] = [
+  'grant', 'grants', 'granted', 'granting', 'revoke', 'revoked', 'revokes', 'revoking', 'revocation',
+  'permission', 'permissions',
+].map(w => [w])
+const ACCESS_CONTEXT_WORDS: string[][] = [
+  'access', 'role', 'roles', 'user', 'users', 'scope', 'scopes', 'acl', 'acls', 'policy', 'policies',
+  'token', 'tokens', 'key', 'keys', 'login', 'session', 'sessions', 'vault', 'owner', 'owners',
+  'member', 'members', 'allow', 'allowed', 'deny', 'denied', 'forbidden', 'unauthorized',
+  'unauthorised', 'iam', 'rbac', 'principal', 'principals',
+].map(w => [w])
 
 function casings(part: string): string {
   const cap = part[0]!.toUpperCase() + part.slice(1)
   return `(?:${part}|${cap}|${part.toUpperCase()})`
 }
 
-const CREDENTIAL_PATTERN = new RegExp(
-  CREDENTIAL_WORDS
-    .sort((a, b) => b.join('').length - a.join('').length)
-    .map(parts => `(?:(?<![A-Za-z0-9])|(?<=[a-z0-9])(?=[A-Z]))${parts.map(casings).join('[_\\s-]?')}(?![a-z])`)
-    .join('|'),
-)
+function partsPattern(words: string[][], flags = ''): RegExp {
+  return new RegExp(
+    [...words]
+      .sort((a, b) => b.join('').length - a.join('').length)
+      .map(parts => `(?:(?<![A-Za-z0-9])|(?<=[a-z0-9])(?=[A-Z]))${parts.map(casings).join('[_\\s-]?')}(?![a-z])`)
+      .join('|'),
+    flags,
+  )
+}
+
+const CREDENTIAL_PATTERN = partsPattern(CREDENTIAL_WORDS)
+const CONTEXTUAL_PATTERN = partsPattern(CONTEXTUAL_WORDS, 'g')
+const ACCESS_CONTEXT_PATTERN = partsPattern(ACCESS_CONTEXT_WORDS)
+const CHECK_VERB_PATTERN = /(?:has|check|require|ensure|verify|assert|can)(?:_|-)?(?:permissions?|grants?|revoke)(?![a-z])/i
+
+/** A grant, revoke or permission word on a line with access-control context, or null. */
+function contextualToken(line: string): string | null {
+  const hits = [...line.matchAll(CONTEXTUAL_PATTERN)]
+  if (hits.length === 0) return null
+  // Two of them count only when they differ in kind (revokeGrant), not grantTotal = grants.sum().
+  const kinds = new Set(hits.map(h => h[0].toLowerCase().slice(0, 4)))
+  if (kinds.size > 1 || ACCESS_CONTEXT_PATTERN.test(line) || CHECK_VERB_PATTERN.test(line)) return hits[0]![0]
+  return null
+}
 const MEDIUM_PATTERN = /\b(migration|rollback|schema\s+change|token|session|password)\b/i
 // A removed line that is only a comment is not removed auth code. (Added lines are checked by
 // their file's comment syntax instead: see comment-lines.ts, issue #60.)
@@ -71,7 +105,7 @@ export interface RiskResult {
 
 function firstToken(line: string): string | null {
   const m = HIGH_PATTERN.exec(line) ?? CREDENTIAL_PATTERN.exec(line)
-  return m ? m[0] : null
+  return m ? m[0] : contextualToken(line)
 }
 
 /** The HIGH-risk token a line would match (RK-HIGH), or null. Used to check an adjudicator's answer (#63). */

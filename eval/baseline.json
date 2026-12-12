@@ -1,14 +1,14 @@
 {
   "cases": 18,
   "verdicts": {
-    "right": 10,
+    "right": 12,
     "too_strict": 6,
-    "too_lenient": 2
+    "too_lenient": 0
   },
   "flags": {
-    "tp": 30,
+    "tp": 32,
     "fp": 17,
-    "fn": 2
+    "fn": 0
   },
   "rules": {
     "AX501": {
@@ -57,9 +57,9 @@
       "fn": 0
     },
     "TW205": {
-      "tp": 1,
+      "tp": 3,
       "fp": 5,
-      "fn": 2
+      "fn": 0
     }
   },
   "per_case": {
@@ -130,11 +130,9 @@
       "fn": []
     },
     "pr-049": {
-      "verdict": "PASS",
+      "verdict": "ESCALATE_TO_REVIEWER",
       "fp": [],
-      "fn": [
-        "TW205"
-      ]
+      "fn": []
     },
     "pr-050": {
       "verdict": "ESCALATE_TO_REVIEWER",
@@ -163,11 +161,9 @@
       "fn": []
     },
     "pr-054": {
-      "verdict": "PASS_WITH_WARNINGS",
+      "verdict": "ESCALATE_TO_REVIEWER",
       "fp": [],
-      "fn": [
-        "TW205"
-      ]
+      "fn": []
     },
     "pr-056": {
       "verdict": "ESCALATE_TO_REVIEWER",
