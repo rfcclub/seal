@@ -281,7 +281,7 @@ export const Seal = {
     if (testFiles.length > 0) {
       advisoryNotes.push(
         `Added lines in test files did not trigger the wording rules CL402 (hedging) and AX502 (deployment wording); ` +
-        `RK-CRITICAL, RK-HIGH, RK-HIGH-REMOVED, RK-MEDIUM, AX501 and AX503 still read them: ${testFiles.join(', ')}`,
+        `RK-CRITICAL, RK-HIGH, RK-HIGH-REMOVED, RK-MEDIUM, AX501 (which escalates rather than blocks there) and AX503 still read them: ${testFiles.join(', ')}`,
       )
     }
 
