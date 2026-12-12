@@ -171,7 +171,7 @@ Plan reviews never call the reviewer. They report `l2_review.status` `NOT_SUPPOR
 
 ## Writing your own reviewer
 
-Any object with a `review(input, partial)` method works. It may be async and must return the signal object with all six fields. If it throws, the verdict records `error_code: "reviewer_error"` and leaves out the error's message, since it may hold a provider's text; throw `LLMReviewerError` (exported) to report a specific code and HTTP status:
+Any object with a `review(input, partial)` method works. It may be async and must return the signal object with all six fields. If it throws, the verdict records `error_code: "reviewer_error"` and leaves out the error's message, since it may hold a provider's text; throw `LLMReviewerError` (exported) to report a specific code and HTTP status. Only its code (one of the listed values) and a status from 100 to 599 are kept; its message is never copied, whatever was added to it:
 
 ```ts
 import { Seal } from 'seal-gate'

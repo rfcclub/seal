@@ -10,12 +10,17 @@ export class SealInputError extends Error {
  * message never holds the provider's response body or the model's text, because the verdict,
  * its JSON and the CLI output carry it.
  */
-export type LLMReviewerErrorCode =
-  | 'key_missing' | 'timeout' | 'network' | 'http_error' | 'no_content' | 'invalid_json' | 'invalid_response'
+export const LLM_REVIEWER_ERROR_CODES = ['key_missing', 'timeout', 'network', 'http_error', 'no_content', 'invalid_json', 'invalid_response'] as const
+export type LLMReviewerErrorCode = typeof LLM_REVIEWER_ERROR_CODES[number]
+
+/** Seal's wording for a reviewer failure, built only from an allowed code and a valid status. */
+export function llmReviewerErrorMessage(code: LLMReviewerErrorCode, status?: number): string {
+  return `LLM reviewer failed: ${code}${status !== undefined ? ` (HTTP ${status})` : ''}`
+}
 
 export class LLMReviewerError extends Error {
   constructor(public readonly code: LLMReviewerErrorCode, public readonly status?: number) {
-    super(`LLM reviewer failed: ${code}${status !== undefined ? ` (HTTP ${status})` : ''}`)
+    super(llmReviewerErrorMessage(code, status))
     this.name = 'LLMReviewerError'
   }
 }

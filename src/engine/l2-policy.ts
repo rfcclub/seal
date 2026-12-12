@@ -14,7 +14,7 @@
 import type { LLMSignals, RiskLevel, SealIssue } from '../types.js'
 import { makeIssue } from '../types.js'
 import { HeuristicScorer } from './heuristic-scorer.js'
-import { LLMReviewerError } from '../errors.js'
+import { LLMReviewerError, LLM_REVIEWER_ERROR_CODES, llmReviewerErrorMessage, type LLMReviewerErrorCode } from '../errors.js'
 
 export type L2Policy = 'off' | 'optional' | 'required'
 export type L2Status = 'NOT_CONFIGURED' | 'OFF' | 'SKIPPED' | 'COMPLETED' | 'FAILED' | 'NOT_SUPPORTED'
@@ -96,13 +96,20 @@ export function validateLLMSignals(raw: unknown): ValidationResult {
 export interface L2Failure { error: string; error_code: string; http_status?: number }
 
 /**
- * What a reviewer failure may say in the verdict (review on #90). A built-in reviewer's
- * LLMReviewerError gives its code and status. Any other error, from a custom adapter, may hold
- * provider or model text, so only that the reviewer threw is kept.
+ * What a reviewer failure may say in the verdict (reviews on #90 and #91). No exception message
+ * is ever kept, an LLMReviewerError's included: its message is mutable and an adapter or wrapper
+ * may add provider text to it. The verdict gets a code from the fixed list, a status that is a
+ * whole number from 100 to 599, and Seal's own wording built from those two. Anything else is
+ * reviewer_error.
  */
 export function reviewerFailure(e: unknown): L2Failure {
   if (e instanceof LLMReviewerError) {
-    return { error: e.message, error_code: e.code, ...(e.status !== undefined ? { http_status: e.status } : {}) }
+    const code = (e as { code?: unknown }).code
+    if (typeof code === 'string' && (LLM_REVIEWER_ERROR_CODES as readonly string[]).includes(code)) {
+      const s = (e as { status?: unknown }).status
+      const status = typeof s === 'number' && Number.isInteger(s) && s >= 100 && s <= 599 ? s : undefined
+      return { error: llmReviewerErrorMessage(code as LLMReviewerErrorCode, status), error_code: code, ...(status !== undefined ? { http_status: status } : {}) }
+    }
   }
   return { error: 'the LLM reviewer threw an error', error_code: 'reviewer_error' }
 }

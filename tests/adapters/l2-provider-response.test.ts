@@ -110,6 +110,28 @@ describe('provider error text stays out of the verdict', () => {
     expect(JSON.stringify(v)).not.toContain(MARKER)
   })
 
+  // Review on #91: the typed error's message is mutable, so it is never copied either.
+  it('a custom adapter throwing LLMReviewerError with extra text keeps only the code and status', async () => {
+    const changed = new LLMReviewerError('http_error', 502)
+    changed.message += ` upstream body: ${MARKER}`
+    const badStatus = Object.assign(new LLMReviewerError('timeout'), { status: MARKER as any })
+    const badCode = Object.assign(new LLMReviewerError('network'), { code: MARKER as any })
+    const cases: Array<[Error, Record<string, unknown>]> = [
+      [changed, { error_code: 'http_error', http_status: 502, error: 'LLM reviewer failed: http_error (HTTP 502)' }],
+      [badStatus, { error_code: 'timeout', error: 'LLM reviewer failed: timeout' }],
+      [badCode, { error_code: 'reviewer_error' }],
+    ]
+    for (const [err, want] of cases) {
+      for (const policy of ['optional', 'required'] as const) {
+        Seal.withLLM({ review: async () => { throw err } } as any)
+        const v: any = await Seal.review(input as any, { l2Policy: policy })
+        expect(v.l2_review).toMatchObject({ status: 'FAILED', ...want })
+        expect(JSON.stringify(v)).not.toContain(MARKER)
+        if (want.http_status === undefined) expect(v.l2_review.http_status).toBeUndefined()
+      }
+    }
+  })
+
   it('LLMReviewerError messages carry only the code and status', () => {
     const e = new LLMReviewerError('http_error', 503)
     expect(e.message).toBe('LLM reviewer failed: http_error (HTTP 503)')
