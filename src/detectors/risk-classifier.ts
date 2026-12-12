@@ -44,7 +44,15 @@ const ACCESS_CONTEXT_WORDS: string[][] = [
   'token', 'tokens', 'key', 'keys', 'login', 'session', 'sessions', 'vault', 'owner', 'owners',
   'member', 'members', 'allow', 'allowed', 'deny', 'denied', 'forbidden', 'unauthorized',
   'unauthorised', 'iam', 'rbac', 'principal', 'principals',
+  // The HIGH_PATTERN words again, as identifier parts (`grantAdmin`, `oauthGrant`): HIGH_PATTERN
+  // itself is \b-anchored and does not see them inside an identifier.
+  'admin', 'admins', 'auth', 'oauth', 'authentication', 'authorization', 'jwt', 'sudo',
+  'privilege', 'privileges', 'chmod',
 ].map(w => [w])
+/** Check verbs joined to a grant, revoke or permission word: `hasPermission`, `checkRevocation`. */
+const CHECK_VERBS = ['has', 'check', 'require', 'ensure', 'verify', 'assert', 'can']
+const CHECKED_WORDS = ['permission', 'permissions', 'grant', 'grants', 'granted', 'revoke', 'revoked',
+  'revoking', 'revocation']
 
 function casings(part: string): string {
   const cap = part[0]!.toUpperCase() + part.slice(1)
@@ -64,7 +72,7 @@ function partsPattern(words: string[][], flags = ''): RegExp {
 const CREDENTIAL_PATTERN = partsPattern(CREDENTIAL_WORDS)
 const CONTEXTUAL_PATTERN = partsPattern(CONTEXTUAL_WORDS, 'g')
 const ACCESS_CONTEXT_PATTERN = partsPattern(ACCESS_CONTEXT_WORDS)
-const CHECK_VERB_PATTERN = /(?:has|check|require|ensure|verify|assert|can)(?:_|-)?(?:permissions?|grants?|revoke)(?![a-z])/i
+const CHECK_VERB_PATTERN = partsPattern(CHECK_VERBS.flatMap(v => CHECKED_WORDS.map(w => [v, w])))
 
 /**
  * A grant, revoke or permission word on the line with access-control context in `around`, or
