@@ -1,10 +1,11 @@
 name: Release
 
 # A release is a closed milestone. Close the milestone named after the version in
-# package.json on master (for example v0.6.0-beta.3) and this workflow tests master,
-# tags it, packs it and writes a GitHub Release with the package tarball attached.
-# This repo releases together with orca, seal, hammerhead and pilotfish: see
-# docs/releasing.md.
+# package.json (for example v0.6.0-beta.3) and this workflow releases the commit that was
+# at the tip of master when the milestone closed: it tests that commit, tags it and
+# publishes a GitHub Release with the npm pack tarball and its sha256 attached. The steps live in scripts/release-milestone.sh
+# and every one can be rerun. This repo releases in a train with orca, seal, hammerhead
+# and pilotfish: see docs/releasing.md.
 on:
   milestone:
     types: [closed]
@@ -12,6 +13,9 @@ on:
     inputs:
       milestone:
         description: Title of a closed milestone, for example v0.6.0-beta.3
+        required: true
+      sha:
+        description: Full commit SHA on master to release (to resume a release, the commit its tag points to)
         required: true
 
 permissions:
@@ -27,57 +31,33 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
+      # For a milestone event, github.sha is the tip of master when the milestone closed,
+      # fixed when the event fired, so commits pushed later are not released under it.
+      - name: Pick the commit to release
+        id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          EVENT_SHA: ${{ github.sha }}
+          INPUT_SHA: ${{ inputs.sha }}
+        run: |
+          if [ "$EVENT" = "milestone" ]; then SHA=$EVENT_SHA; else SHA=$INPUT_SHA; fi
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "Releasing commit $SHA"
+
       - uses: actions/checkout@v4
         with:
-          ref: master
+          ref: ${{ steps.pick.outputs.sha }}
           fetch-depth: 0
 
-      - name: Check the milestone against package.json
+      - name: Check the milestone and the commit
         id: vars
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          TITLE: ${{ github.event.milestone.title || inputs.milestone }}
-        run: |
-          set -euo pipefail
-          if ! [[ "$TITLE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::notice::Milestone \"$TITLE\" is not a version (vX.Y.Z or vX.Y.Z-pre), so nothing is released."
-            echo "release=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          VERSION=$(node -p "require('./package.json').version")
-          if [ "$TITLE" != "v$VERSION" ]; then
-            echo "::error::Milestone $TITLE does not match package.json on master (v$VERSION). Bump the version on master first, then close the milestone again."
-            exit 1
-          fi
-          MILESTONE=$(gh api "repos/$REPO/milestones?state=all&per_page=100" --jq "map(select(.title == \"$TITLE\")) | first")
-          if [ -z "$MILESTONE" ] || [ "$MILESTONE" = "null" ]; then
-            echo "::error::No milestone named $TITLE."
-            exit 1
-          fi
-          STATE=$(jq -r .state <<<"$MILESTONE")
-          OPEN=$(jq -r .open_issues <<<"$MILESTONE")
-          NUMBER=$(jq -r .number <<<"$MILESTONE")
-          if [ "$STATE" != "closed" ]; then
-            echo "::error::Milestone $TITLE is still open. Close it to release."
-            exit 1
-          fi
-          if [ "$OPEN" != "0" ]; then
-            echo "::error::Milestone $TITLE still has $OPEN open issue(s) or PR(s). Close or move them, then close the milestone again."
-            exit 1
-          fi
-          if git rev-parse -q --verify "refs/tags/$TITLE" >/dev/null; then
-            echo "::error::Tag $TITLE already exists."
-            exit 1
-          fi
-          jq -r '.description // ""' <<<"$MILESTONE" > milestone-description.md
-          {
-            echo "release=true"
-            echo "version=$VERSION"
-            echo "tag=$TITLE"
-            echo "milestone=$NUMBER"
-            if [[ "$VERSION" == *-* ]]; then echo "prerelease=true"; else echo "prerelease=false"; fi
-          } >> "$GITHUB_OUTPUT"
+          SHA: ${{ steps.pick.outputs.sha }}
+          MILESTONE_NUMBER: ${{ github.event.milestone.number }}
+          MILESTONE_TITLE: ${{ inputs.milestone }}
+        run: bash scripts/release-milestone.sh check
 
       - uses: actions/setup-node@v4
         if: steps.vars.outputs.release == 'true'
@@ -111,45 +91,29 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          NUMBER: ${{ steps.vars.outputs.milestone }}
+          SHA: ${{ steps.pick.outputs.sha }}
+          MILESTONE_NUMBER: ${{ steps.vars.outputs.milestone }}
           TAG: ${{ steps.vars.outputs.tag }}
-          FILE: ${{ steps.pack.outputs.file }}
-        run: |
-          set -euo pipefail
-          ITEMS=$(gh api "repos/$REPO/issues?milestone=$NUMBER&state=closed&per_page=100")
-          {
-            echo "Milestone: [$TAG](https://github.com/$REPO/milestone/$NUMBER?closed=1)"
-            echo
-            if [ -s milestone-description.md ]; then cat milestone-description.md; echo; echo; fi
-            echo "## Issues"
-            jq -r '[.[] | select(.pull_request | not)] | if length == 0 then "- none" else .[] | "- #\(.number) \(.title)" end' <<<"$ITEMS"
-            echo
-            echo "## Pull requests"
-            jq -r '[.[] | select(.pull_request)] | if length == 0 then "- none" else .[] | "- #\(.number) \(.title)" end' <<<"$ITEMS"
-            echo
-            echo "The package tarball \`$FILE\` and its sha256 are attached. Orca vendors this tarball."
-            echo
-            echo "Not published to npm."
-          } > release-notes.md
-          cat release-notes.md
+          NOTES_FILE: release-notes.md
+          NOTES_EXTRA: The package tarball `${{ steps.pack.outputs.file }}` and its sha256 are attached. Orca vendors this tarball.
+        run: bash scripts/release-milestone.sh notes
 
-      - name: Tag and create the GitHub Release
+      # Pushes the tag (or reuses it if it already points to this commit), fills a draft
+      # release, uploads the tarball and its sha256, checks the uploaded bytes, then publishes it. A failed run can be rerun.
+      - name: Tag and publish the GitHub Release
         if: steps.vars.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          SHA: ${{ steps.pick.outputs.sha }}
           TAG: ${{ steps.vars.outputs.tag }}
           PRERELEASE: ${{ steps.vars.outputs.prerelease }}
-          FILE: ${{ steps.pack.outputs.file }}
-        run: |
-          set -euo pipefail
-          git tag "$TAG"
-          git push origin "$TAG"
-          if [ "$PRERELEASE" = "true" ]; then FLAG=--prerelease; else FLAG=; fi
-          gh release create "$TAG" --repo "$REPO" --title "$TAG" --notes-file release-notes.md $FLAG \
-            "release-assets/$FILE" "release-assets/$FILE.sha256"
+          NOTES_FILE: release-notes.md
+          ASSETS_DIR: release-assets
+        run: bash scripts/release-milestone.sh publish
 
-      # NPM PUBLISH DISABLED: publishing to npm stays off until the owner says yes.
+      # NPM PUBLISH DISABLED.
+      # Publishing to npm stays off until the owner says yes.
       # - name: Publish to npm
       #   if: steps.vars.outputs.release == 'true'
       #   run: npm publish "release-assets/${{ steps.pack.outputs.file }}" --tag ${{ steps.vars.outputs.prerelease == 'true' && 'beta' || 'latest' }}

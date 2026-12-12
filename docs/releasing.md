@@ -10,23 +10,38 @@ the release, and closing it is the decision to release.
 3. On master, set `version` in `package.json` to the same version, without the `v`.
 4. Close the milestone once it has no open issues or pull requests.
 
-Closing the milestone runs the Release workflow (`.github/workflows/release.yml`). It
-stops with an error, and releases nothing, when:
+## How a release runs
 
-- the milestone title is not `v` plus the version in `package.json` on master,
+Closing the milestone runs the Release workflow (`.github/workflows/release.yml`), which
+calls `scripts/release-milestone.sh`. It releases the commit that was at the tip of master
+when the milestone closed, even if master moves on while the job waits to start.
+
+It stops with an error, and releases nothing, when:
+
+- the milestone title is not `v` plus the version in `package.json` at that commit,
 - the milestone still has an open issue or pull request,
-- a tag with that name already exists.
+- a tag with that name already exists and points to a different commit.
 
 A milestone whose title is not a version (for example `forge prep`) is skipped
 without error, so milestones can still be used for planning.
 
-When the checks pass, the workflow builds and tests master, packs `seal-gate`, tags
-master with the milestone title, and creates a GitHub Release whose notes list the
-milestone's closed issues and pull requests, with the tarball and its sha256 attached.
-A version with a pre-release part (`-beta.3`) is marked as a pre-release.
+When the checks pass, the workflow builds and tests the commit, packs `seal-gate`, pushes the tag and
+fills a draft GitHub Release whose notes list the milestone's closed issues and pull
+requests, with the tarball and its sha256 attached and checked. Only then does it publish the release. A version with a pre-release part
+(`-beta.3`) is marked as a pre-release.
 
-To rerun a release, for example after fixing a failed test on master, run the
-Release workflow by hand and give it the milestone title.
+### When a release fails
+
+Every step can be rerun. A tag that already points to the same commit is reused, a draft
+release is filled in again, and a release that is already published is left alone.
+
+- To retry a failed run, use **Re-run failed jobs** on it. It releases the same commit.
+- To start a release by hand, run the Release workflow and give it the milestone title
+  and the full commit SHA to release. To finish a half-done release, give the commit its
+  tag points to.
+
+The release steps are tested in `scripts/test-release-milestone.sh` (run in CI), against a
+local git remote and a fake GitHub API.
 
 Publishing to npm is off. The step is in the workflow, commented out, and stays that
 way until the owner decides to publish.
