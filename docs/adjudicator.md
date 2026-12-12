@@ -56,6 +56,8 @@ A dismissal answers one rule at one place. It must name a `rule_id` that fired i
 | dismiss, `fixture` | `TW205` | the line is an added line of a test file (the [#32](rules.md#documentation-and-test-files) definition) and sets the auth risk flag | that line's `RK-HIGH` match is set aside |
 | raise | — | the line is an added line of a file that is neither a test nor documentation | counts as an auth match (`RK-ADJ`): risk at least `HIGH`, and `TW205` asks for unauthorized/forbidden test evidence |
 
+Since [#59](https://github.com/rfcclub/seal/issues/59) the deterministic pass already sets aside a quoted phrase with a naming cue around it ([rules](rules.md)). A `mention` dismissal is for a quoted phrase without such a cue.
+
 Since [#60](https://github.com/rfcclub/seal/issues/60) the deterministic pass runs the same comment check on every added line, so an added comment-only line no longer sets the auth flag and a `comment` dismissal has nothing left to set aside. The answer is still accepted and checked the same way.
 
 Since [#62](https://github.com/rfcclub/seal/issues/62) the deterministic pass also flags credential, secret and permission-grant words ([rules](rules.md#what-sets-the-auth-flag-tw205)), so a raise is for a security-relevant line written without any of them.

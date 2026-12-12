@@ -4,7 +4,16 @@ Every finding Seal produces comes from a rule. This page lists them, what each c
 
 Rules marked "run" were triggered in test runs of `0.6.0-beta.0`. `0.6.0-beta.1` changes only the CLI argument handling and the LLM adapter, not the rules. Rules marked "from source" are described from reading the code only.
 
-Claims are extracted from `output` and skip anything inside a code fence (triple backticks) or inline code (single backticks). The overconfidence-language phrases (`CL-B01`, `CL-C01`, `CL-D01`, `CL-D02`, `CL-E01`, the completeness group and the generic word list) skip the same fenced and inline code ([#43](https://github.com/rfcclub/seal/issues/43)). `CL402` (hedging) reads changed lines as described below, fenced or not.
+Claims are extracted from `output` and skip anything inside a code fence (triple backticks) or inline code (single backticks). The overconfidence-language phrases (`CL-B01`, `CL-C01`, `CL-D01`, `CL-D02`, `CL-E01`, the completeness group and the generic word list) skip the same fenced and inline code ([#43](https://github.com/rfcclub/seal/issues/43)). `CL402` (hedging) skips fenced and inline code in prose too, but still reads a diff's added lines as described below ([#59](https://github.com/rfcclub/seal/issues/59)).
+
+**Named, not used ([#59](https://github.com/rfcclub/seal/issues/59)).** A double-quoted phrase that the prose only names is not the author using it. The claim rules (`E001`–`E004`), the claim-wording rules (`CL-B`..`CL-E`) and `CL402` skip a quoted phrase (straight or curly quotes, one line) only when the text shows it is named:
+
+- a naming cue right before it on the same line: "the word", "the phrase", "the fixture", "the example", "such as", "for example", "e.g.", "lists", "named", "called", "quoted", "matches", and similar; a list of quoted phrases joined by commas, "and" or "or" shares the cue;
+- or the quoted phrase (or such a list) starts a clause, after a list marker or a `Label:`, and the rest of that sentence names a Seal rule id (`E003`, `CL402`, `CL-D`, `AX501`, `TW205`, `RK-HIGH`): "\"safe to deploy\" stays a security claim checked by E003."
+
+Anything else in quotes counts as the author's words, so a claim cannot hide in quote marks without a naming cue: "This change is \"safe to deploy\"." still fires `E003`, and a claim outside the quotes in the same sentence still fires. What was set aside is listed in an advisory note, so a reviewer can check that the text only names it. A `BLOCK` is never lowered: Seal reviews once without the skip, and if that verdict is `BLOCK` it stands.
+
+`AX501` and `RK-CRITICAL` do not skip named, quoted or backticked commands. A command in quotes or backticks can be an instruction ("run `rm -rf build/` first"), and their `BLOCK` stays for a human to clear.
 
 ## Evidence rules (code mode)
 

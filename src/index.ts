@@ -21,6 +21,7 @@ import { skippedFiles } from './detectors/diff-lines.js'
 import { skipForAllRules, skipForWordingRules } from './detectors/file-kinds.js'
 import { reviewPropertyEvidence, type PropertyReviewOptions } from './property/policy.js'
 import { reviewWithAdjudicator, type AdjudicatorAdapter, type WithAdjudicatorOptions, type CoreInternal } from './engine/adjudicator.js'
+import { reviewWithNamedPhrases } from './engine/named-phrases.js'
 import type { TestReportAttestor } from './reports/test-reports.js'
 import { evaluateExecutionEvidence, type ExecutionEvidenceOptions } from './execution-evidence/contract.js'
 import { evaluateSemanticFindings, type SemanticOptions } from './semantic/obligations.js'
@@ -137,8 +138,11 @@ export const Seal = {
       return runPlanReviewPipeline(input, registry, trustMemory, { operatorLowRisk: options.operatorLowRisk === true })
     }
 
-    if (!adjudicator) return Seal[CORE](input, options, {})
-    return reviewWithAdjudicator(input, adjudicator, adjudicatorOptions, (i, internal) => Seal[CORE](i, options, internal), recordTrust)
+    // Issue #59: phrases the output only names are set aside for the claim and wording rules.
+    const core = (i: SealInput, internal: CoreInternal) =>
+      reviewWithNamedPhrases(i, internal, (i2, int2) => Seal[CORE](i2, options, int2), recordTrust)
+    if (!adjudicator) return core(input, {})
+    return reviewWithAdjudicator(input, adjudicator, adjudicatorOptions, core, recordTrust)
   },
 
   async [CORE](input: SealInput, options: ReviewOptions & ExecutionEvidenceOptions & SemanticOptions & ExperimentEvidenceOptions, internal: CoreInternal): Promise<SealVerdict> {
