@@ -56,6 +56,8 @@ A dismissal answers one rule at one place. It must name a `rule_id` that fired i
 | dismiss, `fixture` | `TW205` | the line is an added line of a test file (the [#32](rules.md#documentation-and-test-files) definition) and sets the auth risk flag | that line's `RK-HIGH` match is set aside |
 | raise | — | the line is an added line of a file that is neither a test nor documentation | counts as an auth match (`RK-ADJ`): risk at least `HIGH`, and `TW205` asks for unauthorized/forbidden test evidence |
 
+Since [#60](https://github.com/rfcclub/seal/issues/60) the deterministic pass runs the same comment check on every added line, so an added comment-only line no longer sets the auth flag and a `comment` dismissal has nothing left to set aside. The answer is still accepted and checked the same way.
+
 The line is matched after trimming. Removed lines and context lines cannot be dismissed. Other rules fire on the text as a whole (`CL402`, `AX501`, `AX502`, `RK-CRITICAL`) or on no single line (`TW201`, `TW203`), so a dismissal of one of them is rejected and kept as advice. Anything that fails a check is listed under `rejected` with the reason, and the finding stays.
 
 The input is never edited. A dismissal sets aside one occurrence for one rule, and every other rule still reads the line: a test-file string set aside for `TW205` still counts for `RK-CRITICAL` and `AX501`, and a quoted phrase set aside for `CL-C01` still counts for `E003`.

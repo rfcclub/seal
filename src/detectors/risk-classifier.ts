@@ -1,6 +1,7 @@
 import { RiskLevel } from '../types.js'
 import { parseUnifiedDiff, startsLikeDiff, fileInScope, splitDiffRows, ChangedLine } from './diff-lines.js'
 import { skipForAllRules } from './file-kinds.js'
+import { commentOnlyAddedLines } from './comment-lines.js'
 
 const RISK_ORDER: RiskLevel[] = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']
 
@@ -13,7 +14,8 @@ const CRITICAL_PATTERN = /\b(DROP\s+TABLE|delete.{0,20}production|rm\s+-rf|irrev
 // MEDIUM-risk operational terms (migration, rollback, session, token, password) moved to MEDIUM_PATTERN
 const HIGH_PATTERN = /\b(auth(?:entication|orization)?|JWT|OAuth|sudo|admin|privilege|chmod)\b/i
 const MEDIUM_PATTERN = /\b(migration|rollback|schema\s+change|token|session|password)\b/i
-// A removed line that is only a comment is not removed auth code.
+// A removed line that is only a comment is not removed auth code. (Added lines are checked by
+// their file's comment syntax instead: see comment-lines.ts, issue #60.)
 const COMMENT_LINE = /^\s*(?:\/\/|#|\/\*|\*|--|<!--|;)/
 
 export interface RiskMatch {
@@ -70,8 +72,10 @@ type Scan = { added: RiskMatch[]; removed: RiskMatch[] }
 /**
  * HIGH-risk matches among the changed lines of a unified diff, restricted to scope files.
  * Issue #32: lines of documentation files are not read.
+ * Issue #60: an added line that is only a comment in its file's language is not auth code, the
+ * same as a removed comment-only line. `addedComment` says which added lines are comments.
  */
-function scanChanged(lines: ChangedLine[], source: RiskMatch['source'], scope: string[] | undefined): Scan {
+function scanChanged(lines: ChangedLine[], source: RiskMatch['source'], scope: string[] | undefined, addedComment: (file: string | undefined, line: number) => boolean): Scan {
   const added: RiskMatch[] = []
   const removed: RiskMatch[] = []
   for (const cl of lines) {
@@ -80,6 +84,7 @@ function scanChanged(lines: ChangedLine[], source: RiskMatch['source'], scope: s
     if (cl.kind === 'removed' && COMMENT_LINE.test(cl.text)) continue
     const token = firstToken(cl.text)
     if (!token) continue
+    if (cl.kind === 'added' && addedComment(cl.file, cl.line)) continue
     const m: RiskMatch = { token, file: cl.file, line: cl.line, text: cl.text.trim(), kind: cl.kind, source }
     if (cl.kind === 'added') added.push(m)
     else removed.push(m)
@@ -100,7 +105,7 @@ function scanHigh(text: string, source: RiskMatch['source'], scope: string[] | u
     const parsed = parseUnifiedDiff(text)
     // Prose is scanned whole with no exemption, so a description cannot talk its way out of the flag.
     if (!parsed.unified) return { added: scanProse(text, source), removed: [] }
-    return scanChanged(parsed.lines, source, scope)
+    return scanChanged(parsed.lines, source, scope, commentOnlyAddedLines(splitDiffRows(text).rows))
   }
   const split = splitDiffRows(text)
   if (!split.unified) return { added: scanProse(text, source), removed: [] }
@@ -114,7 +119,7 @@ function scanHigh(text: string, source: RiskMatch['source'], scope: string[] | u
       changed.push({ file: r.file, line: r.line!, text: r.text, kind: r.kind })
     }
   }
-  const fromDiff = scanChanged(changed, source, scope)
+  const fromDiff = scanChanged(changed, source, scope, commentOnlyAddedLines(split.rows))
   return { added: [...prose, ...fromDiff.added], removed: fromDiff.removed }
 }
 

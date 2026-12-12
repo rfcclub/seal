@@ -179,12 +179,14 @@ describe('a dismissal is bound to one rule occurrence', () => {
 describe('comments and fixtures (#60)', () => {
   const comment = '// This module classifies words; it has nothing to do with auth.'
 
-  it('an added comment-only line dismissed as comment drops TW205', async () => {
+  // Since #60 the deterministic pass itself skips an added comment-only line, with the same
+  // comment check, so the line never sets TW205 and a "comment" dismissal has nothing to lower.
+  it('an added comment-only line no longer sets TW205, with or without a comment dismissal', async () => {
     Seal.withAdjudicator(fake({ dismiss: [{ rule_id: 'TW205', line: comment, reason: 'comment' }] }), { applyDismissals: true })
     const v = await code('Refactor: reword a comment in src/x.ts.', {
       evidence: { diff: diffOf('src/x.ts', comment) }, context: { scope_files: ['src/x.ts'] },
     })
-    expect(v.adjudication!.verdict_before).toBe('ESCALATE_TO_REVIEWER')
+    expect(v.adjudication!.verdict_before).toBe('PASS')
     expect(rules(v)).not.toContain('TW205')
     expect(v.verdict).toBe('PASS')
   })
