@@ -5,7 +5,29 @@ import type { RiskMatch } from './risk-classifier.js'
 
 const NEGATIVE_TEST_PATTERN = /\b(fail|error|exception|invalid|unauthorized|forbidden|edge|negative|reject|timeout|backoff)\b/i
 const RETRY_PATTERN = /\b(retry|retries|exponential.?backoff|timeout|circuit.?breaker)\b/i
-const BUG_FIX_PATTERN = /\b(fix(?:ed)?|bug|defect|regression)\b/i
+/**
+ * Issue #61: TW203 fires on a claim that the change fixes something, not on any mention of the word.
+ * A passing mention ("the review fix added tests", "the bug tracker client") is not a claim.
+ */
+const FIX = '(?:fix(?:es|ed)?|resolve[sd]?|repair(?:s|ed)?)'
+const FAULT = '(?:bug|defect|regression|crash|leak|race|off-by-one|error|issue|problem|failure)'
+const BUG_FIX_CLAIMS: RegExp[] = [
+  // A conventional-commit fix type on the first line: "fix:", "fix(parser)!:", "hotfix:", "bugfix:".
+  /^\s*(?:fix|bugfix|hotfix)(?:\([^)\n]*\))?!?:/i,
+  // "fixes #12", "fixed #12" (closes and resolves are not counted: feature PRs close issues too).
+  /\bfix(?:es|ed)?\s+(?:[\w.-]+\/[\w.-]+)?#\d+/i,
+  // The change as the subject: "this fixes", "the patch fixed".
+  /\b(?:this|that|it|the (?:change|patch|commit|pr|diff))\s+(?:also\s+)?(?:fix(?:es|ed)?|resolve[sd]?|repair(?:s|ed)?)\b/i,
+  // A fix verb on a fault: "fixed a bug", "resolves the defect in", "fix the crash".
+  new RegExp(`\\b${FIX}\\s+(?:a|an|the|this|that|one|two|several)\\s+(?:[\\w-]+\\s+){0,3}?${FAULT}s?\\b`, 'i'),
+  // "bug fix", "regression fix", "bugfix", "hotfix".
+  /\b(?:bug|defect|regression|crash)[\s-]?fix(?:es)?\b|\b(?:bugfix|hotfix)\b/i,
+  // A sentence or line that starts with the verb: "Fix the crash when ...", "Fixed: ...".
+  /(?:^|[.!?]\s+|\n\s*)(?:fix(?:es|ed)?)(?:\s*:|\s+(?:a|an|the|this|that|its|their|how|when|where|wrong|broken|missing|incorrect|bad|failing|flaky)\b)/i,
+]
+export function isBugFixClaim(output: string): boolean {
+  return BUG_FIX_CLAIMS.some(p => p.test(output))
+}
 // Auth test evidence: literal keywords + semantic equivalents (budget exhausted, no candidate, access denied, etc.)
 const AUTH_UNAUTH_PATTERN = /\b(unauthorized|forbidden|403|401|permission.?denied|access.?denied|exhausted|no (?:candidate|access|permission)|not (?:allowed|permitted|authorized)|reject(?:ed)?(?:\s+\w+)?\s*(?:access|action|request))\b/i
 
@@ -70,7 +92,7 @@ export class TestWeaknessDetector {
 
     // TW203: bug fix without fail-before / pass-after evidence. A keyword such as "regression"
     // is not evidence; a RED run of a named test paired with a GREEN run of the same test is.
-    if (BUG_FIX_PATTERN.test(output) && test_log.trim().length > 0) {
+    if (isBugFixClaim(output) && test_log.trim().length > 0) {
       const assessment = assessRegressionEvidence(test_log, evidence.red_green)
       if (!assessment.satisfied) {
         issues.push(makeIssue({
