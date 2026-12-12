@@ -3,8 +3,9 @@
  * and the rule ids a careful reviewer expects. This module runs Seal over the cases and counts
  * false positives and false negatives per rule and for the verdict. It measures; it never gates.
  */
-import { readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { readdirSync, readFileSync, existsSync } from 'node:fs'
+import { join, resolve, relative, isAbsolute } from 'node:path'
+import { gunzipSync } from 'node:zlib'
 import { Seal } from '../src/index.ts'
 import type { SealInput, Verdict } from '../src/types.ts'
 
@@ -24,6 +25,7 @@ export function verdictLevel(v: Verdict): number {
 export interface EvalCase {
   id: string
   source: { repo: string; pr?: number; url?: string; merge_commit?: string; spec_issue?: number }
+  /** In the case file: the SealInput itself, or a path (relative to the case file, inside eval/) to a .json or .json.gz holding it. After loadCases: always the SealInput. */
   input: SealInput
   expected: { verdict: Verdict; flags: string[]; reason: string }
   labelled_by: string
@@ -46,6 +48,26 @@ export function validateCase(c: unknown, file: string): string[] {
   return errs
 }
 
+/**
+ * Large inputs (a PR's diff and logs) are kept gzipped under eval/inputs/ so the case files with
+ * the labels stay small enough to review. The path must stay inside eval/.
+ */
+function resolveInput(c: { input?: unknown }, dir: string, file: string): string | null {
+  if (typeof c.input !== 'string') return null
+  const root = resolve(dir, '..')
+  const p = resolve(dir, c.input)
+  const rel = relative(root, p)
+  if (rel.startsWith('..') || isAbsolute(rel)) return `${file}: input path must stay inside eval/`
+  if (!existsSync(p)) return `${file}: input file ${c.input} not found`
+  try {
+    const buf = readFileSync(p)
+    c.input = JSON.parse((p.endsWith('.gz') ? gunzipSync(buf) : buf).toString('utf8'))
+  } catch (err) {
+    return `${file}: input file ${c.input}: ${(err as Error).message}`
+  }
+  return null
+}
+
 export function loadCases(dir = CORPUS_DIR): EvalCase[] {
   const files = readdirSync(dir).filter(f => f.endsWith('.json')).sort()
   const cases: EvalCase[] = []
@@ -53,6 +75,8 @@ export function loadCases(dir = CORPUS_DIR): EvalCase[] {
   for (const f of files) {
     let c: unknown
     try { c = JSON.parse(readFileSync(join(dir, f), 'utf8')) } catch (err) { errs.push(`${f}: ${(err as Error).message}`); continue }
+    const inErr = c && typeof c === 'object' ? resolveInput(c as { input?: unknown }, dir, f) : null
+    if (inErr) { errs.push(inErr); continue }
     const e = validateCase(c, f)
     if (e.length > 0) errs.push(...e)
     else cases.push(c as EvalCase)

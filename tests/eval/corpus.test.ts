@@ -3,7 +3,8 @@
 // do not fail CI; a change that moves the numbers must update the baseline in the same PR
 // (`bun run eval --write-baseline`), so the move shows up in review.
 import { describe, test, expect } from 'bun:test'
-import { readFileSync } from 'node:fs'
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { loadCases, runEvalIsolated, baselineOf, validateCase, verdictLevel, BASELINE_PATH } from '../../eval/lib.ts'
 import { Seal } from '../../src/index.ts'
@@ -23,6 +24,16 @@ describe('eval corpus: case files', () => {
     expect(errs.join('\n')).toContain('duplicates')
     expect(errs.join('\n')).toContain('expected.reason')
     expect(errs.join('\n')).toContain('labelled_by')
+  })
+
+  test('an input path must stay inside eval/ and exist', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'seal-eval-'))
+    const corpus = join(dir, 'corpus')
+    mkdirSync(corpus)
+    const base = { source: { repo: 'r' }, expected: { verdict: 'PASS', flags: [], reason: 'twenty characters or more' }, labelled_by: 'test' }
+    writeFileSync(join(corpus, 'a.json'), JSON.stringify({ id: 'a', input: '../../outside.json', ...base }))
+    writeFileSync(join(corpus, 'b.json'), JSON.stringify({ id: 'b', input: '../inputs/missing.json.gz', ...base }))
+    expect(() => loadCases(corpus)).toThrow(/a\.json: input path must stay inside eval\/[\s\S]*b\.json: input file .* not found/)
   })
 
   test('PASS and PASS_WITH_WARNINGS are the same level; the rest are ordered', () => {

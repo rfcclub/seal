@@ -25,13 +25,13 @@ Each case runs through `Seal.review` with no LLM, no adjudicator and no extensio
 
 ## Case format
 
-One JSON file per case in `eval/corpus/`, named `<id>.json`:
+One JSON file per case in `eval/corpus/`, named `<id>.json`. The input can sit in the case file, or in a separate file named by a path relative to the case file. The 18 PR cases keep theirs gzipped in `eval/inputs/<id>.json.gz` (a PR's diff and logs are large), so the case files that hold the labels stay small enough to review. Read one with `gunzip -c eval/inputs/pr-026.json.gz`.
 
 ```jsonc
 {
   "id": "pr-026",
   "source": { "repo": "rfcclub/seal", "pr": 26, "url": "...", "merge_commit": "...", "spec_issue": 19 },
-  "input": { /* the SealInput exactly as passed to Seal.review */ },
+  "input": "../inputs/pr-026.json.gz", // or the SealInput object itself, exactly as passed to Seal.review
   "expected": {
     "verdict": "REVISE",
     "flags": ["TW203", "SV101"],
