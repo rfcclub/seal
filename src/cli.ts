@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { Seal } from './index.js'
+import { assuranceLine } from './assurance/assurance.js'
 import { ArtifactType, RiskLevel } from './types.js'
 import { VERSION } from './version.js'
 import { VALID_ARTIFACT_TYPES, VALID_RISK_LEVELS } from './engine/input-normalizer.js'
@@ -145,6 +146,8 @@ function formatVerdict(v: any, json: boolean) {
   console.log(`\n${BOLD}┌─ Seal v${v.version} Verdict ──────────────────────┐${RESET}`)
   console.log(`${BOLD}│${RESET}  ${c}${BOLD}${v.verdict}${RESET}  ${DIM}(trust: ${v.trust_score})${RESET}  ${scoreBar}`)
   console.log(`${BOLD}│${RESET}  Risk: ${v.risk_level}`)
+  // Issue #22: say what the verdict rests on, so a PASS on pasted logs does not read like verified evidence.
+  if (v.assurance) console.log(`${BOLD}│${RESET}  ${DIM}${assuranceLine(v.assurance)}${RESET}`)
   console.log(`${BOLD}│${RESET}  ${v.summary}`)
 
   if (v.blocking_issues?.length > 0) {

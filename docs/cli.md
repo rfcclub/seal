@@ -98,6 +98,7 @@ If you pass `--llm` and the reviewer failed, the CLI also prints a tip: "the LLM
 | `next_action` | string | Text for the verdict. |
 | `score_breakdown` | object | `base`, `issue_deductions`, `missing_evidence_deductions`, `risk_deductions`, `overconfidence_deductions`, `evidence_bonuses`, `final`. Informational; can differ from `trust_score`. `overconfidence_deductions` is not subtracted from either. |
 | `fabricated_evidence` | array | Citations proven false. Empty in every test run. |
+| `assurance` | object | What each check rests on (verified, observed, claimed or not run) and coverage of mandatory checks. Never changes the verdict. See [Evidence assurance](assurance.md). |
 | `version`, `schema_version` | string | Package version and result schema (`0.2.0`). |
 | `trust_memory_summary` | object | Library only, when trust memory is wired in and `context.agent_id` is set. Never present from the CLI. |
 

@@ -20,7 +20,7 @@ Only what `dist/index.js` exports is the public API:
 | `createReviewer`, `resolveReviewerOptions` | Provider-neutral LLM reviewer factory and its options resolver (see [LLM overlay](llm-overlay.md)) |
 | `SpecCoverageValidator` | class with static `validate` and `validateWithProbe` |
 | `checkTestPinsBehavior`, `breedMutations`, `DEFAULT_FAILURE_PATTERN`, `bunAssertionPreload`, `bunFailures` | mutation-probe helpers |
-| `evaluatePropertyEvidence` | function, plus types `PropertyContract`, `PropertyEvidenceReview`, `PropertyReviewOptions` |
+| `evaluatePropertyEvidence`, `reviewPropertyEvidence` | functions, plus types `PropertyContract`, `PropertyEvidenceReview`, `PropertyReviewOptions`, `PropertyResult`, `PropertyReview` |
 | `SealInputError` | error class |
 | `ExecutionGate`, `verifyReceipt`, `EFFECT_CLASSES`, `PROTECTED_RESOURCES`, `AUTHORITY_KINDS`, `DETECTOR_CLASSES` | agent execution policy, plus its types (see [Agent execution policy](execution-policy.md)) |
 | `FALSIFICATION_PROBES`, types `FalsificationAdapter`, `FalsificationProbeResult`, `ProbeId` | the plan-review falsification probes (`PR004`) and the adapter that runs them |
@@ -35,6 +35,7 @@ Only what `dist/index.js` exports is the public API:
 | `evaluateExperimentEvidence`, `experimentContractDigest`, `experimentContractProblem`, `changedPaths`, `EXPERIMENT_CONTRACT_SCHEMA`, `EXPERIMENT_RECEIPT_SCHEMA` | Evolution evidence gate; `Seal.review(input, { experimentEvidence })` turns it on (see [Evolution evidence](evolution-evidence.md)) |
 | `evaluateApiWorkflow`, `parseApiTrace`, `workflowModelDigest`, `formatApiWorkflowReceipt`, `API_TRACE_SCHEMA`, `WORKFLOW_PROFILES` | REST workflow traces and model proofs as separate evidence, plus their types (see [API workflow evidence](api-workflow.md)) |
 | `DIAGNOSTICS_SCHEMA_VERSION`, `DIAGNOSTICS_COMPATIBILITY`, `DIAGNOSTIC_STAGES`, `DIAGNOSTIC_CAUSES`, `REPAIR_KINDS`, `VERIFICATION_KINDS`, `MAX_DIAGNOSTIC_VALUE_LENGTH`, types `SealDiagnostic`, `UnmappedDiagnostic`, `DiagnosticsReport` and related | The vocabulary of `SealVerdict.diagnostics` (see [Typed diagnostics](diagnostics.md)) |
+| `ASSURANCE_SCHEMA_VERSION`, `ASSURANCE_FAMILIES`, `ASSURANCE_SCORE_NOTE`, `ASSURANCE_LIMITATIONS`, `buildAssurance`, `assuranceLine`, types `AssuranceReport`, `AssuranceEntry` and related | `SealVerdict.assurance`: what each check rests on (see [Evidence assurance](assurance.md)) |
 | types `SealInput`, `SealVerdict`, `SealExtension`, `LLMReviewerAdapter` | TypeScript types |
 
 The package has no `exports` map, so deep imports such as `seal-gate/dist/types.js` or `seal-gate/dist/extensions/context-guard/index.js` resolve today. They are **not** a stable API and may move without notice. That covers the context-guard extension, the `drift` module (a separate experimental feature that keeps a SQLite database under `~/.seal/`; not documented here), the `openai-provider` adapter, and helper types such as `SealIssue` and `Verdict`. The types `SealIssue` and `SealEvidence` are reachable as `SealVerdict['blocking_issues'][number]` and `SealInput['evidence']`.

@@ -16,6 +16,7 @@ import {
 import type { ScoreBreakdown, FabricatedEvidence } from '../types.js'
 import { VERSION } from '../version.js'
 import { buildDiagnostics, stripDiagnostics } from '../diagnostics/diagnostics.js'
+import { buildAssurance } from '../assurance/assurance.js'
 import { ClaimExtractor } from '../detectors/claim-extractor.js'
 import { RiskClassifier } from '../detectors/risk-classifier.js'
 import { SpecCoverageDetector } from '../detectors/spec-coverage-detector.js'
@@ -225,5 +226,7 @@ export async function runPlanReviewPipeline(
     fabricated_evidence: [],
     trust_memory_summary: (trustMemory && agentId) ? trustMemory.getSummary(agentId) : undefined,
     diagnostics: buildDiagnostics([...allIssuesFull, ...falsificationIssues]),
+    // Issue #22: a plan review runs no evidence checks, so there is no inventory to report.
+    assurance: buildAssurance({ version: VERSION }),
   }
 }

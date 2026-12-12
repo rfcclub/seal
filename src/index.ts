@@ -19,13 +19,15 @@ import { runPlanReviewPipeline } from './engine/plan-review-pipeline.js'
 import { FalsificationDetector, type FalsificationAdapter } from './detectors/falsification-detector.js'
 import { skippedFiles } from './detectors/diff-lines.js'
 import { skipForAllRules, skipForWordingRules } from './detectors/file-kinds.js'
-import { evaluatePropertyEvidence, type PropertyReviewOptions } from './property/policy.js'
+import { reviewPropertyEvidence, type PropertyReviewOptions } from './property/policy.js'
 import { reviewWithAdjudicator, type AdjudicatorAdapter, type WithAdjudicatorOptions, type CoreInternal } from './engine/adjudicator.js'
 import type { TestReportAttestor } from './reports/test-reports.js'
 import { evaluateExecutionEvidence, type ExecutionEvidenceOptions } from './execution-evidence/contract.js'
 import { evaluateSemanticFindings, type SemanticOptions } from './semantic/obligations.js'
 import { evaluateExperimentEvidence, type ExperimentEvidenceOptions } from './evolution/experiment.js'
 import { stripDiagnostics } from './diagnostics/diagnostics.js'
+import { buildAssurance, type LlmReviewStatus } from './assurance/assurance.js'
+import { VERSION } from './version.js'
 
 /** Options from the calling application, separate from the reviewed input. */
 export interface ReviewOptions extends PropertyReviewOptions {
@@ -243,10 +245,12 @@ export const Seal = {
     const semantic = await once('semantic', () => evaluateSemanticFindings(input, options))
     // Issue #24: a self-improvement candidate is accepted only on a trusted held-out comparison.
     const experiment = await once('experiment', () => evaluateExperimentEvidence(input, options))
+    // Issue #22: the Property review also says what happened to each contract, for the assurance report.
+    const property = await reviewPropertyEvidence(input, options)
 
     // Collect all detector findings
     const allDetectorFindings: SealIssue[] = [
-      ...await evaluatePropertyEvidence(input, options),
+      ...property.issues,
       ...execution.issues,
       ...semantic.issues,
       ...experiment.issues,
@@ -334,6 +338,7 @@ export const Seal = {
 
     // Step 11: Optional LLM reviewer
     let llmSignals = null
+    let llmReview: LlmReviewStatus = 'NOT_RUN'
     let llmIssues: SealIssue[] = []
     const assumptions_detected = [...specCoverageResult.assumptions, ...specDetectorResult.assumptions]
 
@@ -354,8 +359,10 @@ export const Seal = {
         llmSignals = cache?.done ? cache.signals : await llmAdapter!.review(input, partialVerdict)
         if (cache) { cache.done = true; cache.signals = llmSignals }
         llmIssues = PolicyEngine.convertLLMSignals(llmSignals!)
+        llmReview = 'RAN'
       } catch {
         if (internal.llmCache) { internal.llmCache.done = true; internal.llmCache.failed = true }
+        llmReview = 'UNAVAILABLE'
         verifiedFindings.push(makeIssue({
           type: 'OTHER', severity: 'LOW', layer: 'L2', source: 'core',
           evidence: 'LLM reviewer failed — L2 unreviewed',
@@ -365,6 +372,7 @@ export const Seal = {
     } else if (llmAdapter && llmMode === 'auto') {
       // Auto mode: heuristic score was confident enough (not ambiguous) — skip the LLM
       // reviewer. This is an intentional skip, not a failure, so no synthetic L2 finding.
+      llmReview = 'SKIPPED'
       assumptions_detected.push(`L2 (semantic correctness) skipped — heuristic score confident enough (auto mode, score=${detectorScore})`)
     } else {
       assumptions_detected.push('L2 (semantic correctness) not reviewed — no LLM reviewer registered')
@@ -469,6 +477,18 @@ export const Seal = {
       score_breakdown,
       fabricated_evidence: fabricatedEvidenceFormatted,
       trust_memory_summary: (trustMemory && agentId && internal.recordTrust !== false) ? trustMemory.getSummary(agentId) : undefined,
+      // Issue #22: built from what the checks above found; it reads them and changes nothing.
+      assurance: buildAssurance({
+        version: VERSION,
+        reviewed_revision: options.reviewedRevision,
+        logs: { test_log: input.evidence.test_log, build_log: input.evidence.build_log },
+        llm_review: llmReview,
+        property,
+        ...(options.executionEvidence ? { execution: { contract: options.executionEvidence.contract, report: execution.report } } : {}),
+        ...(options.experimentEvidence ? { experiment: { report: experiment.report } } : {}),
+        semantic: semantic.report,
+        spec_criteria: specCoverageResult.coverage,
+      }),
     })
     return {
       ...formatted,
@@ -489,10 +509,14 @@ export type { AssertionEvidence, BunFailure } from './spec/mutation-probe.js'
 export { SealInputError } from './errors.js'
 export { FALSIFICATION_PROBES } from './detectors/falsification-detector.js'
 export type { FalsificationAdapter, FalsificationProbeResult, ProbeId } from './detectors/falsification-detector.js'
-export { evaluatePropertyEvidence } from './property/policy.js'
+export { evaluatePropertyEvidence, reviewPropertyEvidence } from './property/policy.js'
 export { createAdjudicator } from './adapters/generic-adjudicator.js'
 export type { AdjudicatorAdapter, WithAdjudicatorOptions, AdjudicatorDecision, AdjudicatorDismissal, AdjudicatorRaise, AdjudicationRequest, AdjudicationFlag, AdjudicationReport, DismissReason } from './engine/adjudicator.js'
-export type { PropertyContract, PropertyEvidenceReview, PropertyReviewOptions } from './property/policy.js'
+export type { PropertyContract, PropertyEvidenceReview, PropertyReviewOptions, PropertyResult, PropertyReview } from './property/policy.js'
+export { ASSURANCE_SCHEMA_VERSION, ASSURANCE_FAMILIES, ASSURANCE_SCORE_NOTE, ASSURANCE_LIMITATIONS, buildAssurance, assuranceLine } from './assurance/assurance.js'
+export type {
+  AssuranceReport, AssuranceEntry, AssuranceFamily, AssuranceLevel, CheckStatus, CheckMethod, CheckOutcome, CheckAuthority, InventorySource, CoverageCounts, LlmReviewStatus, AssuranceInput,
+} from './assurance/assurance.js'
 export * from './execution/index.js'
 export * from './formal/index.js'
 export { readTestReport, bindScenarios, attestTestReportsByDigest, TEST_REPORT_FORMATS, MAX_REPORT_BYTES } from './reports/test-reports.js'
