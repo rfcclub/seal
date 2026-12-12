@@ -8,7 +8,9 @@ bun run eval --json report.json  # the same as JSON, to diff two Seal versions
 bun run eval --write-baseline    # record the current numbers in eval/baseline.json
 ```
 
-The runner exits 0 whatever Seal gets wrong. It measures; it does not gate.
+The runner exits 0 whatever Seal gets wrong. It measures; it does not gate. It runs in its own process, because Seal keeps process-wide state (LLM overlay, adjudicator, extensions) that would change the counts; tests call it the same way.
+
+Treat the corpus as a regression set: it shows whether a change moves Seal toward or away from these labels. It is not independent proof of Seal's accuracy, because the labels are judgments about these exact inputs (for example, counts-only test logs), written by the author of the PRs.
 
 ## What is counted
 

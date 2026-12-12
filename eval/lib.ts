@@ -83,7 +83,10 @@ export interface EvalReport {
   per_case: CaseResult[]
 }
 
-/** Run Seal on one case, deterministic core only. */
+/**
+ * Run Seal on one case. Seal keeps process-wide state (LLM overlay, adjudicator, falsification
+ * adapter, extensions), so call this only in a process that set none of it, such as eval/run.ts.
+ */
 export async function runCase(c: EvalCase): Promise<CaseResult> {
   const v = await Seal.review(structuredClone(c.input))
   const fired = [...new Set(
@@ -106,11 +109,12 @@ export async function runCase(c: EvalCase): Promise<CaseResult> {
   }
 }
 
+/**
+ * Run the whole corpus. Like runCase, only in a fresh process: it does not touch Seal's
+ * process-wide state, so anything a caller registered would change the counts. Tests and other
+ * callers go through eval/run.ts in a child process (see runEvalIsolated).
+ */
 export async function runEval(cases = loadCases()): Promise<EvalReport> {
-  // The corpus measures the deterministic rules. Clear any process-wide adapters a caller set.
-  Seal.withLLM(null)
-  Seal.withAdjudicator(null)
-  Seal.withFalsification(null)
   const per_case: CaseResult[] = []
   for (const c of cases) per_case.push(await runCase(c))
   const rules: Record<string, RuleCounts> = {}
@@ -136,4 +140,11 @@ export function baselineOf(r: EvalReport) {
     rules: r.rules,
     per_case: Object.fromEntries(r.per_case.map(c => [c.id, { verdict: c.verdict, fp: c.fp, fn: c.fn }])),
   }
+}
+
+/** Run eval/run.ts in a child process and return its report, so the caller's Seal state neither affects nor is changed by the run. */
+export function runEvalIsolated(): EvalReport {
+  const r = Bun.spawnSync(['bun', join(import.meta.dir, 'run.ts'), '--json'], { cwd: join(import.meta.dir, '..') })
+  if (r.exitCode !== 0) throw new Error(`eval/run.ts exited ${r.exitCode}: ${r.stderr.toString()}`)
+  return JSON.parse(r.stdout.toString()) as EvalReport
 }

@@ -5,7 +5,8 @@
 import { describe, test, expect } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { loadCases, runEval, baselineOf, validateCase, verdictLevel, BASELINE_PATH } from '../../eval/lib.ts'
+import { loadCases, runEvalIsolated, baselineOf, validateCase, verdictLevel, BASELINE_PATH } from '../../eval/lib.ts'
+import { Seal } from '../../src/index.ts'
 
 const ROOT = join(import.meta.dir, '..', '..')
 
@@ -35,8 +36,23 @@ describe('eval corpus: case files', () => {
 describe('eval corpus: baseline', () => {
   test('counts match eval/baseline.json (run `bun run eval --write-baseline` after a rule change)', async () => {
     const baseline = JSON.parse(readFileSync(BASELINE_PATH, 'utf8'))
-    const now = baselineOf(await runEval())
+    // In a child process: this test process may hold Seal state other test files registered.
+    const now = baselineOf(runEvalIsolated())
     expect(now).toEqual(baseline)
+  })
+
+  test("the caller's Seal state neither changes the counts nor is changed by the run", async () => {
+    let calls = 0
+    Seal.withLLM({ review: () => { calls++; return { suspected_issues: [], missing_requirements: [], possible_edge_cases: [], evidence_gaps: [], risk_guess: 'LOW', confidence: 1 } } })
+    try {
+      const report = runEvalIsolated()
+      expect(baselineOf(report)).toEqual(JSON.parse(readFileSync(BASELINE_PATH, 'utf8')))
+      expect(calls).toBe(0)
+      await Seal.review({ artifact_type: 'code_diff', output: 'Added a helper.', evidence: { test_log: '1 pass', build_log: '', diff: '', references: [] } })
+      expect(calls).toBeGreaterThan(0)
+    } finally {
+      Seal.withLLM(null)
+    }
   })
 
   test('the runner exits 0 with misses and writes JSON', () => {

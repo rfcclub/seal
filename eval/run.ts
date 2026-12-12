@@ -5,7 +5,8 @@
  *   bun run eval --json [file]       the report as JSON (stdout, or the file)
  *   bun run eval --write-baseline    record the current numbers in eval/baseline.json
  *
- * Exits 0 whatever Seal gets wrong: it measures, it does not gate. Exits 2 on bad usage or a
+ * It runs in its own process, so nothing a caller registered on Seal (LLM overlay, adjudicator,
+ * extensions) is set here. Exits 0 whatever Seal gets wrong: it measures, it does not gate. Exits 2 on bad usage or a
  * malformed case file.
  */
 import { writeFileSync } from 'node:fs'
