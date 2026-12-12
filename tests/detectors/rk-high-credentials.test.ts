@@ -168,3 +168,29 @@ describe('context across the lines of one statement', () => {
     expect(r.matched_rules).toContain('RK-HIGH')
   })
 })
+
+// Review on #84 (miriam): auth words inside identifiers, every grant/revoke form after a check
+// verb, and a check verb only at the start of an identifier part.
+describe('identifier parts in the context checks', () => {
+  test.each([
+    'grantAdmin()',
+    'revokeAdmin(id)',
+    'const flow = authorizationGrant',
+    'const g = oauthGrant',
+    'if (hasRevoked(entry)) return',
+    'checkRevocation(cert)',
+    'verifyRevoked(entry)',
+    'if (hasGranted()) next()',
+    'const ok = canGrant(x)',
+  ])('HIGH: %s', line => {
+    expect(high('src/a.ts', line)).toBe(true)
+  })
+
+  test.each([
+    'scanGrant(x)',
+    'scanPermission(x)',
+    'const t = toucanGrant',
+  ])('a verb that is only the end of another word does not count: %s', line => {
+    expect(high('src/a.ts', line)).toBe(false)
+  })
+})
