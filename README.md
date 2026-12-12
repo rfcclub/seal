@@ -204,6 +204,10 @@ The reviewer's finding is listed but the verdict is unchanged (see [what the rev
 
 More detail and the remaining items are in [Troubleshooting](docs/troubleshooting.md#known-problems).
 
+## Releasing
+
+Releases follow GitHub milestones and ship together with orca, seal, hammerhead and pilotfish. See [Releasing](docs/releasing.md).
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
