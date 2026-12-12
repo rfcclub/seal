@@ -487,6 +487,7 @@ export const Seal = {
         ...(options.executionEvidence ? { execution: { contract: options.executionEvidence.contract, report: execution.report } } : {}),
         ...(options.experimentEvidence ? { experiment: { report: experiment.report } } : {}),
         semantic: semantic.report,
+        semantic_required: options.semantic?.policy?.require_review === true,
         spec_criteria: specCoverageResult.coverage,
       }),
     })

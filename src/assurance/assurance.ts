@@ -105,6 +105,8 @@ export interface AssuranceInput {
   execution?: { contract: ExecutionEvidenceContract; report: ExecutionEvidenceReport | null }
   experiment?: { report: ExperimentEvidenceReport | null }
   semantic?: SemanticReport | null
+  /** The trusted caller's semantic policy requires a completed review (policy.require_review). */
+  semantic_required?: boolean
   spec_criteria?: readonly SpecCriterionResult[]
 }
 
@@ -175,10 +177,13 @@ function semanticEntry(c: ObligationCandidate): AssuranceEntry {
 function specEntry(c: SpecCriterionResult, check: string): AssuranceEntry {
   const base = { check, family: 'SPEC_CRITERION' as const, mandatory: null }
   if (c.match_type === 'test_report') {
-    // Level 1 from a report means an attestor vouched for it; a level 0 report shows a failing test.
-    return c.level === 1
-      ? { ...base, method: 'EXECUTION', ...ran('VERIFIED', 'PASS', 'ATTESTOR') }
-      : { ...base, method: 'EXECUTION', ...ran('OBSERVED', 'FAIL', 'PRODUCER') }
+    // Level 1 from a report means an attestor vouched for it. At level 0 only a failed scenario is a
+    // failing test; a skipped or unmapped one did not run, and one with no assertions checked nothing.
+    if (c.level === 1) return { ...base, method: 'EXECUTION', ...ran('VERIFIED', 'PASS', 'ATTESTOR') }
+    const statuses = (c.scenarios ?? []).map(s => s.status)
+    if (statuses.includes('failed')) return { ...base, method: 'EXECUTION', ...ran('OBSERVED', 'FAIL', 'PRODUCER') }
+    if (statuses.includes('no_assertions')) return { ...base, method: 'EXECUTION', ...ran('OBSERVED', 'UNKNOWN', 'PRODUCER') }
+    return { ...base, method: 'EXECUTION', ...NONE('NOT_RUN') }
   }
   if (c.level === 1) return { ...base, method: 'HEURISTIC', ...ran('CLAIMED', 'PASS', 'PRODUCER') }
   return { ...base, method: 'HEURISTIC', ...NONE('NOT_RUN') }
@@ -255,6 +260,12 @@ export function buildAssurance(i: AssuranceInput): AssuranceReport {
   const sem = i.semantic
   if (sem) {
     const ok = sem.reviewer_status === 'ok' || sem.reviewer_status === 'no_findings'
+    // No completed review means nobody knows which obligations it would have raised. When the policy
+    // requires the review, that leaves a mandatory list incomplete; the model's answer never counts as a pass.
+    if (!ok && (i.semantic_required || sem.reviewer_status === 'unusable')) {
+      unknown.add('SEMANTIC_OBLIGATION')
+      if (i.semantic_required) incompleteMandatory = true
+    }
     entries.push({ check: 'semantic-findings', family: 'LLM_REVIEW', mandatory: null, method: 'LLM_ADVISORY',
       ...(ok ? ran('CLAIMED', 'UNKNOWN', 'MODEL') : NONE('UNAVAILABLE')) })
     for (const c of sem.candidates) entries.push(semanticEntry(c))

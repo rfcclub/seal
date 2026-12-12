@@ -53,15 +53,15 @@ An authentic failing run is `VERIFIED` with outcome `FAIL`. It is strong evidenc
 | Execution obligations | `satisfied` passes; `failed`, `regression_invalid`, `benchmark_regression` fail; `benchmark_inconclusive` is unknown; `stale` and `mismatch` are `OBSERVED`; `invalid` is `CLAIMED`; `missing` is `NOT_RUN` |
 | Experiment | `improved` passes; `not_improved`, `protected_change`, `leak`, `over_budget`, `target_mismatch` fail; `inconclusive` and `comparison_only` are unknown; binding and sample problems are `OBSERVED`; `invalid` is `CLAIMED` |
 | Semantic candidates | An approved obligation is mandatory: cleared passes, a reproduced violation fails, open is `UNRESOLVED`. An unapproved proposal is a `SEMANTIC_PROPOSAL`, listed but never counted |
-| Spec criteria | A level-1 match from an attested test report is `VERIFIED` (authority `ATTESTOR`); a log or keyword match is `CLAIMED`. Listed, not counted |
+| Spec criteria | A level-1 match from an attested test report is `VERIFIED` (authority `ATTESTOR`). At level 0, a failed scenario is an `OBSERVED` failure, a test with no assertions is `OBSERVED` with outcome `UNKNOWN`, and a skipped or unmapped one is `NOT_RUN`. A log or keyword match is `CLAIMED`. Listed, not counted |
 
 ## Coverage
 
 Only `PROPERTY`, `EXECUTION`, `EXPERIMENT` and `SEMANTIC_OBLIGATION` are counted, because only they have a declared list of checks. `coverage.inventory` is `KNOWN` when at least one of them is present and each has a complete list. Then `mandatory` and `optional` give `{ total, verified_pass, failed, unresolved }`.
 
-When nothing declared a list, or a list is known to be incomplete (the spec declares mandatory Properties the contracts do not cover, or the execution contract could not be used), `inventory` is `UNKNOWN` and the counts are `null`. Seal never reports a vacuous 100%.
+When nothing declared a list, or a list is known to be incomplete (the spec declares mandatory Properties the contracts do not cover, the execution contract could not be used, or the semantic reviewer gave no completed review, so nobody knows which obligations it would have raised), `inventory` is `UNKNOWN` and the counts are `null`. Seal never reports a vacuous 100%.
 
-`mandatory_satisfied` is `true` only when the inventory is known, has at least one mandatory check, and every mandatory check is a verified pass. It is `false` when a mandatory check is not, or a mandatory list is known to be incomplete. It is `null` when there is nothing to judge.
+`mandatory_satisfied` is `true` only when the inventory is known, has at least one mandatory check, and every mandatory check is a verified pass. It is `false` when a mandatory check is not, or a mandatory list is known to be incomplete, including a semantic review that `policy.require_review` requires and that did not complete. The reviewer's answer never counts as a pass either way. It is `null` when there is nothing to judge.
 
 Plan reviews run no evidence checks, so their report has no entries and an unknown inventory.
 

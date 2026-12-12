@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  Seal, ASSURANCE_SCHEMA_VERSION, EXECUTION_EVIDENCE_SCHEMA, SEMANTIC_FINDING_SCHEMA, executionContractDigest,
+  Seal, ASSURANCE_SCHEMA_VERSION, buildAssurance, EXECUTION_EVIDENCE_SCHEMA, SEMANTIC_FINDING_SCHEMA, executionContractDigest,
   type AssuranceEntry, type ExecutionEvidenceContract, type ExecutionEvidenceReview, type ExperimentContract, type ExperimentReceipt, type SealVerdict,
 } from '../../src/index.ts'
 
@@ -191,5 +191,50 @@ describe('evidence assurance (#22): semantic proposals and experiments', () => {
     expect(entry(won, `experiment:${C.experiment_id}`)).toMatchObject({ family: 'EXPERIMENT', mandatory: true, assurance: 'VERIFIED', outcome: 'PASS', target_sha256: C.candidate.artifact_sha256 })
     const bare = await Seal.review(plain(), { experimentEvidence: { contract: C, now, verifier: async () => R } })
     expect(entry(bare, `experiment:${C.experiment_id}`)).toMatchObject({ assurance: 'VERIFIED', outcome: 'UNKNOWN' })
+  })
+})
+
+describe('evidence assurance (#22): a required semantic review and spec coverage gaps', () => {
+  const fx = join(import.meta.dir, '..', 'evolution', 'fixtures')
+  const C: ExperimentContract = JSON.parse(readFileSync(join(fx, 'contract.json'), 'utf8'))
+  const R: ExperimentReceipt = JSON.parse(readFileSync(join(fx, 'receipt.json'), 'utf8'))
+  const experimentEvidence = { contract: C, now: () => Date.parse('2026-12-11T13:00:00Z'), verifier: async () => R, target_sha256: C.candidate.artifact_sha256 }
+  const excerpts = [{ path: 'src/a.ts', start_line: 1, text: 'export const a = 1' }]
+
+  it('a required semantic review that did not happen keeps mandatory_satisfied from being true, without counting the model as evidence', async () => {
+    const v = await Seal.review(plain(), { experimentEvidence, semantic: { reviewer: async () => { throw new Error('down') }, excerpts, source_sha256: 'c'.repeat(64), policy: { require_review: true } } })
+    expect(v.deterministic_findings.some(f => f.rule_id === 'SEM103')).toBe(true)
+    expect(entry(v, `experiment:${C.experiment_id}`)).toMatchObject({ assurance: 'VERIFIED', outcome: 'PASS' })
+    expect(entry(v, 'semantic-findings')).toMatchObject({ status: 'UNAVAILABLE', assurance: 'NONE' })
+    expect(v.assurance.coverage.families.find(f => f.family === 'SEMANTIC_OBLIGATION')).toMatchObject({ inventory: 'UNKNOWN' })
+    expect(v.assurance.coverage.inventory).toBe('UNKNOWN')
+    expect(v.assurance.mandatory_satisfied).toBe(false)
+    // The same reviewer failure, when the review is not required, leaves the experiment's result standing.
+    const optional = await Seal.review(plain(), { experimentEvidence, semantic: { reviewer: async () => { throw new Error('down') }, excerpts, source_sha256: 'c'.repeat(64) } })
+    expect(optional.assurance.mandatory_satisfied).toBe(true)
+  })
+
+  it('a required semantic review that came back counts nothing by itself', async () => {
+    const v = await Seal.review(plain(), { experimentEvidence, semantic: { reviewer: async () => ({ complete: true, findings: [] }), excerpts, source_sha256: 'c'.repeat(64), policy: { require_review: true } } })
+    expect(v.semantic_review!.reviewer_status).toBe('no_findings')
+    expect(entry(v, 'semantic-findings')).toMatchObject({ assurance: 'CLAIMED', outcome: 'UNKNOWN', authority: 'MODEL' })
+    expect(v.assurance.mandatory_satisfied).toBe(true)
+  })
+
+  it('a test report separates a failing test from a skipped, missing or assertion-free one', () => {
+    const scen = (status: 'failed' | 'not_run' | 'missing' | 'no_assertions' | 'passed') => [{ id: 'SC-1', status, cases: [] }]
+    const a = buildAssurance({ version: '0', spec_criteria: [
+      { criterion: 'SC-1 fails', level: 0, match_type: 'test_report', scenarios: scen('failed') },
+      { criterion: 'SC-1 skipped', level: 0, match_type: 'test_report', scenarios: scen('not_run') },
+      { criterion: 'SC-1 unmapped', level: 0, match_type: 'test_report', scenarios: scen('missing') },
+      { criterion: 'SC-1 empty', level: 0, match_type: 'test_report', scenarios: scen('no_assertions') },
+      { criterion: 'SC-1 passes', level: 1, match_type: 'test_report', scenarios: scen('passed') },
+    ] })
+    const at = (c: string) => a.entries.find(e => e.check === `spec:${c}`)
+    expect(at('SC-1 fails')).toMatchObject({ status: 'RAN', assurance: 'OBSERVED', outcome: 'FAIL' })
+    expect(at('SC-1 skipped')).toMatchObject({ status: 'NOT_RUN', assurance: 'NONE', outcome: 'UNKNOWN' })
+    expect(at('SC-1 unmapped')).toMatchObject({ status: 'NOT_RUN', assurance: 'NONE', outcome: 'UNKNOWN' })
+    expect(at('SC-1 empty')).toMatchObject({ status: 'RAN', assurance: 'OBSERVED', outcome: 'UNKNOWN' })
+    expect(at('SC-1 passes')).toMatchObject({ assurance: 'VERIFIED', outcome: 'PASS', authority: 'ATTESTOR' })
   })
 })
