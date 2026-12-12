@@ -4,6 +4,7 @@ import { assuranceLine } from './assurance/assurance.js'
 import { ArtifactType, RiskLevel } from './types.js'
 import { VERSION } from './version.js'
 import { VALID_ARTIFACT_TYPES, VALID_RISK_LEVELS } from './engine/input-normalizer.js'
+import { L2_POLICIES, type L2Policy } from './engine/l2-policy.js'
 import { readFileSync, existsSync, realpathSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -57,6 +58,9 @@ ${BOLD}OPTIONS${RESET}
   --llm-model <name>           Model name (or SEAL_LLM_MODEL)
   --llm-key-env <VAR>          Name of the env var holding the API key (or SEAL_LLM_KEY_ENV); omit for no key
   --llm-mode <always|auto>     always (default) or auto (call the reviewer only when the heuristic result is ambiguous)
+  --llm-policy <off|optional|required>
+                               optional (default): reviewer findings are advisory; required: the review must
+                               complete and its MEDIUM+ findings escalate; off: never call the reviewer
   --spec <file>                Spec file for compliance check
   --locked-criteria <file>     JSON file with locked acceptance criteria (plan_review)
   --risk <level>               Risk hint: low, medium, high, critical
@@ -118,6 +122,8 @@ export function parseArgs(args: string[]) {
         else errors.push(`--risk must be one of: ${VALID_RISK_LEVELS.map(l => l.toLowerCase()).join(', ')}`)
       } else if (key === 'artifact-type' && !(VALID_ARTIFACT_TYPES as readonly string[]).includes(next)) {
         errors.push(`--artifact-type must be one of: ${VALID_ARTIFACT_TYPES.join(', ')}`)
+      } else if (key === 'llm-policy' && !(L2_POLICIES as readonly string[]).includes(next)) {
+        errors.push(`--llm-policy must be one of: ${L2_POLICIES.join(', ')}`)
       }
     } else {
       positional.push(args[i])
@@ -148,6 +154,11 @@ function formatVerdict(v: any, json: boolean) {
   console.log(`${BOLD}│${RESET}  Risk: ${v.risk_level}`)
   // Issue #22: say what the verdict rests on, so a PASS on pasted logs does not read like verified evidence.
   if (v.assurance) console.log(`${BOLD}│${RESET}  ${DIM}${assuranceLine(v.assurance)}${RESET}`)
+  // Issue #23: say what happened to the LLM review when one was asked for or required.
+  if (v.l2_review && (v.l2_review.status !== 'NOT_CONFIGURED' || v.l2_review.policy === 'required')) {
+    const why = v.l2_review.skip_reason ?? v.l2_review.error
+    console.log(`${BOLD}│${RESET}  ${DIM}L2 review: ${v.l2_review.status} (policy ${v.l2_review.policy})${why ? `: ${why}` : ''}${RESET}`)
+  }
   console.log(`${BOLD}│${RESET}  ${v.summary}`)
 
   if (v.blocking_issues?.length > 0) {
@@ -334,7 +345,10 @@ async function run(args: string[]) {
     evidence,
     risk_hint: riskHint,
     context: Object.keys(context).length > 0 ? context : undefined,
-  }, { operatorLowRisk: riskHint === 'LOW' })
+  }, {
+    operatorLowRisk: riskHint === 'LOW',
+    ...(parsed['llm-policy'] ? { l2Policy: parsed['llm-policy'] as L2Policy } : {}),
+  })
 
   formatVerdict(verdict, jsonOutput)
 

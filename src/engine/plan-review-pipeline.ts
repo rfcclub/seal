@@ -65,7 +65,7 @@ export async function runPlanReviewPipeline(
   input: SealInput,
   registry: ExtensionRegistry,
   trustMemory: TrustMemory | null,
-  opts: { operatorLowRisk?: boolean } = {},
+  opts: { operatorLowRisk?: boolean; l2Required?: SealIssue | null } = {},
 ): Promise<SealVerdict> {
   const artifactFile = (input.context?.artifact_file as string) ?? 'artifact.md'
 
@@ -184,7 +184,10 @@ export async function runPlanReviewPipeline(
     finalVerdict = 'BLOCK'
   }
 
-  const allIssuesFull = [...allIssues, ...extResult.issues]
+  // Issue #23: plan reviews run no L2 review, so a required one escalates (after the verdict is
+  // computed, so the plan rule that any blocking finding blocks does not turn it into BLOCK).
+  if (opts.l2Required) finalVerdict = worstOf(finalVerdict, 'ESCALATE_TO_REVIEWER')
+  const allIssuesFull = [...allIssues, ...extResult.issues, ...(opts.l2Required ? [opts.l2Required] : [])]
   const blocking = allIssuesFull.filter(i => i.is_blocking)
   const nonBlocking = allIssuesFull.filter(i => !i.is_blocking)
 

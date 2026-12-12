@@ -159,7 +159,7 @@ Reliability score: each stored review contributes `0.7 x verdict score + 0.3 x t
 
 ## Optional LLM overlay
 
-An LLM reviewer can be registered to cover layer L2. It returns suspected issues, missing requirements, edge cases and evidence gaps. These are listed as findings but do not change the score or the verdict, with one exception (`CL403`). Read [LLM overlay](llm-overlay.md) before using it, including what text leaves your machine.
+An LLM reviewer can be registered to cover layer L2. It returns suspected issues, missing requirements, edge cases and evidence gaps. Under the default `optional` policy these are advisory findings that do not change the score or the verdict, with one exception (`CL403`); under `required`, MEDIUM or higher findings and a review that did not complete escalate to a reviewer. Read [LLM overlay](llm-overlay.md) before using it, including what text leaves your machine.
 
 ## What Seal assumes
 

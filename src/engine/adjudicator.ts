@@ -119,7 +119,7 @@ export interface CoreInternal {
   /** false: do not record this pass in trust memory (the caller records the final verdict). */
   recordTrust?: boolean
   /** Shares the LLM reviewer's result between the two passes, so the reviewer is called once. */
-  llmCache?: { done: boolean; signals: LLMSignals | null; failed: boolean }
+  llmCache?: { done: boolean; signals: LLMSignals | null; failed: boolean; error?: string }
   /** Shares trusted verifiers' answers between the two passes, so each verifier is asked once per review. */
   evidenceCache?: Map<string, Promise<unknown>>
 }

@@ -195,7 +195,7 @@ The reviewer's finding is listed but the verdict is unchanged (see [what the rev
 ## Known limitations
 
 - **The CLI cannot supply evidence**, so `seal code` always returns at least `REVISE` (`TW201`).
-- **The optional LLM reviewer does not change the verdict**, except through one low-confidence rule (`CL403`). It is ignored for plan reviews. If no key variable is named, `--llm` still sends your text to the endpoint you configured, without an `Authorization` header. See [LLM overlay](docs/llm-overlay.md).
+- **The optional LLM reviewer does not change the verdict by default**, except through one low-confidence rule (`CL403`); its findings are advisory. `--llm-policy required` makes a missing, failed or MEDIUM+ review escalate to a person. Plan reviews run none and say so in `l2_review`. If no key variable is named, `--llm` still sends your text to the endpoint you configured, without an `Authorization` header. See [LLM overlay](docs/llm-overlay.md).
 - `--risk` only accepts upper-case values (`HIGH`, not `high`), contrary to the help text.
 - `--agent-id` has no effect in the CLI; trust memory works only through the library.
 - Overconfidence-language deductions are reported in `score_breakdown` but never lower `trust_score`.

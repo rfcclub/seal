@@ -67,6 +67,8 @@ export class GenericLLMReviewer implements LLMReviewerAdapter {
   private apiKey: string
   private apiKeyEnv: string
   private timeoutMs: number
+  /** Issue #23: "model at host" for l2_review.adapter; never the path, query or key. */
+  readonly name: string
 
   constructor(opts: GenericReviewerOptions) {
     if (!opts?.baseUrl) throw new Error('LLM reviewer needs baseUrl; there is no default provider')
@@ -78,6 +80,9 @@ export class GenericLLMReviewer implements LLMReviewerAdapter {
     // No other variable is ever read.
     this.apiKey = opts.apiKey ?? (this.apiKeyEnv ? (process.env[this.apiKeyEnv] ?? '') : '')
     this.timeoutMs = opts.timeoutMs ?? 30_000
+    let host = 'unknown host'
+    try { host = new URL(this.baseUrl).host } catch { /* reported as unknown host */ }
+    this.name = `${this.model} at ${host}`
   }
 
   async review(input: SealInput, partial: PartialVerdict): Promise<LLMSignals> {
