@@ -32,7 +32,8 @@ describe('evidence assurance (#22): what the verdict rests on', () => {
   })
 
   it('an LLM reviewer that ran is still advisory: it never establishes semantic correctness', async () => {
-    Seal.withLLM({ review: () => ({ semantic_issues: [], confidence: 0.9 }) as never })
+    // A complete, empty review: every field present (review on #90 makes them required).
+    Seal.withLLM({ review: () => ({ suspected_issues: [], missing_requirements: [], possible_edge_cases: [], evidence_gaps: [], risk_guess: 'LOW', confidence: 0.9 }) })
     const v = await Seal.review(plain())
     expect(entry(v, 'semantic-review')).toMatchObject({ status: 'RAN', method: 'LLM_ADVISORY', assurance: 'CLAIMED', authority: 'MODEL', outcome: 'UNKNOWN' })
     Seal.withLLM({ review: () => { throw new Error('down') } })

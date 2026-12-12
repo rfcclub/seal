@@ -14,6 +14,7 @@
 import type { LLMSignals, RiskLevel, SealIssue } from '../types.js'
 import { makeIssue } from '../types.js'
 import { HeuristicScorer } from './heuristic-scorer.js'
+import { LLMReviewerError, LLM_REVIEWER_ERROR_CODES, llmReviewerErrorMessage, type LLMReviewerErrorCode } from '../errors.js'
 
 export type L2Policy = 'off' | 'optional' | 'required'
 export type L2Status = 'NOT_CONFIGURED' | 'OFF' | 'SKIPPED' | 'COMPLETED' | 'FAILED' | 'NOT_SUPPORTED'
@@ -26,7 +27,12 @@ export interface L2ReviewReport {
   /** Name given to withLLM, or the built-in reviewer's "model at host". */
   adapter?: string
   skip_reason?: string
+  /** Why the review failed, in Seal's own words: never the provider's or the model's text. */
   error?: string
+  /** key_missing, timeout, network, http_error, no_content, invalid_json, invalid_response or reviewer_error. */
+  error_code?: string
+  /** The provider's HTTP status, for error_code http_error. */
+  http_status?: number
   /** Findings the reviewer's signals became (after bounding). */
   findings: number
   /** True when lists or texts were cut to the bounds below. */
@@ -38,24 +44,28 @@ export const L2_MAX_TEXT = 500
 const RISKS: readonly RiskLevel[] = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']
 const LISTS = ['suspected_issues', 'missing_requirements', 'possible_edge_cases', 'evidence_gaps'] as const
 
-/** Signals after validation; confidence and risk_guess may be absent. */
-export type BoundedSignals = Omit<LLMSignals, 'confidence' | 'risk_guess'> & { confidence?: number; risk_guess?: RiskLevel }
+/** Signals after validation and bounding. */
+export type BoundedSignals = LLMSignals
 
 export type ValidationResult =
   | { ok: true; signals: BoundedSignals; truncated: boolean }
   | { ok: false; error: string }
 
-/** Checks the reviewer's output against the schema and cuts it to the bounds. */
+/**
+ * Checks the reviewer's output against the schema and cuts it to the bounds. Every field is
+ * required (review on #90): an empty object is not an empty review, so a provider that sends
+ * nothing usable cannot complete a required review. An empty review lists four empty lists.
+ */
 export function validateLLMSignals(raw: unknown): ValidationResult {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ok: false, error: 'invalid reviewer output: not an object' }
   }
   const r = raw as Record<string, unknown>
   let truncated = false
-  const out: BoundedSignals = { suspected_issues: [], missing_requirements: [], possible_edge_cases: [], evidence_gaps: [] }
+  const out = { suspected_issues: [], missing_requirements: [], possible_edge_cases: [], evidence_gaps: [] } as Omit<BoundedSignals, 'confidence' | 'risk_guess'> & Partial<BoundedSignals>
   for (const field of LISTS) {
     const v = r[field]
-    if (v === undefined || v === null) continue
+    if (v === undefined || v === null) return { ok: false, error: `invalid reviewer output: ${field} is missing` }
     if (!Array.isArray(v)) return { ok: false, error: `invalid reviewer output: ${field} is not a list` }
     if (v.some(x => typeof x !== 'string')) return { ok: false, error: `invalid reviewer output: ${field} holds a non-text item` }
     const texts = (v as string[]).map(s => s.trim()).filter(Boolean)
@@ -66,19 +76,42 @@ export function validateLLMSignals(raw: unknown): ValidationResult {
       return s.slice(0, L2_MAX_TEXT) + '…'
     })
   }
-  if (r.confidence !== undefined && r.confidence !== null) {
+  if (r.confidence === undefined || r.confidence === null) return { ok: false, error: 'invalid reviewer output: confidence is missing' }
+  {
     if (typeof r.confidence !== 'number' || !Number.isFinite(r.confidence) || r.confidence < 0 || r.confidence > 1) {
       return { ok: false, error: 'invalid reviewer output: confidence is not a number from 0 to 1' }
     }
     out.confidence = r.confidence
   }
-  if (r.risk_guess !== undefined && r.risk_guess !== null) {
+  if (r.risk_guess === undefined || r.risk_guess === null) return { ok: false, error: 'invalid reviewer output: risk_guess is missing' }
+  {
     if (typeof r.risk_guess !== 'string' || !(RISKS as readonly string[]).includes(r.risk_guess)) {
       return { ok: false, error: 'invalid reviewer output: risk_guess is not LOW, MEDIUM, HIGH or CRITICAL' }
     }
     out.risk_guess = r.risk_guess as RiskLevel
   }
-  return { ok: true, signals: out, truncated }
+  return { ok: true, signals: out as BoundedSignals, truncated }
+}
+
+export interface L2Failure { error: string; error_code: string; http_status?: number }
+
+/**
+ * What a reviewer failure may say in the verdict (reviews on #90 and #91). No exception message
+ * is ever kept, an LLMReviewerError's included: its message is mutable and an adapter or wrapper
+ * may add provider text to it. The verdict gets a code from the fixed list, a status that is a
+ * whole number from 100 to 599, and Seal's own wording built from those two. Anything else is
+ * reviewer_error.
+ */
+export function reviewerFailure(e: unknown): L2Failure {
+  if (e instanceof LLMReviewerError) {
+    const code = (e as { code?: unknown }).code
+    if (typeof code === 'string' && (LLM_REVIEWER_ERROR_CODES as readonly string[]).includes(code)) {
+      const s = (e as { status?: unknown }).status
+      const status = typeof s === 'number' && Number.isInteger(s) && s >= 100 && s <= 599 ? s : undefined
+      return { error: llmReviewerErrorMessage(code as LLMReviewerErrorCode, status), error_code: code, ...(status !== undefined ? { http_status: status } : {}) }
+    }
+  }
+  return { error: 'the LLM reviewer threw an error', error_code: 'reviewer_error' }
 }
 
 export type L2Decision = { run: true } | { run: false; status: L2Status; skip_reason?: string }

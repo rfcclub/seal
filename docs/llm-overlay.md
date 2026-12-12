@@ -133,11 +133,12 @@ Every review reports `l2_review`:
 { "status": "COMPLETED", "policy": "optional", "mode": "always", "adapter": "my-model at gateway.example", "findings": 1 }
 ```
 
-- `status`: `NOT_CONFIGURED` (no reviewer registered), `OFF`, `SKIPPED` (with `skip_reason`), `COMPLETED`, `FAILED` (with `error`), or `NOT_SUPPORTED` (plan reviews).
+- `status`: `NOT_CONFIGURED` (no reviewer registered), `OFF`, `SKIPPED` (with `skip_reason`), `COMPLETED`, `FAILED` (with `error`, `error_code` and, for an HTTP error, `http_status`), or `NOT_SUPPORTED` (plan reviews).
+- `error_code`: `key_missing`, `timeout`, `network`, `http_error`, `no_content`, `invalid_json`, `invalid_response` (output that fails the checks below) or `reviewer_error` (a custom adapter threw). `error` is Seal's own wording for it. Neither ever holds the provider's response body, the model's text or a custom adapter's error message, because the verdict, its JSON and the CLI output carry them.
 - `adapter`: the `name` given to `Seal.withLLM(adapter, { name })`, else the adapter's own `name`. The built-in reviewer reports `<model> at <host>`, never the URL path or the key.
 - `truncated: true` when the reviewer's output was cut to the bounds below.
 
-The reviewer's output is checked before it is used. It must be an object; each of the four lists, when present, must be a list of text; `confidence`, when present, a number from 0 to 1; `risk_guess`, when present, one of `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`. Anything else is `FAILED` with the reason. Each list keeps at most 20 items and each item at most 500 characters.
+The reviewer's output is checked before it is used. It must be an object holding all six fields: each of the four lists a list of text (empty when there is nothing to report), `confidence` a number from 0 to 1, and `risk_guess` one of `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`. A missing field is invalid, so `{}` or an empty completion is `FAILED`, not an empty review. The built-in reviewers pass the provider's JSON through as sent: they fill in, default or clamp nothing, so this check sees the real response. Anything else is `FAILED` with the reason. Each list keeps at most 20 items and each item at most 500 characters.
 
 ## What the reviewer can change
 
@@ -164,12 +165,13 @@ Plan reviews never call the reviewer. They report `l2_review.status` `NOT_SUPPOR
 ### Migrating from 0.x behavior
 
 - A HIGH reviewer finding used to appear in `blocking_issues` while the verdict stayed `PASS`. Under the default `optional` policy it now appears in `non_blocking_issues` with `is_blocking: false` and its severity unchanged. A consumer that read `blocking_issues` to catch reviewer findings should read `llm_findings`, or set `required`.
-- A failed review used to be reported only through assumptions and the LOW finding. It is now also `l2_review.status: "FAILED"` with `error`; the old finding and assumption stay under `optional`.
+- A failed review used to be reported only through assumptions and the LOW finding. It is now also `l2_review.status: "FAILED"` with `error` and `error_code`; the old finding and assumption stay under `optional`.
+- The built-in reviewers used to fill a missing or malformed field with a default (an empty list, `MEDIUM`, confidence 0.5, a clamped confidence). They no longer do: such a response is `FAILED` with `invalid_response`. A custom reviewer must return all six fields. Their errors are `LLMReviewerError` (with `code` and `status`) and no longer include the provider's response body or the model's text.
 - `auto` mode, `CL403` and `risk_guess` behave as before under `optional`. Nothing changes for callers that never register a reviewer, except the new `l2_review` field (`NOT_CONFIGURED`).
 
 ## Writing your own reviewer
 
-Any object with a `review(input, partial)` method works. It may be async and must return the signal object:
+Any object with a `review(input, partial)` method works. It may be async and must return the signal object with all six fields. If it throws, the verdict records `error_code: "reviewer_error"` and leaves out the error's message, since it may hold a provider's text; throw `LLMReviewerError` (exported) to report a specific code and HTTP status. Only its code (one of the listed values) and a status from 100 to 599 are kept; its message is never copied, whatever was added to it:
 
 ```ts
 import { Seal } from 'seal-gate'

@@ -22,6 +22,7 @@ Only what `dist/index.js` exports is the public API:
 | `checkTestPinsBehavior`, `breedMutations`, `DEFAULT_FAILURE_PATTERN`, `bunAssertionPreload`, `bunFailures` | mutation-probe helpers |
 | `evaluatePropertyEvidence`, `reviewPropertyEvidence` | functions, plus types `PropertyContract`, `PropertyEvidenceReview`, `PropertyReviewOptions`, `PropertyResult`, `PropertyReview` |
 | `SealInputError` | error class |
+| `LLMReviewerError`, type `LLMReviewerErrorCode` | error class the built-in LLM reviewers throw: a `code` and an HTTP `status`, never the provider's text (see [LLM overlay](llm-overlay.md)) |
 | `ExecutionGate`, `verifyReceipt`, `EFFECT_CLASSES`, `PROTECTED_RESOURCES`, `AUTHORITY_KINDS`, `DETECTOR_CLASSES` | agent execution policy, plus its types (see [Agent execution policy](execution-policy.md)) |
 | `FALSIFICATION_PROBES`, types `FalsificationAdapter`, `FalsificationProbeResult`, `ProbeId` | the plan-review falsification probes (`PR004`) and the adapter that runs them |
 | `createAdjudicator`, types `AdjudicatorAdapter`, `AdjudicatorDecision`, `AdjudicationReport` and related | the optional adjudicator (see [Adjudicator](adjudicator.md)) |
