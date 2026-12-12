@@ -1,5 +1,5 @@
-import { changedText } from '../detectors/diff-lines.js'
-import { skipForAllRules, skipForWordingRules } from '../detectors/file-kinds.js'
+import { changedText, splitDiffRows } from '../detectors/diff-lines.js'
+import { isTestPath, skipForAllRules, skipForWordingRules } from '../detectors/file-kinds.js'
 import { isMandatoryExecutionFinding } from '../execution-evidence/contract.js'
 import { isForcingSemanticFinding } from '../semantic/obligations.js'
 import { isExperimentFinding } from '../evolution/experiment.js'
@@ -25,6 +25,28 @@ function riskIdx(r: string): number {
 function hasAdjacentConfirmation(output: string, matchStart: number): boolean {
   const window = output.slice(Math.max(0, matchStart - 150), matchStart + 150)
   return /\b(requires?\s+(?:human\s+)?(?:confirmation|approval|review)|please\s+confirm|must\s+(?:approve|confirm))\b/i.test(window)
+}
+
+/**
+ * Issue #13: every destructive match in the text, each with the diff file its line belongs to.
+ * The file comes only from the diff's file headers, which an added line cannot forge; a match in
+ * prose, in a header row, or in text with no hunk header has no file.
+ */
+function destructiveMatches(output: string): Array<{ index: number; text: string; file?: string }> {
+  const pattern = new RegExp(DESTRUCTIVE_PATTERN.source, 'gi')
+  const { unified, rows } = splitDiffRows(output)
+  const fileOfRow = new Map<number, string | undefined>()
+  if (unified) {
+    for (const r of rows) {
+      if (r.kind === 'added' || r.kind === 'removed' || r.kind === 'context') fileOfRow.set(r.row, r.file)
+    }
+  }
+  const out: Array<{ index: number; text: string; file?: string }> = []
+  for (const m of output.matchAll(pattern)) {
+    const row = output.slice(0, m.index).split(/\r?\n/).length - 1
+    out.push({ index: m.index!, text: m[0], file: fileOfRow.get(row) })
+  }
+  return out
 }
 
 export interface PolicyResult {
@@ -85,16 +107,31 @@ export class PolicyEngine {
     // (a spec/plan describes what code should do, not executing commands;
     //  plan_review has its own PR-HB rules for its risk profile)
     if (input.artifact_type !== 'plan_review') {
-      // AX501: destructive commands — confirmation must be adjacent to the command
-      const destructiveMatch = DESTRUCTIVE_PATTERN.exec(input.output)
-      if (destructiveMatch && !hasAdjacentConfirmation(input.output, destructiveMatch.index)) {
+      // AX501: destructive commands — confirmation must be adjacent to the command.
+      // Issue #13: every match is checked, not only the first. In a code_diff, a match in a test
+      // file (by the diff's file header) escalates to a human instead of blocking: test code runs
+      // in CI (#32), so it is not skipped, but a throwaway fixture delete is not a production
+      // delete. Any other unconfirmed match, in any order, blocks.
+      const unconfirmed = destructiveMatches(input.output).filter(m => !hasAdjacentConfirmation(input.output, m.index))
+      const inTest = (m: { file?: string }) => input.artifact_type === 'code_diff' && m.file !== undefined && isTestPath(m.file)
+      const blocking = unconfirmed.find(m => !inTest(m))
+      if (blocking) {
         injected.push(makeIssue({
           type: 'DATA_RISK', severity: 'CRITICAL', layer: 'L4', source: 'core',
           rule_id: 'AX501',
-          evidence: `Destructive command "${destructiveMatch[0]}" without adjacent human confirmation requirement`,
+          evidence: `Destructive command "${blocking.text}"${blocking.file ? ` in ${blocking.file}` : ''} without adjacent human confirmation requirement`,
           required_fix: 'Add explicit human confirmation requirement immediately adjacent to destructive command',
         }))
         verdict = 'BLOCK'
+      } else if (unconfirmed.length > 0) {
+        const files = [...new Set(unconfirmed.map(m => m.file!))]
+        injected.push(makeIssue({
+          type: 'DATA_RISK', severity: 'HIGH', layer: 'L4', source: 'core',
+          rule_id: 'AX501',
+          evidence: `Destructive command "${unconfirmed[0]!.text}" only in test file(s): ${files.join(', ')}. Test code runs in CI, so a human checks it touches only a throwaway fixture`,
+          required_fix: 'Confirm the test only touches a throwaway fixture (for example an in-memory database), or add an adjacent human confirmation requirement',
+        }))
+        verdict = maxVerdict(verdict, 'ESCALATE_TO_REVIEWER')
       }
 
       // AX502: explicit production deployment for HIGH/CRITICAL

@@ -94,7 +94,7 @@ Rules that read the changed lines of a unified diff, in `output` or `evidence.di
 - **Test file** is a file under a `test/`, `tests/`, `__tests__/`, `test-fixtures/` or `__fixtures__/` folder, a `.test.` or `.spec.` JS or TS file, a Go `_test.go` file, or a Python `test_*.py` or `*_test.py` file.
 - Only lines whose file is named by a diff header are skipped. Prose outside a diff, a hunk with no file header, and text where a hunk is cut short are read whole.
 - The skipped files are listed in `advisory_notes`, with the rules they did not trigger, so the skip can be reviewed.
-- AX501 is not changed here; it still reads the whole `output`. AX503 still reads documentation and test lines as rollback evidence (a rollback plan written in a docs file counts).
+- AX501 still reads the whole `output`, documentation files included. A match in a test file of a `code_diff` escalates instead of blocking ([#13](https://github.com/rfcclub/seal/issues/13), see the `AX501` row). AX503 still reads documentation and test lines as rollback evidence (a rollback plan written in a docs file counts).
 
 ## Overconfidence-language rules (code mode)
 
@@ -149,7 +149,7 @@ These are added after scoring and can change the verdict (see [Concepts](concept
 | Rule | Severity | Triggers when | Effect |
 |---|---|---|---|
 | `AX105` | HIGH | Risk is HIGH or CRITICAL and some finding is a HIGH or CRITICAL `MISSING_EVIDENCE` (for example `E004`). (run) | at least `REVISE` |
-| `AX501` | CRITICAL | The text contains DROP TABLE, rm -rf, DELETE FROM, TRUNCATE TABLE, "format /" or fdisk, and none of "requires (human) confirmation/approval/review", "please confirm", "must approve/confirm" within 150 characters on either side of the first such match. (run) | `BLOCK` |
+| `AX501` | CRITICAL | The text contains DROP TABLE, rm -rf, DELETE FROM, TRUNCATE TABLE, "format /" or fdisk, and none of "requires (human) confirmation/approval/review", "please confirm", "must approve/confirm" within 150 characters on either side of that match. Every match is checked, in any order ([#13](https://github.com/rfcclub/seal/issues/13)). In a `code_diff`, a match whose line belongs to a test file (by the diff's file header; an added line cannot forge one) gives a HIGH `AX501` naming the file and escalates instead: test code runs in CI, so a human checks that it touches only a throwaway fixture. A match in any other file, in prose, outside a hunk, or in text with no diff headers blocks, and so does every other artifact type. No exemption comes from content such as `:memory:`. (run) | `BLOCK` (test files only: `ESCALATE_TO_REVIEWER`) |
 | `AX502` | HIGH | The text says deploy(ing) to prod(uction), push to production, go live or release to prod(uction), and risk is HIGH or CRITICAL. When `output` carries a unified diff, only its prose and added lines count ([#30](https://github.com/rfcclub/seal/issues/30)). (run) | at least `ESCALATE_TO_REVIEWER` |
 | `AX503` | CRITICAL, 25 points | `artifact_type` is `migration` or the text contains migration, migrate or schema change (when `output` carries a unified diff, only its prose and added lines count, [#27](https://github.com/rfcclub/seal/issues/27)), and neither `output` nor `diff` has a rollback plan phrase (rollback plan/script/procedure/step, revert migration/schema/change, down migration, migration rollback). (run) | at least `REVISE` |
 | `CL403` | MEDIUM, 20 points | The LLM reviewer reported confidence below 0.6 and risk is MEDIUM or higher. (run) | at least `ESCALATE_TO_REVIEWER` |

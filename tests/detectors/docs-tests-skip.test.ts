@@ -149,7 +149,7 @@ describe('test file lines skip only the wording rules', () => {
     expect(note).toBeDefined()
     expect(note).toContain('CL402')
     expect(note).toContain('AX502')
-    expect(note).toContain('RK-CRITICAL, RK-HIGH, RK-HIGH-REMOVED, RK-MEDIUM, AX501 and AX503 still read them')
+    expect(note).toContain('RK-CRITICAL, RK-HIGH, RK-HIGH-REMOVED, RK-MEDIUM, AX501 (which escalates rather than blocks there) and AX503 still read them')
   })
 })
 
