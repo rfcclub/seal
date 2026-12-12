@@ -2,7 +2,7 @@
 // differs: it escalates to a human instead of passing with a LOW note, because test code runs in CI
 // (#32) and a BLOCK-level rule is only ever lowered to a human decision, never to a pass.
 import { describe, it, expect } from 'bun:test'
-import { PolicyEngine } from '../../src/engine/policy-engine.ts'
+import { PolicyEngine, rowsOfOffsets } from '../../src/engine/policy-engine.ts'
 import { SealInput } from '../../src/types.ts'
 
 function diffFile(path: string, added: string[]): string {
@@ -114,5 +114,51 @@ describe('AX501 — test context in a code diff (#13)', () => {
       'rename to __tests__/x.test.ts',
     ].join('\n')
     expect(run(out).verdict).toBe('BLOCK')
+  })
+})
+
+// Review on #88: attribution must scale with the text, not with matches × text. The diff below is
+// only text handed to the policy engine; nothing in it is executed.
+describe('AX501 attribution on a large diff', () => {
+  const N = 20000
+  const tests = diffFile('tests/fixtures/cleanup.test.ts', Array.from({ length: N }, (_, i) => `run('DELETE FROM t${i}')`))
+  const prod = diffFile('src/db/cleanup.ts', ["db.run('DELETE FROM sessions')"])
+
+  it('attributes every match in a large test-only diff and stays fast', () => {
+    const started = performance.now()
+    const r = run(tests)
+    const ms = performance.now() - started
+    expect(r.verdict).toBe('ESCALATE_TO_REVIEWER')
+    expect(r.ax501[0]!.evidence).toContain('tests/fixtures/cleanup.test.ts')
+    expect(ms).toBeLessThan(1500)
+  })
+
+  it('a production match after 20000 test matches still blocks and is named', () => {
+    const r = run(tests + '\n' + prod)
+    expect(r.verdict).toBe('BLOCK')
+    expect(r.ax501[0]!.evidence).toContain('src/db/cleanup.ts')
+  })
+})
+
+// Review on #89: many matches on one long line must not rescan it. Counted in newline searches,
+// not wall-clock time, so the bound does not depend on the machine.
+describe('rowsOfOffsets', () => {
+  it('finds the right row for each offset, including several on one line', () => {
+    const text = 'ab\ncd\r\nef\n\ngh'
+    const offsets = [0, 1, 3, 4, 7, 8, 11, 12]
+    expect(rowsOfOffsets(text, offsets)).toEqual([0, 0, 1, 1, 2, 2, 4, 4])
+  })
+
+  it('looks for each newline once however many offsets share a line', () => {
+    const line = 'DELETE FROM t; '.repeat(50000)
+    const text = `${line}\n${line}\nend`
+    const offsets: number[] = []
+    for (let i = text.indexOf('DELETE'); i !== -1; i = text.indexOf('DELETE', i + 1)) offsets.push(i)
+    const stats = { searches: 0 }
+    const rows = rowsOfOffsets(text, offsets, stats)
+    expect(offsets.length).toBe(100000)
+    expect(rows[0]).toBe(0)
+    expect(rows[rows.length - 1]).toBe(1)
+    expect(stats.searches).toBeLessThanOrEqual(3)
   })
 })

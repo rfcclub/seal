@@ -41,12 +41,26 @@ function destructiveMatches(output: string): Array<{ index: number; text: string
       if (r.kind === 'added' || r.kind === 'removed' || r.kind === 'context') fileOfRow.set(r.row, r.file)
     }
   }
-  const out: Array<{ index: number; text: string; file?: string }> = []
-  for (const m of output.matchAll(pattern)) {
-    const row = output.slice(0, m.index).split(/\r?\n/).length - 1
-    out.push({ index: m.index!, text: m[0], file: fileOfRow.get(row) })
+  const matches = [...output.matchAll(pattern)]
+  const rowOf = rowsOfOffsets(output, matches.map(m => m.index!))
+  return matches.map((m, k) => ({ index: m.index!, text: m[0], file: fileOfRow.get(rowOf[k]!) }))
+}
+
+/**
+ * The 0-based row of each offset, for offsets in ascending order (reviews on #88 and #89). Each
+ * newline is looked for once: the next one is kept between offsets, so many offsets on one long
+ * line do not rescan it. `stats.searches` counts the newline searches, for the regression test.
+ */
+export function rowsOfOffsets(text: string, offsets: readonly number[], stats?: { searches: number }): number[] {
+  const rows: number[] = []
+  let row = 0
+  const find = (from: number): number => { if (stats) stats.searches++; return text.indexOf('\n', from) }
+  let next = offsets.length > 0 ? find(0) : -1
+  for (const at of offsets) {
+    while (next !== -1 && next < at) { row++; next = find(next + 1) }
+    rows.push(row)
   }
-  return out
+  return rows
 }
 
 export interface PolicyResult {
