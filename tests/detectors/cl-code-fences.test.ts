@@ -66,9 +66,11 @@ describe('Issue #43: CL rules skip code fences', () => {
     expect(r.issues.map(i => i.rule_id)).toEqual(['CL-C01'])
   })
 
-  it('CL402 hedging keeps its own diff handling (#27, #32)', () => {
+  // Issue #59: CL402 now skips code fences and inline code in prose too; a diff's added lines are
+  // still read (tests/detectors/named-phrases.test.ts).
+  it('CL402 skips a hedge word inside a code fence (#59)', () => {
     const r = detect('```\nthis probably works\n```', 'HIGH')
-    expect(r.issues.map(i => i.rule_id)).toEqual(['CL402'])
+    expect(r.issues.map(i => i.rule_id)).toEqual([])
   })
 
   it('Seal.review: a fenced comment no longer adds CL findings', async () => {

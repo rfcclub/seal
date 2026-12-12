@@ -1,5 +1,5 @@
 import { SealIssue, RiskLevel, SealEvidence, StructuralClaim, makeIssue } from '../types.js'
-import { changedText } from './diff-lines.js'
+import { splitDiffRows } from './diff-lines.js'
 import { skipForWordingRules } from './file-kinds.js'
 import { stripCodeFences, isInFence } from './claim-extractor.js'
 
@@ -154,6 +154,27 @@ function hasEvidenceEvidence(evidence: SealEvidence, type: string): boolean {
   }
 }
 
+/**
+ * The text CL402 reads for hedging. Issue #27: a diff contributes only its added lines; #32: not
+ * those of documentation and test files. Issue #59: in prose, inline code, code fences and the
+ * `masks` (phrases shown to be only named) are blanked, since a hedge word there is not the author
+ * hedging. A diff's added lines are code and are read as they are.
+ */
+function hedgeText(output: string, masks: Array<[number, number]>): string {
+  const chars = output.split('')
+  for (const [start, end] of masks) {
+    for (let i = start; i < end && i < chars.length; i++) if (chars[i] !== '\n' && chars[i] !== '\r') chars[i] = ' '
+  }
+  const masked = chars.join('')
+  const { unified, rows } = splitDiffRows(output)
+  if (!unified) return masked
+  const lines = masked.split(/\r?\n/)
+  return rows
+    .filter(r => r.kind === 'prose' || (r.kind === 'added' && !skipForWordingRules(r.file)))
+    .map(r => (r.kind === 'prose' ? lines[r.row] ?? '' : r.text))
+    .join('\n')
+}
+
 export class ConfidenceLanguageDetector {
   static detect(params: {
     output: string
@@ -176,7 +197,7 @@ export class ConfidenceLanguageDetector {
       evidence.build_log.trim() === '' && evidence.diff.trim() === ''
 
     // Issue #43: fenced blocks and inline code are not the author's claims. Skip the same ranges
-    // the claim extractor skips. CL402 below keeps its own diff handling (#27, #32).
+    // the claim extractor skips. CL402 below skips them in prose only (#59), not in a diff's lines.
     const { fenceRanges } = stripCodeFences(output)
 
     // Count total matches for OVERCONFIDENT_PATTERN advisory
@@ -198,9 +219,12 @@ export class ConfidenceLanguageDetector {
     const HEDGING_PATTERN = /\b(probably|should\s+work|seems|might|appears\s+to|I\s+think)\b/gi
     if (isHighPlus) {
       HEDGING_PATTERN.lastIndex = 0
-      // Issue #27: a diff in output contributes only its added lines, not context or removed lines.
-      // Issue #32: added lines of documentation and test files are not read either.
-      if (HEDGING_PATTERN.exec(changedText(output, skipForWordingRules)) !== null) {
+      // Issues #27, #32, #59: see hedgeText.
+      const masks: Array<[number, number]> = [
+        ...fenceRanges,
+        ...suppressed_spans.filter(s => s.rule_id === 'CL402').map(s => [s.start, s.end] as [number, number]),
+      ]
+      if (HEDGING_PATTERN.exec(hedgeText(output, masks)) !== null) {
         issues.push(makeIssue({
           type: 'AMBIGUITY', severity: 'HIGH', layer: 'L4', source: 'core',
           rule_id: 'CL402', required_verdict: 'ESCALATE_TO_REVIEWER',

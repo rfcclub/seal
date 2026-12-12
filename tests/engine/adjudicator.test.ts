@@ -46,7 +46,7 @@ describe('without an adjudicator', () => {
 })
 
 describe('dismissals are checked by Seal (#59 mentions)', () => {
-  const line = 'Score: the fixture "The change is secure." now gives the same final as trust_score.'
+  const line = 'Score: "The change is secure." now gives the same final as trust_score.'
 
   it('a quoted mention is set aside and the rule no longer fires', async () => {
     const adj = fake({ dismiss: [{ rule_id: 'CL-C01', line, phrase: 'secure', reason: 'mention' }] })
@@ -107,7 +107,7 @@ describe('dismissals are checked by Seal (#59 mentions)', () => {
 })
 
 describe('the deterministic verdict is the floor by default', () => {
-  const line = 'Score: the fixture "The change is secure." now gives the same final as trust_score.'
+  const line = 'Score: "The change is secure." now gives the same final as trust_score.'
 
   it('an accepted dismissal is advice only: recorded, verdict unchanged', async () => {
     Seal.withAdjudicator(fake({ dismiss: [{ rule_id: 'CL-C01', line, phrase: 'secure', reason: 'mention' }] }))
@@ -121,7 +121,7 @@ describe('the deterministic verdict is the floor by default', () => {
 
   it('the advice note survives when a raise runs the second pass', async () => {
     const creds = 'export function canUseCredential(grant, secretRef) {'
-    const line = 'Score: the fixture "The change is secure." now gives the same final as trust_score.'
+    const line = 'Score: "The change is secure." now gives the same final as trust_score.'
     Seal.withAdjudicator(fake({ dismiss: [{ rule_id: 'CL-C01', line, phrase: 'secure', reason: 'mention' }], raise: [{ line: creds, reason: 'credential' }] }))
     const v = await code(line, { evidence: { diff: diffOf('src/creds.ts', creds) } })
     expect(v.adjudication!.raised.length).toBe(1)
@@ -137,7 +137,7 @@ describe('the deterministic verdict is the floor by default', () => {
 })
 
 describe('a dismissal is bound to one rule occurrence', () => {
-  const line = 'The fixture "The change is secure and safe to deploy." is quoted here.'
+  const line = 'Here "The change is secure and safe to deploy." is quoted.'
 
   it('needs a rule_id that fired', async () => {
     Seal.withAdjudicator(fake({ dismiss: [
@@ -304,7 +304,7 @@ describe('safety of the combination', () => {
 
   it('a failing adapter keeps the deterministic verdict and says so', async () => {
     Seal.withAdjudicator(fake(() => { throw new Error('timeout') }))
-    const v = await code('Score: the fixture "The change is secure." now gives the same final.')
+    const v = await code('Score: "The change is secure." now gives the same final.')
     expect(v.verdict).toBe('REVISE')
     expect(v.adjudication!.status).toBe('FAILED')
     expect(v.assumptions_detected.join(' ')).toMatch(/Adjudicator failed/)
@@ -312,7 +312,7 @@ describe('safety of the combination', () => {
 
   it('a malformed answer is a failure, not an empty decision', async () => {
     Seal.withAdjudicator({ adjudicate: () => 'dismiss everything' as never })
-    const v = await code('Score: the fixture "The change is secure." now gives the same final.')
+    const v = await code('Score: "The change is secure." now gives the same final.')
     expect(v.adjudication!.status).toBe('FAILED')
     expect(v.verdict).toBe('REVISE')
   })
@@ -335,7 +335,7 @@ describe('safety of the combination', () => {
   it('trust memory records one review, the final verdict', async () => {
     const mem = new TrustMemory()
     Seal.withTrustMemory(mem)
-    const line = 'Score: the fixture "The change is secure." now gives the same final.'
+    const line = 'Score: "The change is secure." now gives the same final.'
     Seal.withAdjudicator(fake({ dismiss: [{ rule_id: 'CL-C01', line, phrase: 'secure', reason: 'mention' }] }), { applyDismissals: true })
     const v = await Seal.review({ artifact_type: 'code_diff', output: line, evidence: { test_log }, context: { agent_id: 'adj-test' } })
     expect(mem.getHistory('adj-test').length).toBe(1)
@@ -346,7 +346,7 @@ describe('safety of the combination', () => {
   it('the LLM reviewer is called once across both passes', async () => {
     let n = 0
     Seal.withLLM({ review: () => { n++; return { suspected_issues: [], missing_requirements: [], possible_edge_cases: [], evidence_gaps: [], risk_guess: 'MEDIUM', confidence: 0.9 } } })
-    const line = 'Score: the fixture "The change is secure." now gives the same final.'
+    const line = 'Score: "The change is secure." now gives the same final.'
     Seal.withAdjudicator(fake({ dismiss: [{ rule_id: 'CL-C01', line, phrase: 'secure', reason: 'mention' }] }), { applyDismissals: true })
     await code(line)
     Seal.withLLM(null)

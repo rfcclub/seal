@@ -7,7 +7,7 @@
   },
   "flags": {
     "tp": 32,
-    "fp": 17,
+    "fp": 15,
     "fn": 0
   },
   "rules": {
@@ -38,7 +38,7 @@
     },
     "CL402": {
       "tp": 0,
-      "fp": 3,
+      "fp": 1,
       "fn": 0
     },
     "E003": {
@@ -67,7 +67,6 @@
       "verdict": "ESCALATE_TO_REVIEWER",
       "fp": [
         "AX503",
-        "CL402",
         "TW205"
       ],
       "fn": []
@@ -75,7 +74,6 @@
     "pr-028": {
       "verdict": "ESCALATE_TO_REVIEWER",
       "fp": [
-        "CL402",
         "TW205"
       ],
       "fn": []
