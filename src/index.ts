@@ -250,7 +250,8 @@ export const Seal = {
     // Issue #24: a self-improvement candidate is accepted only on a trusted held-out comparison.
     const experiment = await once('experiment', () => evaluateExperimentEvidence(input, options))
     // Issue #22: the Property review also says what happened to each contract, for the assurance report.
-    const property = await reviewPropertyEvidence(input, options)
+    // Asked once per review too: a second wording or adjudicator pass reuses the verifier's answer.
+    const property = await once('property', () => reviewPropertyEvidence(input, options))
 
     // Collect all detector findings
     const allDetectorFindings: SealIssue[] = [

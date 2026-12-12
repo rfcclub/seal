@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach } from 'bun:test'
 import { Seal } from '../../src/index.js'
+import { namedPhraseSpans } from '../../src/engine/named-phrases.js'
 
 const digest = 'a'.repeat(64)
 const contract = { id: 'no-lookahead-future-independence', priority: 'MUST', runs: 1000, contract_sha256: digest }
@@ -113,5 +114,18 @@ describe('mandatory Property evidence policy', () => {
     const raw = { ...input(), artifact_type: 'plan_review' as const, output: 'Implement the routine and run its tests.' }
     const result = await Seal.review(raw)
     expect(result.blocking_issues.some(i => i.rule_id?.startsWith('PMUST-'))).toBe(false)
+  })
+})
+
+// Review on #86: a review whose prose names a phrase runs the core twice (issue #59); the
+// Property verifier must still be asked once, so both passes rest on the same evidence.
+describe('Property verifier across wording passes', () => {
+  it('is called once when the output names a phrase', async () => {
+    let calls = 0
+    const raw = { ...input(), output: 'Routine returns consistent values. The phrase "fully tested" is an example CL-B01 flags.' }
+    const v = await Seal.review(raw, { propertyEvidenceVerifier: async () => { calls++; return [review()] } })
+    expect(namedPhraseSpans(raw.output).length).toBeGreaterThan(0)
+    expect(v.verdict).not.toBe('BLOCK')
+    expect(calls).toBe(1)
   })
 })
