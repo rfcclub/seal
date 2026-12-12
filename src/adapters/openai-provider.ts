@@ -14,6 +14,7 @@
  */
 import { LLMReviewerAdapter, LLMSignals, SealInput, PartialVerdict } from '../types.js'
 import { wrapUntrustedClaim, UNTRUSTED_CLAIM_PREAMBLE } from './sanitize-claim-input.js'
+import { postCompletion, readReviewerCompletion } from './reviewer-response.js'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -57,12 +58,6 @@ export function buildMessage(input: SealInput, partial: PartialVerdict): string 
   }
   parts.push(`=== PARTIAL VERDICT ===\ntrust_score: ${partial.trust_score}, risk: ${partial.risk_level}`)
   return parts.join('\n\n')
-}
-
-function extractJSON(raw: string): string {
-  const stripped = raw.replace(/<think>[\s\S]*?<\/think>/g, '').trim()
-  const m = stripped.match(/\{[\s\S]*\}/)
-  return m ? m[0] : stripped
 }
 
 function resolveEnvRef(value: string): string {
@@ -112,54 +107,26 @@ export class GenericOpenAIProvider implements LLMReviewerAdapter {
       ? baseUrl
       : `${baseUrl.replace(/\/$/, '')}/chat/completions`
 
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), timeoutMs)
-
-    let response: Response
-    try {
-      response = await fetch(endpoint, {
-        signal: controller.signal,
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': apiKey ? `Bearer ${apiKey}` : 'Bearer none',
-        },
-        body: JSON.stringify({
-          model,
-          messages: [
-            { role: 'system', content: SYSTEM_PROMPT },
-            { role: 'user',   content: buildMessage(input, partial) },
-          ],
-          response_format: { type: 'json_object' },
-          temperature: 0.1,
-          max_tokens: 1024,
-        }),
-      })
-    } finally {
-      clearTimeout(timer)
-    }
-
-    if (!response.ok) {
-      const body = await response.text().catch(() => '')
-      throw new Error(`[${model}] ${response.status}: ${body.slice(0, 200)}`)
-    }
-
-    const data = await response.json() as { choices: Array<{ message: { content: string } }> }
-    const raw = data.choices?.[0]?.message?.content ?? '{}'
-
-    let signals: Partial<LLMSignals>
-    try { signals = JSON.parse(extractJSON(raw)) }
-    catch { throw new Error(`[${model}] invalid JSON: ${raw.slice(0, 200)}`) }
-
-    const VALID_RISKS = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']
-    return {
-      suspected_issues:     Array.isArray(signals.suspected_issues)    ? signals.suspected_issues    : [],
-      missing_requirements: Array.isArray(signals.missing_requirements) ? signals.missing_requirements : [],
-      possible_edge_cases:  Array.isArray(signals.possible_edge_cases)  ? signals.possible_edge_cases  : [],
-      evidence_gaps:        Array.isArray(signals.evidence_gaps)        ? signals.evidence_gaps        : [],
-      risk_guess:           VALID_RISKS.includes(signals.risk_guess ?? '') ? signals.risk_guess as LLMSignals['risk_guess'] : 'MEDIUM',
-      confidence:           typeof signals.confidence === 'number' ? Math.max(0, Math.min(1, signals.confidence)) : 0.5,
-    }
+    // The review as the provider returned it; Seal validates it (review on #90). Failures throw
+    // LLMReviewerError, whose message holds no provider or model text.
+    const response = await postCompletion(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': apiKey ? `Bearer ${apiKey}` : 'Bearer none',
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: 'system', content: SYSTEM_PROMPT },
+          { role: 'user',   content: buildMessage(input, partial) },
+        ],
+        response_format: { type: 'json_object' },
+        temperature: 0.1,
+        max_tokens: 1024,
+      }),
+    }, timeoutMs)
+    return await readReviewerCompletion(response) as LLMSignals
   }
 }
 

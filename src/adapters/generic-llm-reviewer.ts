@@ -11,6 +11,8 @@
  */
 import { LLMReviewerAdapter, LLMSignals, SealInput, PartialVerdict } from '../types.js'
 import { wrapUntrustedClaim, UNTRUSTED_CLAIM_PREAMBLE } from './sanitize-claim-input.js'
+import { LLMReviewerError } from '../errors.js'
+import { postCompletion, readReviewerCompletion } from './reviewer-response.js'
 
 const SYSTEM_PROMPT = `You are Seal, a quality gate in an AI engineering workflow.
 
@@ -46,13 +48,6 @@ export function buildMessage(input: SealInput, partial: PartialVerdict): string 
   return parts.join('\n\n')
 }
 
-function extractJSON(raw: string): string {
-  // Strip <think>...</think> blocks (thinking models)
-  const stripped = raw.replace(/<think>[\s\S]*?<\/think>/g, '').trim()
-  const match = stripped.match(/\{[\s\S]*\}/)
-  return match ? match[0] : stripped
-}
-
 export interface GenericReviewerOptions {
   baseUrl: string          // required, e.g. https://host/v1 (/chat/completions is appended)
   model: string            // required
@@ -85,60 +80,31 @@ export class GenericLLMReviewer implements LLMReviewerAdapter {
     this.name = `${this.model} at ${host}`
   }
 
+  /**
+   * The review as the provider returned it; Seal validates it before using it (review on #90).
+   * Failures throw LLMReviewerError, whose message holds no provider or model text.
+   */
   async review(input: SealInput, partial: PartialVerdict): Promise<LLMSignals> {
-    if (this.apiKeyEnv && !this.apiKey) {
-      // A key variable was named but is empty: fail before any request, nothing is sent.
-      throw new Error(`LLM reviewer not called: ${this.apiKeyEnv} is not set`)
-    }
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs)
-
-    let response: Response
-    try {
-      response = await fetch(`${this.baseUrl}/chat/completions`, {
-        signal: controller.signal,
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(this.apiKey ? { 'Authorization': `Bearer ${this.apiKey}` } : {}),
-        },
-        body: JSON.stringify({
-          model: this.model,
-          messages: [
-            { role: 'system', content: SYSTEM_PROMPT },
-            { role: 'user',   content: buildMessage(input, partial) },
-          ],
-          response_format: { type: 'json_object' },
-          temperature: 0.1,
-          max_tokens: 1024,
-        }),
-      })
-    } finally {
-      clearTimeout(timer)
-    }
-
-    if (!response.ok) {
-      const body = await response.text().catch(() => '')
-      throw new Error(`LLM reviewer ${this.model} error ${response.status}: ${body.slice(0, 200)}`)
-    }
-
-    const data = await response.json() as { choices: Array<{ message: { content: string } }> }
-    const raw = data.choices?.[0]?.message?.content ?? '{}'
-    const jsonStr = extractJSON(raw)
-
-    let signals: Partial<LLMSignals>
-    try { signals = JSON.parse(jsonStr) }
-    catch { throw new Error(`LLM reviewer returned invalid JSON: ${raw.slice(0, 200)}`) }
-
-    const VALID_RISKS = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']
-    return {
-      suspected_issues:     Array.isArray(signals.suspected_issues)    ? signals.suspected_issues    : [],
-      missing_requirements: Array.isArray(signals.missing_requirements) ? signals.missing_requirements : [],
-      possible_edge_cases:  Array.isArray(signals.possible_edge_cases)  ? signals.possible_edge_cases  : [],
-      evidence_gaps:        Array.isArray(signals.evidence_gaps)        ? signals.evidence_gaps        : [],
-      risk_guess:           VALID_RISKS.includes(signals.risk_guess ?? '') ? signals.risk_guess as LLMSignals['risk_guess'] : 'MEDIUM',
-      confidence:           typeof signals.confidence === 'number' ? Math.max(0, Math.min(1, signals.confidence)) : 0.5,
-    }
+    // A key variable was named but is empty: fail before any request, nothing is sent.
+    if (this.apiKeyEnv && !this.apiKey) throw new LLMReviewerError('key_missing')
+    const response = await postCompletion(`${this.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(this.apiKey ? { 'Authorization': `Bearer ${this.apiKey}` } : {}),
+      },
+      body: JSON.stringify({
+        model: this.model,
+        messages: [
+          { role: 'system', content: SYSTEM_PROMPT },
+          { role: 'user',   content: buildMessage(input, partial) },
+        ],
+        response_format: { type: 'json_object' },
+        temperature: 0.1,
+        max_tokens: 1024,
+      }),
+    }, this.timeoutMs)
+    return await readReviewerCompletion(response) as LLMSignals
   }
 }
 

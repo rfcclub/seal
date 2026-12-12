@@ -30,7 +30,7 @@ it('no baseUrl or no model: construction throws, there is no default provider or
 it('named key variable that is unset: nothing is sent', async () => {
   const calls = stubFetch()
   delete process.env.MY_LLM_KEY
-  await expect(new GenericLLMReviewer({ baseUrl: 'http://h/v1', model: 'm', apiKeyEnv: 'MY_LLM_KEY' }).review(input, partial)).rejects.toThrow(/MY_LLM_KEY is not set/)
+  await expect(new GenericLLMReviewer({ baseUrl: 'http://h/v1', model: 'm', apiKeyEnv: 'MY_LLM_KEY' }).review(input, partial)).rejects.toMatchObject({ code: 'key_missing' })
   expect(calls.length).toBe(0)
 })
 

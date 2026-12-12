@@ -28,7 +28,7 @@ import { evaluateSemanticFindings, type SemanticOptions } from './semantic/oblig
 import { evaluateExperimentEvidence, type ExperimentEvidenceOptions } from './evolution/experiment.js'
 import { stripDiagnostics } from './diagnostics/diagnostics.js'
 import { buildAssurance, type LlmReviewStatus } from './assurance/assurance.js'
-import { decideL2Run, validateLLMSignals, applyL2Policy, l2RequiredIssue, type L2Policy, type L2ReviewReport } from './engine/l2-policy.js'
+import { decideL2Run, validateLLMSignals, applyL2Policy, l2RequiredIssue, reviewerFailure, type L2Failure, type L2Policy, type L2ReviewReport } from './engine/l2-policy.js'
 import { VERSION } from './version.js'
 
 /** Options from the calling application, separate from the reviewed input. */
@@ -384,17 +384,23 @@ export const Seal = {
         assumptions_detected,
       }
       let raw: unknown
-      let error: string | null = null
-      try {
-        const cache = internal.llmCache
-        if (cache?.done && cache.failed) throw new Error(cache.error ?? 'LLM reviewer failed in the first pass')
-        raw = cache?.done ? cache.signals : await llmAdapter!.review(input, partialVerdict)
-        if (cache) { cache.done = true; cache.signals = raw as LLMSignals }
-      } catch (e) {
-        error = e instanceof Error ? e.message : String(e)
-        if (internal.llmCache) { internal.llmCache.done = true; internal.llmCache.failed = true; internal.llmCache.error = error }
+      // Review on #90: only Seal's own words about a failure reach the verdict, never the
+      // provider's response body, the model's text or a custom adapter's message.
+      let failure: L2Failure | null = null
+      const cache = internal.llmCache
+      if (cache?.done && cache.failed) {
+        failure = cache.failure ?? { error: 'the LLM reviewer failed in the first pass', error_code: 'reviewer_error' }
+      } else {
+        try {
+          raw = cache?.done ? cache.signals : await llmAdapter!.review(input, partialVerdict)
+          if (cache) { cache.done = true; cache.signals = raw as LLMSignals }
+        } catch (e) {
+          failure = reviewerFailure(e)
+          if (cache) { cache.done = true; cache.failed = true; cache.failure = failure }
+        }
       }
-      const checked = error === null ? validateLLMSignals(raw) : null
+      const checked = failure === null ? validateLLMSignals(raw) : null
+      if (checked && !checked.ok) failure = { error: checked.error, error_code: 'invalid_response' }
       if (checked?.ok) {
         llmSignals = checked.signals as LLMSignals
         llmIssues = applyL2Policy(PolicyEngine.convertLLMSignals(llmSignals), l2Policy)
@@ -403,7 +409,10 @@ export const Seal = {
         if (checked.truncated) l2.truncated = true
       } else {
         l2.status = 'FAILED'
-        l2.error = (error ?? (checked && !checked.ok ? checked.error : 'unknown error')).slice(0, 300)
+        const f = failure ?? { error: 'unknown error', error_code: 'reviewer_error' }
+        l2.error = f.error.slice(0, 300)
+        l2.error_code = f.error_code
+        if (f.http_status !== undefined) l2.http_status = f.http_status
         if (l2Policy === 'optional') {
           verifiedFindings.push(makeIssue({
             type: 'OTHER', severity: 'LOW', layer: 'L2', source: 'core',
@@ -562,7 +571,7 @@ export { createReviewer, resolveReviewerOptions } from './adapters/generic-llm-r
 export { SpecCoverageValidator } from './detectors/spec-coverage-validator.js'
 export { checkTestPinsBehavior, breedMutations, DEFAULT_FAILURE_PATTERN, bunAssertionPreload, bunFailures } from './spec/mutation-probe.js'
 export type { AssertionEvidence, BunFailure } from './spec/mutation-probe.js'
-export { SealInputError } from './errors.js'
+export { SealInputError, LLMReviewerError, type LLMReviewerErrorCode } from './errors.js'
 export { FALSIFICATION_PROBES } from './detectors/falsification-detector.js'
 export type { FalsificationAdapter, FalsificationProbeResult, ProbeId } from './detectors/falsification-detector.js'
 export { evaluatePropertyEvidence, reviewPropertyEvidence } from './property/policy.js'

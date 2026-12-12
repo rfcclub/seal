@@ -20,7 +20,7 @@ Every option except `--json`, `--version`, `--help` and `--llm` takes a value, a
 
 ### `--llm` prints "LLM reviewer failed — L2 unreviewed" or a tip about the key
 
-The endpoint was unreachable, answered with an HTTP error or something that is not JSON, timed out, or the variable named by `--llm-key-env` is not set (in that case nothing was sent). The review itself is unaffected. Otherwise the request was sent, with no `Authorization` header unless you named a key variable: see [LLM overlay](llm-overlay.md#api-key-handling).
+The endpoint was unreachable, answered with an HTTP error, no completion or something that is not a complete review, timed out, or the variable named by `--llm-key-env` is not set (in that case nothing was sent). `l2_review.error_code` in `--json` output says which (`network`, `http_error` with `http_status`, `no_content`, `invalid_json`, `invalid_response`, `timeout`, `key_missing`). The provider's response body is never printed; check the endpoint's own logs for it. The review itself is unaffected. Otherwise the request was sent, with no `Authorization` header unless you named a key variable: see [LLM overlay](llm-overlay.md#api-key-handling).
 
 ### `--llm` makes no difference on `seal plan`
 

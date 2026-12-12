@@ -9,6 +9,7 @@ import { mkdtempSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { Seal } from '../../src/index.ts'
+import { LLMReviewerError } from '../../src/errors.ts'
 import { decideL2Run, validateLLMSignals, L2_MAX_ITEMS, L2_MAX_TEXT } from '../../src/engine/l2-policy.ts'
 import { createReviewer } from '../../src/adapters/generic-llm-reviewer.ts'
 import { parseArgs } from '../../src/cli.ts'
@@ -80,11 +81,12 @@ describe('the documented PASS with blocking_issues case (#23)', () => {
 
 describe('required review that does not complete', () => {
   it('a timeout is a non-PASS with the reason', async () => {
-    Seal.withLLM(adapterThrowing('LLM reviewer timed out after 30000 ms').adapter)
+    // A built-in reviewer reports a timeout as LLMReviewerError('timeout') (review on #90).
+    Seal.withLLM({ review: async () => { throw new LLMReviewerError('timeout') } })
     const v = await Seal.review(CLEAN, { l2Policy: 'required' })
     expect(v.verdict).toBe('ESCALATE_TO_REVIEWER')
-    expect(l2Of(v)).toMatchObject({ status: 'FAILED', policy: 'required' })
-    expect(l2Of(v).error).toContain('timed out')
+    expect(l2Of(v)).toMatchObject({ status: 'FAILED', policy: 'required', error_code: 'timeout' })
+    expect(l2Of(v).error).toContain('timeout')
     const req = v.blocking_issues.find(i => i.rule_id === 'L2REQ')!
     expect(req.evidence).toContain('did not complete')
   })
@@ -206,11 +208,17 @@ describe('validating and bounding reviewer output', () => {
     expect(r.truncated).toBe(true)
   })
 
-  it('treats missing lists as empty and missing confidence as absent', () => {
-    const r = validateLLMSignals({ missing_requirements: ['a'] })
+  // Review on #90: an empty object is not an empty review.
+  it('rejects a missing list, confidence or risk; an explicit empty review is valid', () => {
+    expect(validateLLMSignals({})).toMatchObject({ ok: false, error: expect.stringContaining('suspected_issues is missing') })
+    expect(validateLLMSignals({ ...NEUTRAL, missing_requirements: undefined })).toMatchObject({ ok: false, error: expect.stringContaining('missing_requirements is missing') })
+    const { confidence: _c, ...noConfidence } = NEUTRAL as any
+    expect(validateLLMSignals(noConfidence)).toMatchObject({ ok: false, error: expect.stringContaining('confidence is missing') })
+    const { risk_guess: _r, ...noRisk } = NEUTRAL as any
+    expect(validateLLMSignals(noRisk)).toMatchObject({ ok: false, error: expect.stringContaining('risk_guess is missing') })
+    const r = validateLLMSignals(NEUTRAL)
     if (!r.ok) throw new Error(r.error)
     expect(r.signals.suspected_issues).toEqual([])
-    expect(r.signals.confidence).toBeUndefined()
     expect(r.truncated).toBe(false)
   })
 
