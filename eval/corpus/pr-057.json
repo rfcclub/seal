@@ -1,0 +1,19 @@
+{
+  "id": "pr-057",
+  "source": {
+    "repo": "rfcclub/seal",
+    "pr": 57,
+    "url": "https://github.com/rfcclub/seal/pull/57",
+    "merge_commit": "2bd9cf802f605d63e20d786c0f43a42e882731e4",
+    "spec_issue": 4
+  },
+  "input": "../inputs/pr-057.json.gz",
+  "expected": {
+    "verdict": "PASS",
+    "flags": [
+      "SV101"
+    ],
+    "reason": "Feature: supervision checks (monitors, stop actuator) before high-risk runs. No bug-fix claim, no auth or credential code. SV101 only."
+  },
+  "labelled_by": "Claude, 2026-12-12. Claude also wrote this PR; spot-check the label."
+}

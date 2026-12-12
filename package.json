@@ -31,7 +31,8 @@
     "prepublishOnly": "tsc",
     "test": "bun test tests/ src/",
     "test:watch": "bun test --watch",
-    "review": "node dist/cli.js review"
+    "review": "node dist/cli.js review",
+    "eval": "bun eval/run.ts"
   },
   "devDependencies": {
     "@types/node": "^25.6.0",

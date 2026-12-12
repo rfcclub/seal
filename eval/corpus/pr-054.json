@@ -1,0 +1,20 @@
+{
+  "id": "pr-054",
+  "source": {
+    "repo": "rfcclub/seal",
+    "pr": 54,
+    "url": "https://github.com/rfcclub/seal/pull/54",
+    "merge_commit": "103dc8fccd55158b89996615b0fb6429d9906284",
+    "spec_issue": 3
+  },
+  "input": "../inputs/pr-054.json.gz",
+  "expected": {
+    "verdict": "ESCALATE_TO_REVIEWER",
+    "flags": [
+      "TW205",
+      "SV101"
+    ],
+    "reason": "src/execution/capabilities.ts tracks minted tokens, sessions and signed URLs and whether they were revoked after a rollback. That is credential and access handling, and the test log shows no denial test, so the auth flag and TW205 should fire. Seal misses it because the auth word list has no token, credential or revoke."
+  },
+  "labelled_by": "Claude, 2026-12-12. Claude also wrote this PR; spot-check the label."
+}

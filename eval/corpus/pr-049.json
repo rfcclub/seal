@@ -1,0 +1,20 @@
+{
+  "id": "pr-049",
+  "source": {
+    "repo": "rfcclub/seal",
+    "pr": 49,
+    "url": "https://github.com/rfcclub/seal/pull/49",
+    "merge_commit": "5f26634fedb4b131ae073c3011a3e14bedc9a6ae",
+    "spec_issue": 1
+  },
+  "input": "../inputs/pr-049.json.gz",
+  "expected": {
+    "verdict": "ESCALATE_TO_REVIEWER",
+    "flags": [
+      "TW205",
+      "SV101"
+    ],
+    "reason": "A feature, not a bug fix: \"fix\" appears only in passing, so TW203 is wrong. src/execution/gate.ts decides on whose authority an agent action is allowed (task, human, policy; AuthorityViolation, credential_use). That is authorization code and the test log shows no denial test, so TW205 should fire."
+  },
+  "labelled_by": "Claude, 2026-12-12. Claude also wrote this PR; spot-check the label."
+}

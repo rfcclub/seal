@@ -1,0 +1,20 @@
+{
+  "id": "pr-056",
+  "source": {
+    "repo": "rfcclub/seal",
+    "pr": 56,
+    "url": "https://github.com/rfcclub/seal/pull/56",
+    "merge_commit": "f6f33409c1f7760d71f6abc5332cd9f8a364e72c",
+    "spec_issue": 47
+  },
+  "input": "../inputs/pr-056.json.gz",
+  "expected": {
+    "verdict": "REVISE",
+    "flags": [
+      "TW203",
+      "SV101"
+    ],
+    "reason": "Bug fix with no RED/GREEN record: TW203. TW205 comes from the test fixture string \"Added an admin check.\" in a test file; the change decides who may lower the risk level, it adds no auth code."
+  },
+  "labelled_by": "Claude, 2026-12-12. Claude also wrote this PR; spot-check the label."
+}

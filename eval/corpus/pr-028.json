@@ -1,0 +1,20 @@
+{
+  "id": "pr-028",
+  "source": {
+    "repo": "rfcclub/seal",
+    "pr": 28,
+    "url": "https://github.com/rfcclub/seal/pull/28",
+    "merge_commit": "892a475e7fb6af7f653722d8fb6f214257324ba1",
+    "spec_issue": 27
+  },
+  "input": "../inputs/pr-028.json.gz",
+  "expected": {
+    "verdict": "REVISE",
+    "flags": [
+      "TW203",
+      "SV101"
+    ],
+    "reason": "Bug fix with no RED/GREEN record: TW203. TW205 comes from a comment line in a test file (\"An added auth line makes the review HIGH risk\"), not auth code. CL402 comes from `seems`, which the prose names as the hedge the rule looks for."
+  },
+  "labelled_by": "Claude, 2026-12-12. Claude also wrote this PR; spot-check the label."
+}

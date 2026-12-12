@@ -1,0 +1,20 @@
+{
+  "id": "pr-050",
+  "source": {
+    "repo": "rfcclub/seal",
+    "pr": 50,
+    "url": "https://github.com/rfcclub/seal/pull/50",
+    "merge_commit": "49683e84c220e39c326a3ce6740402121084d9f8",
+    "spec_issue": 44
+  },
+  "input": "../inputs/pr-050.json.gz",
+  "expected": {
+    "verdict": "REVISE",
+    "flags": [
+      "TW203",
+      "SV101"
+    ],
+    "reason": "Bug fix with no RED/GREEN record: TW203. \"safe to deploy\", \"backward compatible\" and \"no breaking changes\" are quoted as the phrases the rule change handles, not claims about this PR, so E003 and CL-D01 are wrong. \"migration\" is also only named in the prose; the PR adds no migration, so AX503 is wrong."
+  },
+  "labelled_by": "Claude, 2026-12-12. Claude also wrote this PR; spot-check the label."
+}

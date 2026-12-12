@@ -1,0 +1,17 @@
+{
+  "id": "pr-034",
+  "source": {
+    "repo": "rfcclub/seal",
+    "pr": 34,
+    "url": "https://github.com/rfcclub/seal/pull/34",
+    "merge_commit": "c829ee802c56a084d4baf9985142d9ade107716f",
+    "spec_issue": 9
+  },
+  "input": "../inputs/pr-034.json.gz",
+  "expected": {
+    "verdict": "PASS",
+    "flags": [],
+    "reason": "Test-script and lockfile change with a passing suite. Not a bug-fix claim, no risky code. Nothing should fire."
+  },
+  "labelled_by": "Claude, 2026-12-12. Claude also wrote this PR; spot-check the label."
+}

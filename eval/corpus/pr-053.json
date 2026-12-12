@@ -1,0 +1,19 @@
+{
+  "id": "pr-053",
+  "source": {
+    "repo": "rfcclub/seal",
+    "pr": 53,
+    "url": "https://github.com/rfcclub/seal/pull/53",
+    "merge_commit": "04c5e8d68ba8e8fe5c9f400ccf49d090e29baf1a",
+    "spec_issue": 46
+  },
+  "input": "../inputs/pr-053.json.gz",
+  "expected": {
+    "verdict": "PASS",
+    "flags": [
+      "SV101"
+    ],
+    "reason": "Feature that registers an optional falsification adapter; no bug-fix claim and no auth or destructive code. SV101 only, since a counts-only log cannot bind criteria to tests."
+  },
+  "labelled_by": "Claude, 2026-12-12. Claude also wrote this PR; spot-check the label."
+}

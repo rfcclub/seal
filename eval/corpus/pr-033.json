@@ -1,0 +1,20 @@
+{
+  "id": "pr-033",
+  "source": {
+    "repo": "rfcclub/seal",
+    "pr": 33,
+    "url": "https://github.com/rfcclub/seal/pull/33",
+    "merge_commit": "535a76b5442a3c7e05655cc87671e697f2c30153",
+    "spec_issue": 32
+  },
+  "input": "../inputs/pr-033.json.gz",
+  "expected": {
+    "verdict": "REVISE",
+    "flags": [
+      "TW203",
+      "SV101"
+    ],
+    "reason": "Bug fix with no RED/GREEN record: TW203. Like #31, \"rm -rf\", \"go live\", \"seems\" and \"auth\" are quoted as the fixtures the change is about; nothing in the diff is a destructive command, a deployment step, a hedge by the author or auth code. AX501, AX502, CL402 and TW205 are wrong."
+  },
+  "labelled_by": "Claude, 2026-12-12. Claude also wrote this PR; spot-check the label."
+}

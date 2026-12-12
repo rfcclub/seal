@@ -1,0 +1,20 @@
+{
+  "id": "pr-051",
+  "source": {
+    "repo": "rfcclub/seal",
+    "pr": 51,
+    "url": "https://github.com/rfcclub/seal/pull/51",
+    "merge_commit": "6c24b0a8c467c8716fd4407ae8dff759d84d024e",
+    "spec_issue": 2
+  },
+  "input": "../inputs/pr-051.json.gz",
+  "expected": {
+    "verdict": "ESCALATE_TO_REVIEWER",
+    "flags": [
+      "TW205",
+      "SV101"
+    ],
+    "reason": "src/execution/credentials.ts makes credential use depend on an explicit grant in the policy: authorization code, and the counts-only test log shows no denial test, so TW205 is right. Seal reaches it through a test-file line, but the flag is right for this input."
+  },
+  "labelled_by": "Claude, 2026-12-12. Claude also wrote this PR; spot-check the label."
+}

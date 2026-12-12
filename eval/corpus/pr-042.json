@@ -1,0 +1,20 @@
+{
+  "id": "pr-042",
+  "source": {
+    "repo": "rfcclub/seal",
+    "pr": 42,
+    "url": "https://github.com/rfcclub/seal/pull/42",
+    "merge_commit": "5008eb381f2d5fec9904cb0e673365c10340d281",
+    "spec_issue": 39
+  },
+  "input": "../inputs/pr-042.json.gz",
+  "expected": {
+    "verdict": "REVISE",
+    "flags": [
+      "TW203",
+      "SV101"
+    ],
+    "reason": "CLI bug fix with no RED/GREEN record (TW203); counts-only log cannot bind the issue's criteria to tests (SV101)."
+  },
+  "labelled_by": "Claude, 2026-12-12. Claude also wrote this PR; spot-check the label."
+}

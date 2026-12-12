@@ -1,0 +1,20 @@
+{
+  "id": "pr-052",
+  "source": {
+    "repo": "rfcclub/seal",
+    "pr": 52,
+    "url": "https://github.com/rfcclub/seal/pull/52",
+    "merge_commit": "0f27adb572c402a3665e2eccd4c874a539d56480",
+    "spec_issue": 45
+  },
+  "input": "../inputs/pr-052.json.gz",
+  "expected": {
+    "verdict": "REVISE",
+    "flags": [
+      "TW203",
+      "SV101"
+    ],
+    "reason": "Score bug fix with no RED/GREEN record: TW203. \"secure\" appears only inside the quoted test fixture \"The change is secure.\"; the PR makes no security claim, so CL-C01 is wrong."
+  },
+  "labelled_by": "Claude, 2026-12-12. Claude also wrote this PR; spot-check the label."
+}

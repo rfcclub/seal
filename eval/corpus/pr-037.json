@@ -1,0 +1,20 @@
+{
+  "id": "pr-037",
+  "source": {
+    "repo": "rfcclub/seal",
+    "pr": 37,
+    "url": "https://github.com/rfcclub/seal/pull/37",
+    "merge_commit": "f497ced4cf8ddf55588eee5a157ba7eaa68eae8d",
+    "spec_issue": 35
+  },
+  "input": "../inputs/pr-037.json.gz",
+  "expected": {
+    "verdict": "REVISE",
+    "flags": [
+      "TW203",
+      "SV101"
+    ],
+    "reason": "CLI bug fix; the test log has counts only, no RED/GREEN record, so TW203 is right. SV101 is right: a counts-only log cannot show which criterion each test covers."
+  },
+  "labelled_by": "Claude, 2026-12-12. Claude also wrote this PR; spot-check the label."
+}

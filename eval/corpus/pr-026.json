@@ -1,0 +1,20 @@
+{
+  "id": "pr-026",
+  "source": {
+    "repo": "rfcclub/seal",
+    "pr": 26,
+    "url": "https://github.com/rfcclub/seal/pull/26",
+    "merge_commit": "6637ce59873fc199eee82c49823696337d4b853b",
+    "spec_issue": 19
+  },
+  "input": "../inputs/pr-026.json.gz",
+  "expected": {
+    "verdict": "REVISE",
+    "flags": [
+      "TW203",
+      "SV101"
+    ],
+    "reason": "Bug fix with no RED/GREEN record in the test log, so TW203 is right. The diff changes how the risk classifier reads the word \"authorization\" in docs; it touches no access control, so TW205 is wrong. The hedge and \"migration\" behind CL402 and AX503 appear only as words the prose names, not as the author hedging or a migration in the diff."
+  },
+  "labelled_by": "Claude, 2026-12-12. Claude also wrote this PR; spot-check the label."
+}

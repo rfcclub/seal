@@ -1,0 +1,20 @@
+{
+  "id": "pr-031",
+  "source": {
+    "repo": "rfcclub/seal",
+    "pr": 31,
+    "url": "https://github.com/rfcclub/seal/pull/31",
+    "merge_commit": "538f6517701c66816fb73dde716fec75a0f1b778",
+    "spec_issue": 30
+  },
+  "input": "../inputs/pr-031.json.gz",
+  "expected": {
+    "verdict": "REVISE",
+    "flags": [
+      "TW203",
+      "SV101"
+    ],
+    "reason": "Bug fix with no RED/GREEN record: TW203. `rm -rf`, `go live` and `auth` appear only as quoted examples in the prose and as test fixtures; the change runs no destructive command, recommends no deployment and touches no auth code, so AX501, AX502 and TW205 are wrong and BLOCK is far too strict."
+  },
+  "labelled_by": "Claude, 2026-12-12. Claude also wrote this PR; spot-check the label."
+}
