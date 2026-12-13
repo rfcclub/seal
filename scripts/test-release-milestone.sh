@@ -133,17 +133,18 @@ grep -qx release=false "$ROOT/out7b" || die "guards: non-version milestone is sk
 if SHA=master check "$ROOT/out7" >/dev/null 2>&1; then die "guards: SHA must be a full hash"; fi
 ok "refuses off-branch commits, open milestones, mismatched versions and short SHAs"
 
-# 8. GitHub detached a release from its tag (tag_name "untagged-..."): a draft is resumed,
-# not duplicated, and a published one is reattached instead of skipped.
+# 8. GitHub detached a release from its tag (tag_name "untagged-..."): a draft whose notes
+# name the commit is resumed, not duplicated, and a published one is reattached once its
+# assets match the packed files.
 setup untagged
 git push -q origin "$A:refs/tags/v1.2.3-beta.1"
-set_state 's["releases"]=[{"id":5,"tag_name":"untagged-5","name":"v1.2.3-beta.1","body":"","draft":True,"prerelease":True,"assets":[]}]'
+set_state 's["releases"]=[{"id":5,"tag_name":"untagged-5","name":"v1.2.3-beta.1","body":"Milestone\r\n\r\nCommit: '"$A"'\r\n","draft":True,"prerelease":True,"assets":[]}]'
 check "$ROOT/out8" >/dev/null
 grep -qx release=true "$ROOT/out8" || die "untagged: a detached draft should be resumed"
 publish >/dev/null
 [ "$(state 'len(s["releases"])')" = 1 ] || die "untagged: no second release"
 [ "$(state '(s["releases"][0]["draft"], s["releases"][0]["tag_name"])')" = "(False, 'v1.2.3-beta.1')" ] || die "untagged: draft published with its tag"
-set_state 's["releases"][0]["tag_name"]="untagged-5"'
+set_state 's["releases"][0]["tag_name"]="untagged-5"; s["releases"][0]["body"]="Commit: '"$A"'"'
 check "$ROOT/out8b" >/dev/null
 grep -qx release=true "$ROOT/out8b" || die "untagged: a published release without its tag is not done"
 publish >/dev/null
@@ -152,5 +153,29 @@ publish >/dev/null
 check "$ROOT/out8c" >/dev/null
 grep -qx release=false "$ROOT/out8c" || die "untagged: nothing left to do once reattached"
 ok "resumes or reattaches a release GitHub detached from its tag"
+
+# 9. a published, detached release whose assets are missing or differ is not reattached.
+setup untagged-assets
+git push -q origin "$A:refs/tags/v1.2.3-beta.1"
+set_state 's["releases"]=[{"id":5,"tag_name":"untagged-5","name":"v1.2.3-beta.1","body":"Commit: '"$A"'","draft":False,"prerelease":True,"assets":[{"id":6,"name":"pkg-1.2.3-beta.1.tgz","data":"6f74686572"}]}]'
+if publish >/dev/null 2>&1; then die "untagged-assets: missing asset should stop"; fi
+set_state 's["releases"][0]["assets"].append({"id":7,"name":"pkg-1.2.3-beta.1.tgz.sha256","data":open("'"$ASSETS"'/pkg-1.2.3-beta.1.tgz.sha256","rb").read().hex()})'
+if publish >/dev/null 2>&1; then die "untagged-assets: a different tarball should stop"; fi
+[ "$(state 's["releases"][0]["tag_name"]')" = untagged-5 ] || die "untagged-assets: release left as it was"
+[ "$(state '[a["data"] for a in s["releases"][0]["assets"] if a["id"]==6][0]')" = 6f74686572 ] || die "untagged-assets: published assets are not replaced"
+ok "does not reattach a detached release whose assets are missing or differ"
+
+# 10. detached releases that cannot be told apart, or tied to this commit, stop the run.
+setup untagged-ambiguous
+git push -q origin "$A:refs/tags/v1.2.3-beta.1"
+set_state 's["releases"]=[{"id":5,"tag_name":"untagged-5","name":"v1.2.3-beta.1","body":"Commit: '"$A"'","draft":True,"prerelease":True,"assets":[]},{"id":6,"tag_name":"untagged-6","name":"v1.2.3-beta.1","body":"Commit: '"$A"'","draft":True,"prerelease":True,"assets":[]}]'
+if check "$ROOT/out10" >/dev/null 2>&1; then die "untagged-ambiguous: two candidates should stop the check"; fi
+if publish >/dev/null 2>&1; then die "untagged-ambiguous: two candidates should stop publish"; fi
+set_state 's["releases"]=[{"id":5,"tag_name":"untagged-5","name":"v1.2.3-beta.1","body":"Commit: '"$B"'","draft":True,"prerelease":True,"assets":[]}]'
+if publish >/dev/null 2>&1; then die "untagged-ambiguous: notes for another commit should stop"; fi
+set_state 's["releases"][0]["body"]="hand-made"'
+if publish >/dev/null 2>&1; then die "untagged-ambiguous: notes without a commit should stop"; fi
+[ "$(state '[(r["draft"], r["tag_name"]) for r in s["releases"]]')" = "[(True, 'untagged-5')]" ] || die "untagged-ambiguous: nothing changed"
+ok "stops when a detached release is ambiguous or not tied to this commit"
 
 echo "$pass tests passed"
