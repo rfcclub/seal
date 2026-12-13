@@ -37,9 +37,13 @@ remote_tag_commit() {
   git ls-remote --tags origin "refs/tags/$1" "refs/tags/$1^{}" | awk '{print $1}' | tail -n 1
 }
 
-# The release for a tag, drafts included, or null.
+# The release for a tag, drafts included, or null. GitHub can leave a release made for
+# the tag with an "untagged-..." tag_name (an update that leaves tag_name out does this
+# to a draft), so a release named after the tag with such a tag_name counts too.
 find_release() {
-  list "repos/$REPO/releases?per_page=100" | jq --arg t "$1" 'map(select(.tag_name == $t)) | first'
+  list "repos/$REPO/releases?per_page=100" | jq --arg t "$1" '
+    map(select(.tag_name == $t or (.name == $t and (.tag_name | startswith("untagged-")))))
+    | sort_by(.tag_name != $t) | first'
 }
 
 cmd_check() {
@@ -67,7 +71,7 @@ cmd_check() {
     err "Tag $title already exists at $tag_commit, not $SHA. Nothing is released."
   fi
   rel=$(find_release "$title")
-  if [ "$rel" != "null" ] && [ "$(jq -r .draft <<<"$rel")" = "false" ]; then
+  if [ "$rel" != "null" ] && [ "$(jq -r .draft <<<"$rel")" = "false" ] && [ "$(jq -r .tag_name <<<"$rel")" = "$title" ]; then
     [ "$tag_commit" = "$SHA" ] || err "Release $title is published but its tag does not point to $SHA."
     notice "Release $title is already published at $SHA. Nothing to do."
     out release=false
@@ -123,11 +127,20 @@ cmd_publish() {
     rel=$(gh api -X POST "repos/$REPO/releases" -f tag_name="$TAG" -f name="$TAG" \
       -F body=@"$NOTES_FILE" -F draft=true -F prerelease="$prerelease")
   elif [ "$(jq -r .draft <<<"$rel")" = "false" ]; then
+    id=$(jq -r .id <<<"$rel")
+    if [ "$(jq -r .tag_name <<<"$rel")" != "$TAG" ]; then
+      gh api -X PATCH "repos/$REPO/releases/$id" -f tag_name="$TAG" >/dev/null
+      final=$(gh api "repos/$REPO/releases/$id")
+      [ "$(jq -r .tag_name <<<"$final")" = "$TAG" ] || err "Release $TAG has the wrong tag."
+      notice "Release $TAG was published without its tag; it is now attached to $TAG."
+      return 0
+    fi
     notice "Release $TAG is already published. Nothing to do."
     return 0
   fi
   id=$(jq -r .id <<<"$rel")
-  gh api -X PATCH "repos/$REPO/releases/$id" -F body=@"$NOTES_FILE" -F prerelease="$prerelease" >/dev/null
+  # Every update names the tag: an update without tag_name can detach a draft from it.
+  gh api -X PATCH "repos/$REPO/releases/$id" -f tag_name="$TAG" -F body=@"$NOTES_FILE" -F prerelease="$prerelease" >/dev/null
 
   if [ -n "$assets_dir" ]; then
     for f in "$assets_dir"/*; do
@@ -148,7 +161,7 @@ cmd_publish() {
     done
   fi
 
-  gh api -X PATCH "repos/$REPO/releases/$id" -F draft=false >/dev/null
+  gh api -X PATCH "repos/$REPO/releases/$id" -f tag_name="$TAG" -F draft=false >/dev/null
   final=$(gh api "repos/$REPO/releases/$id")
   [ "$(jq -r .draft <<<"$final")" = "false" ] || err "Release $TAG is still a draft."
   [ "$(jq -r .tag_name <<<"$final")" = "$TAG" ] || err "Release $TAG has the wrong tag."

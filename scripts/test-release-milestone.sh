@@ -56,6 +56,7 @@ grep -qx release=true "$ROOT/out1" || die "pin: check should release"
 publish >/dev/null
 [ "$(tag_at)" = "$A" ] || die "pin: tag should point to A, not master ($B)"
 [ "$(state 'len(s["releases"])')" = 1 ] && [ "$(state 's["releases"][0]["draft"]')" = False ] || die "pin: one published release"
+[ "$(state 's["releases"][0]["tag_name"]')" = v1.2.3-beta.1 ] || die "pin: release keeps its tag through every update"
 ok "tags the commit the milestone decided on, not a later master"
 
 # 2. release creation fails after the tag was pushed: a rerun resumes and publishes once.
@@ -131,5 +132,25 @@ check "$ROOT/out7b" >/dev/null
 grep -qx release=false "$ROOT/out7b" || die "guards: non-version milestone is skipped"
 if SHA=master check "$ROOT/out7" >/dev/null 2>&1; then die "guards: SHA must be a full hash"; fi
 ok "refuses off-branch commits, open milestones, mismatched versions and short SHAs"
+
+# 8. GitHub detached a release from its tag (tag_name "untagged-..."): a draft is resumed,
+# not duplicated, and a published one is reattached instead of skipped.
+setup untagged
+git push -q origin "$A:refs/tags/v1.2.3-beta.1"
+set_state 's["releases"]=[{"id":5,"tag_name":"untagged-5","name":"v1.2.3-beta.1","body":"","draft":True,"prerelease":True,"assets":[]}]'
+check "$ROOT/out8" >/dev/null
+grep -qx release=true "$ROOT/out8" || die "untagged: a detached draft should be resumed"
+publish >/dev/null
+[ "$(state 'len(s["releases"])')" = 1 ] || die "untagged: no second release"
+[ "$(state '(s["releases"][0]["draft"], s["releases"][0]["tag_name"])')" = "(False, 'v1.2.3-beta.1')" ] || die "untagged: draft published with its tag"
+set_state 's["releases"][0]["tag_name"]="untagged-5"'
+check "$ROOT/out8b" >/dev/null
+grep -qx release=true "$ROOT/out8b" || die "untagged: a published release without its tag is not done"
+publish >/dev/null
+[ "$(state 'len(s["releases"])')" = 1 ] || die "untagged: still one release"
+[ "$(state 's["releases"][0]["tag_name"]')" = v1.2.3-beta.1 ] || die "untagged: published release reattached to its tag"
+check "$ROOT/out8c" >/dev/null
+grep -qx release=false "$ROOT/out8c" || die "untagged: nothing left to do once reattached"
+ok "resumes or reattaches a release GitHub detached from its tag"
 
 echo "$pass tests passed"

@@ -119,6 +119,9 @@ def main(argv):
     if m:
         rel = next((r for r in s["releases"] if r["id"] == int(m[1])), None) or fail("HTTP 404")
         if method == "PATCH":
+            # Like GitHub: an update to a draft that leaves tag_name out detaches it.
+            if rel["draft"] and "tag_name" not in fields:
+                rel["tag_name"] = "untagged-%x" % rel["id"]
             rel.update(fields); save(s)
         print(json.dumps({k: v for k, v in rel.items() if k != "assets"})); return
     m = re.fullmatch(r"repos/[^/]+/[^/]+/releases/(\d+)/assets", path)
