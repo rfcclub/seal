@@ -19,3 +19,5 @@ jobs:
       - run: npm run build
       - run: bun run test
       - run: npm pack --dry-run
+      # The milestone release steps (scripts/release-milestone.sh) against a fake GitHub API.
+      - run: bash scripts/test-release-milestone.sh
