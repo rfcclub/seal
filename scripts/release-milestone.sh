@@ -37,9 +37,23 @@ remote_tag_commit() {
   git ls-remote --tags origin "refs/tags/$1" "refs/tags/$1^{}" | awk '{print $1}' | tail -n 1
 }
 
-# The release for a tag, drafts included, or null.
+# The release for a tag, drafts included, or null. GitHub can detach a release from its tag
+# (an update that leaves tag_name out does this to a draft) and give it an "untagged-..."
+# tag_name. Such a release counts only if it is named after the tag and its notes name
+# $SHA, as this script writes them; more than one such release, or one named after the
+# tag whose notes do not name $SHA, stops the release for a maintainer to sort out.
 find_release() {
-  list "repos/$REPO/releases?per_page=100" | jq --arg t "$1" 'map(select(.tag_name == $t)) | first'
+  local all exact detached n
+  all=$(list "repos/$REPO/releases?per_page=100")
+  exact=$(jq --arg t "$1" 'map(select(.tag_name == $t)) | first' <<<"$all")
+  if [ "$exact" != "null" ]; then echo "$exact"; return 0; fi
+  detached=$(jq --arg t "$1" 'map(select(.name == $t and (.tag_name | startswith("untagged-"))))' <<<"$all")
+  n=$(jq length <<<"$detached")
+  [ "$n" -le 1 ] || err "$n releases named $1 are detached from any tag. Keep the right one, delete the others, then rerun."
+  if [ "$n" = 1 ] && ! jq -e --arg c "Commit: $SHA" '.[0].body // "" | split("\n") | map(rtrimstr("\r")) | index($c)' <<<"$detached" >/dev/null; then
+    err "Release $1 ($(jq -r '.[0].id' <<<"$detached")) is detached from its tag and its notes do not name $SHA, so it cannot be confirmed as this release. Check it by hand."
+  fi
+  jq 'first' <<<"$detached"
 }
 
 cmd_check() {
@@ -67,7 +81,7 @@ cmd_check() {
     err "Tag $title already exists at $tag_commit, not $SHA. Nothing is released."
   fi
   rel=$(find_release "$title")
-  if [ "$rel" != "null" ] && [ "$(jq -r .draft <<<"$rel")" = "false" ]; then
+  if [ "$rel" != "null" ] && [ "$(jq -r .draft <<<"$rel")" = "false" ] && [ "$(jq -r .tag_name <<<"$rel")" = "$title" ]; then
     [ "$tag_commit" = "$SHA" ] || err "Release $title is published but its tag does not point to $SHA."
     notice "Release $title is already published at $SHA. Nothing to do."
     out release=false
@@ -110,7 +124,7 @@ sha_of() { sha256sum "$1" | awk '{print $1}'; }
 cmd_publish() {
   : "${TAG:?}" "${NOTES_FILE:?}"
   local prerelease=${PRERELEASE:-false} assets_dir=${ASSETS_DIR:-}
-  local tag_commit rel id assets f name aid got final
+  local tag_commit rel id draft assets f name aid got final
   tag_commit=$(remote_tag_commit "$TAG")
   if [ -z "$tag_commit" ]; then
     git push origin "$SHA:refs/tags/$TAG"
@@ -122,22 +136,31 @@ cmd_publish() {
   if [ "$rel" = "null" ]; then
     rel=$(gh api -X POST "repos/$REPO/releases" -f tag_name="$TAG" -f name="$TAG" \
       -F body=@"$NOTES_FILE" -F draft=true -F prerelease="$prerelease")
-  elif [ "$(jq -r .draft <<<"$rel")" = "false" ]; then
+  elif [ "$(jq -r .draft <<<"$rel")" = "false" ] && [ "$(jq -r .tag_name <<<"$rel")" = "$TAG" ]; then
     notice "Release $TAG is already published. Nothing to do."
     return 0
   fi
   id=$(jq -r .id <<<"$rel")
-  gh api -X PATCH "repos/$REPO/releases/$id" -F body=@"$NOTES_FILE" -F prerelease="$prerelease" >/dev/null
+  draft=$(jq -r .draft <<<"$rel")
+
+  # A draft is filled and its assets uploaded. A release that was published but detached
+  # from its tag keeps what it has: its assets are only checked below.
+  if [ "$draft" = "true" ]; then
+    # Every update names the tag: an update without tag_name can detach a draft from it.
+    gh api -X PATCH "repos/$REPO/releases/$id" -f tag_name="$TAG" -F body=@"$NOTES_FILE" -F prerelease="$prerelease" >/dev/null
+    if [ -n "$assets_dir" ]; then
+      for f in "$assets_dir"/*; do
+        name=$(basename "$f")
+        assets=$(gh api "repos/$REPO/releases/$id/assets?per_page=100")
+        aid=$(jq -r --arg n "$name" '.[] | select(.name == $n) | .id' <<<"$assets")
+        if [ -n "$aid" ]; then gh api -X DELETE "repos/$REPO/releases/assets/$aid" >/dev/null; fi
+        gh api -X POST "https://uploads.github.com/repos/$REPO/releases/$id/assets?name=$name" \
+          -H "Content-Type: application/octet-stream" --input "$f" >/dev/null
+      done
+    fi
+  fi
 
   if [ -n "$assets_dir" ]; then
-    for f in "$assets_dir"/*; do
-      name=$(basename "$f")
-      assets=$(gh api "repos/$REPO/releases/$id/assets?per_page=100")
-      aid=$(jq -r --arg n "$name" '.[] | select(.name == $n) | .id' <<<"$assets")
-      if [ -n "$aid" ]; then gh api -X DELETE "repos/$REPO/releases/assets/$aid" >/dev/null; fi
-      gh api -X POST "https://uploads.github.com/repos/$REPO/releases/$id/assets?name=$name" \
-        -H "Content-Type: application/octet-stream" --input "$f" >/dev/null
-    done
     assets=$(gh api "repos/$REPO/releases/$id/assets?per_page=100")
     for f in "$assets_dir"/*; do
       name=$(basename "$f")
@@ -148,7 +171,12 @@ cmd_publish() {
     done
   fi
 
-  gh api -X PATCH "repos/$REPO/releases/$id" -F draft=false >/dev/null
+  if [ "$draft" = "true" ]; then
+    gh api -X PATCH "repos/$REPO/releases/$id" -f tag_name="$TAG" -F draft=false >/dev/null
+  else
+    gh api -X PATCH "repos/$REPO/releases/$id" -f tag_name="$TAG" >/dev/null
+    notice "Release $TAG was published detached from its tag; its assets match, so it is now attached to $TAG."
+  fi
   final=$(gh api "repos/$REPO/releases/$id")
   [ "$(jq -r .draft <<<"$final")" = "false" ] || err "Release $TAG is still a draft."
   [ "$(jq -r .tag_name <<<"$final")" = "$TAG" ] || err "Release $TAG has the wrong tag."
