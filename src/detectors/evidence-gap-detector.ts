@@ -44,11 +44,12 @@ const RISK_ORDER = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']
 
 const PLACEHOLDER_LOG_PATTERN = /^(?:n\/a|na|none|null|nil|todo|tbd|placeholder|pending|skipped|-+|\.+)$/i
 const ZERO_TEST_EXECUTION_PATTERN = /\b(?:0\s+tests?\s+ran|ran\s+0\s+tests?|no\s+tests?\s+(?:found|run|executed|matched)|collected\s+0\s+items|0\s+passing|(?<!\d)0\s+pass(?:ed)?|0\s+(?:tests?|specs?|examples?|assertions?|scenarios?|cases?)\s+pass(?:ed)?|pass(?:ed)?\s*[:=]\s*0)\b|^\s*1\.\.0(?:\s|#|$)|^\s*#\s*pass\s+0\b/im
-const TEST_LOG_FAILURE_PATTERN = /\b(?:command\s+not\s+found|exit\s+(?:code\s+)?[1-9]\d*|ERR!|[1-9]\d*\s+fail(?:ed|ures?|ing)?|fail(?:ed|ures?)?\s*[:=]\s*[1-9]\d*|Tests?:\s+[^\n]*[1-9]\d*\s+failed)\b|^\s*(?:not\s+ok\b|(?:#\s*)?fail(?:ed)?\s+[1-9]\d*\b|\(fail\)|---\s*FAIL\b|FAIL[:\s]|✗\s|×\s|FAILED\b)/im
+const TEST_LOG_FAILURE_PATTERN = /\b(?:command\s+not\s+found|exit\s+(?:code\s+)?[1-9]\d*|ERR!|[1-9]\d*\s+(?:fail(?:ed|ures?|ing)?|errors?)|(?:fail(?:ed|ures?)?|errors?)\s*[:=]\s*[1-9]\d*|Tests?:\s+[^\n]*[1-9]\d*\s+failed)\b|^\s*(?:not\s+ok\b|(?:#\s*)?fail(?:ed)?\s+[1-9]\d*\b|\(fail\)|---\s*FAIL\b|FAIL[:\s]|✗\s|×\s|FAILED\b|=+\s*ERRORS\s*=+)/im
 const PASSING_TEST_CASE_TITLE_LINE = /^\s*(?:✓|✔|\(pass\)|PASS\s+(?=\S)|ok\s+[1-9]\d*\s+-(?![^\n]*#\s*(?:SKIP|TODO)\b)).*$/gm
 const TAP_LINE_MARKER = /^\s*(?:1\.\.\d+|(?:not\s+)?ok\s+[1-9]\d*\b)/m
-const POSITIVE_TEST_EXECUTION_PATTERN = /\b(?:[1-9]\d*\s+pass(?:ed|ing)?|[1-9]\d*\s+(?:tests?|samples?|specs?|assertions?|examples?|checks?|cases?|scenarios?|suites?|files?)\s+(?:pass(?:ed|ing)?|ran|succeeded|complete(?:d)?|ok)|[1-9]\d*\s+examples?,\s*0\s+failures?|Tests\s+run:\s*[1-9]\d*,\s*Failures:\s*0,\s*Errors:\s*0|Passed!\s*-\s*Failed:\s*0,\s*Passed:\s*[1-9]\d*|(?:pass(?:ed)?|succeeded|ran)\s+[1-9]\d*\s+(?:tests?|samples?|cases?|examples?)|Tests:\s+[1-9]\d*\s+passed|Test\s+Files\s+[1-9]\d*\s+passed|all\s+(?:\d+\s+)?tests?\s+pass(?:ed)?|tests?\s+pass(?:ed)?)\b|^\s*(?:✓|✔|PASS\b|\(pass\)|#\s*pass\s+[1-9]\d*\b|ok\s+\S+(?:\s+[\d.]+m?s|\s+\(cached\))|ok\s+[1-9]\d*\b(?![^\n]*#\s*(?:SKIP|TODO)\b))/im
-const ZERO_FAIL_OK_PATTERN = /\b(?:0\s+fail(?:ed|ures?|ing)?|fail(?:ed|ures?)?\s*[:=]\s*0)\b/gi
+const MAVEN_SUMMARY_RE = /\bTests\s+run:\s*(\d+),\s*Failures:\s*(\d+),\s*Errors:\s*(\d+)(?:,\s*Skipped:\s*(\d+))?\b/gi
+const POSITIVE_TEST_EXECUTION_PATTERN = /\b(?:[1-9]\d*\s+pass(?:ed|ing)?|[1-9]\d*\s+(?:tests?|samples?|specs?|assertions?|examples?|checks?|cases?|scenarios?|suites?|files?)\s+(?:pass(?:ed|ing)?|ran|succeeded|complete(?:d)?|ok)|[1-9]\d*\s+examples?,\s*0\s+failures?|Passed!\s*-\s*Failed:\s*0,\s*Passed:\s*[1-9]\d*|(?:pass(?:ed)?|succeeded|ran)\s+[1-9]\d*\s+(?:tests?|samples?|cases?|examples?)|Tests:\s+[1-9]\d*\s+passed|Test\s+Files\s+[1-9]\d*\s+passed|all\s+(?:\d+\s+)?tests?\s+pass(?:ed)?|tests?\s+pass(?:ed)?)\b|^\s*(?:✓|✔|PASS\b|\(pass\)|#\s*pass\s+[1-9]\d*\b|ok\s+\S+(?:\s+[\d.]+m?s|\s+\(cached\))|ok\s+[1-9]\d*\b(?![^\n]*#\s*(?:SKIP|TODO)\b))/im
+const ZERO_FAIL_OK_PATTERN = /\b(?:0\s+(?:fail(?:ed|ures?|ing)?|errors?)|(?:fail(?:ed|ures?)?|errors?)\s*[:=]\s*0)\b/gi
 const NONZERO_BUILD_ERROR_PATTERN = /\b(?:command\s+not\s+found|exit\s+(?:code\s+)?[1-9]\d*|ERR!|build\s+failed|compilation\s+failed|failed\s+to\s+compile|error\s+TS\d+|[1-9]\d*\s+errors?|errors?\s*[:=]\s*[1-9]\d*)\b/i
 const POSITIVE_BUILD_LOG_PATTERN = /\b(?:build\s+(?:succeeded|successful|complete(?:d)?|ok|clean|passed?)|compiled\s+(?:successfully|cleanly|with\s+0\s+errors?)|0\s+errors?|done\s+in\s+\d|built\s+in\s+\d|finished\s+(?:`?[\w-]+`?\s+(?:profile\s+)?)?[^\n]*\bin\s+[\d.]+m?s|bundled\s+[1-9]\d*\s+modules?|\S+\.(?:js|mjs|cjs|ts)\s+[\d.]+\s*(?:B|kB|KB|MB)|tsc\b[^\n]*(?:clean|ok|pass|0\s+errors?)|exit\s+(?:code\s+)?0|up\s+to\s+date|no\s+errors?)\b|^\s*(?:✓|✔|PASS|OK)\b/im
 
@@ -72,10 +73,22 @@ export function isUsableTestLog(log: string): boolean {
     const hasPositiveHashPass = /^\s*#\s*pass\s+[1-9]\d*\b/im.test(trimmed)
     if (!hasPositiveTapOk && !hasPositiveHashPass) return false
   }
+  // Maven summary: require Tests run - Skipped >= 1 with Failures: 0 and Errors: 0
+  let mavenPositive = false
+  let mavenMatch: RegExpExecArray | null
+  const mavenRe = new RegExp(MAVEN_SUMMARY_RE.source, MAVEN_SUMMARY_RE.flags)
+  while ((mavenMatch = mavenRe.exec(trimmed)) !== null) {
+    const runCount = Number(mavenMatch[1])
+    const failCount = Number(mavenMatch[2])
+    const errCount = Number(mavenMatch[3])
+    const skipCount = mavenMatch[4] !== undefined ? Number(mavenMatch[4]) : 0
+    if (failCount > 0 || errCount > 0 || runCount - skipCount <= 0) return false
+    mavenPositive = true
+  }
   const withoutPassingTitles = trimmed.replace(PASSING_TEST_CASE_TITLE_LINE, '')
   const withoutZeroFail = withoutPassingTitles.replace(ZERO_FAIL_OK_PATTERN, '')
   if (TEST_LOG_FAILURE_PATTERN.test(withoutZeroFail)) return false
-  if (!POSITIVE_TEST_EXECUTION_PATTERN.test(trimmed)) return false
+  if (!mavenPositive && !POSITIVE_TEST_EXECUTION_PATTERN.test(trimmed)) return false
   return true
 }
 

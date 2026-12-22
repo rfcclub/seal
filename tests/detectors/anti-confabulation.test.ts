@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'bun:test'
 import { Seal } from '../../src/index.js'
+import { attestTestReportsByDigest } from '../../src/reports/test-reports.js'
 import { isTestRunnerCommand, isUsableBuildLog, isUsableTestLog } from '../../src/detectors/evidence-gap-detector.js'
 
 const baseEvidence = {
@@ -294,5 +296,49 @@ describe('P0 anti-confabulation hardening (E001/E002/TW201/TW206/TW207)', () => 
     })
     expect(garbageReports.deterministic_findings.some(f => f.rule_id === 'E001')).toBe(true)
     expect(garbageReports.deterministic_findings.some(f => f.rule_id === 'TW201')).toBe(true)
+
+    // Pytest non-zero error summaries and all-skipped Maven summaries reject cleanly; controls accept
+    for (const badSummary of [
+      '1 passed, 1 error',
+      '1 passed, 2 errors in 0.05s',
+      '==== ERRORS ====\nE collection error\n1 passed',
+      'Tests run: 2, Failures: 0, Errors: 0, Skipped: 2',
+    ]) {
+      expect(isUsableTestLog(badSummary)).toBe(false)
+    }
+    for (const goodSummary of [
+      '1 passed',
+      '1 passed, 0 errors',
+      'Tests run: 2, Failures: 0, Errors: 0, Skipped: 1',
+    ]) {
+      expect(isUsableTestLog(goodSummary)).toBe(true)
+    }
+
+    // Attested vs unattested/wrong-revision JUnit test_reports controls for E001 & TW201
+    const junitXml = '<testsuites><testsuite name="math"><testcase name="test_add" assertions="1"/></testsuite></testsuites>'
+    const junitSha = createHash('sha256').update(junitXml).digest('hex')
+    const specText = '### Requirement: Add\n#### Scenario: add\n- WHEN a+b THEN sum'
+    const specSha = createHash('sha256').update(specText).digest('hex')
+    const rev = 'rev-good'
+    const attestor = attestTestReportsByDigest([{ format: 'junit', sha256: junitSha, revision: rev, spec_sha256: specSha }])
+
+    const attestedOk = await Seal.review({
+      artifact_type: 'code_diff',
+      spec: specText,
+      output: 'All tests pass.',
+      evidence: { diff: codeDiff, test_log: '', build_log: '', test_reports: [{ format: 'junit', content: junitXml, sha256: junitSha }] },
+      risk_hint: 'LOW',
+    }, { attestTestReport: attestor, reviewedRevision: rev })
+    expect(attestedOk.deterministic_findings.some(f => f.rule_id === 'E001' || f.rule_id === 'TW201')).toBe(false)
+
+    const wrongRev = await Seal.review({
+      artifact_type: 'code_diff',
+      spec: specText,
+      output: 'All tests pass.',
+      evidence: { diff: codeDiff, test_log: '', build_log: '', test_reports: [{ format: 'junit', content: junitXml, sha256: junitSha }] },
+      risk_hint: 'LOW',
+    }, { attestTestReport: attestor, reviewedRevision: 'rev-wrong' })
+    expect(wrongRev.deterministic_findings.some(f => f.rule_id === 'E001')).toBe(true)
+    expect(wrongRev.deterministic_findings.some(f => f.rule_id === 'TW201')).toBe(true)
   })
 })

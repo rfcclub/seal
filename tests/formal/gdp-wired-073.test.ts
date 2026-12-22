@@ -331,18 +331,21 @@ describe('gdp-wired@0.73.0 adapter and Seal.review formal integration', () => {
       expect(mixedRes.report.status).toBe('FAILED')
       expect(mixedRes.issues.some(i => i.rule_id === 'FM-005' && i.evidence.includes('quota.ts'))).toBe(true)
 
-      // Multi-language auto run where TS passes and Python verifier is unavailable reports PARTIAL, not full PROVEN_CHECKED
+      // Multi-language auto run where TS passes and Python discovery is skipped reports PARTIAL cleanly
       const base = fakeIO073('proven')
+      let helpCalls = 0
       const multiLangIO: VerifierIO = {
         ...base,
         exec: async (cmd, args, opts) => {
-          if (cmd === 'gdp-wired' && args.some(a => String(a).endsWith('.py'))) {
-            return { command: cmd, args, exit_code: null, stdout: '', stderr: 'python extractor unavailable', timed_out: false, duration_ms: 1, error: 'spawn ENOENT' }
+          if (cmd === 'gdp-wired' && args[0] === 'help') {
+            helpCalls++
+            if (helpCalls > 1) {
+              return { command: cmd, args, exit_code: 1, stdout: '', stderr: 'python extractor unavailable', timed_out: false, duration_ms: 1 }
+            }
           }
           return base.exec(cmd, args, opts)
         },
       }
-      // Run discover per-language where python rule returns unavailable by erroring only on second language group:
       const partialRes = await evaluateFormalReview(
         {
           artifact_type: 'code_diff',
@@ -352,9 +355,10 @@ describe('gdp-wired@0.73.0 adapter and Seal.review formal integration', () => {
         },
         { formal: { mode: 'auto', cwd: dir, files: ['limiter.ts', 'budget.py'], io: multiLangIO } },
       )
+      expect(partialRes.issues).toEqual([])
+      expect(partialRes.report.status).toBe('PARTIAL')
       expect(partialRes.report.proven).toBe(1)
-      expect(partialRes.report.unverified).toBeGreaterThanOrEqual(1)
-      expect(partialRes.report.status).not.toBe('PROVEN_CHECKED')
+      expect(partialRes.report.unverified).toBe(1)
       expect(partialRes.report.proven_files).toEqual(['limiter.ts'])
       expect(partialRes.report.skipped_files).toEqual(['budget.py'])
     } finally {
