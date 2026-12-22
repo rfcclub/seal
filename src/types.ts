@@ -7,6 +7,7 @@ import type { DiagnosticsReport, SealDiagnostic } from './diagnostics/diagnostic
 import type { AssuranceReport } from './assurance/assurance.js'
 import type { L2ReviewReport } from './engine/l2-policy.js'
 import type { FormalReviewSummary } from './formal/auto.js'
+import type { DynamicProfileReport } from './engine/dynamic-profile.js'
 export type ArtifactType = 'llm_response' | 'code_diff' | 'test_plan' | 'design' | 'migration' | 'plan_review'
 export type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'
 export type Verdict = 'PASS' | 'PASS_WITH_WARNINGS' | 'REVISE' | 'ESCALATE_TO_REVIEWER' | 'BLOCK'
@@ -244,6 +245,8 @@ export interface SealVerdict {
   l2_review?: L2ReviewReport
   /** Hybrid formal verification (gdp-wired) summary when --formal or options.formal is enabled. */
   formal_verification?: FormalReviewSummary
+  /** Dynamic model/risk profile resolution when options.profile is enabled (not 'off'). */
+  dynamic_profile?: DynamicProfileReport
 }
 
 export interface SealExtension {
