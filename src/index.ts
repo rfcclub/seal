@@ -238,7 +238,8 @@ export const Seal = {
     const spans = internal.suppress?.spans ?? []
     const gapClaims = spans.length === 0 ? claims : claims.filter(c =>
       !spans.some(s => s.rule_id === CLAIM_RULE[c.type] && c.start_pos >= s.start && c.end_pos <= s.end))
-    const gapResult = EvidenceGapDetector.detect(gapClaims, input.evidence, riskResult.risk_level)
+    const reportContext = { spec: input.spec, attestTestReport: options.attestTestReport, reviewedRevision: options.reviewedRevision }
+    const gapResult = EvidenceGapDetector.detect(gapClaims, input.evidence, riskResult.risk_level, reportContext)
 
     // Step 7: Spec coverage — use SpecCoverageValidator (Level 1) when test_log available
     // Falls back to SpecCoverageDetector (keyword-based) when no test_log for backward compat
@@ -262,6 +263,7 @@ export const Seal = {
       risk_level: dynProfile.testWeaknessRisk,
       auth_flagged: authFlagged,
       auth_matches: [...riskResult.high_matches, ...riskResult.removed_high_matches],
+      report_context: reportContext,
     }, input.evidence)
 
     // Step 9: Confidence language detection (now with structural claims)

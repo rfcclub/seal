@@ -1,5 +1,34 @@
+import { createHash } from 'node:crypto'
 import { Claim, SealEvidence, SealIssue, EvidenceEnvelope } from '../types.js'
 import { makeIssue } from '../types.js'
+import { isAttested, readTestReport, type TestReportAttestor } from '../reports/test-reports.js'
+
+export interface TestReportVerifyContext {
+  spec?: string | null
+  attestTestReport?: TestReportAttestor
+  reviewedRevision?: string
+}
+
+export function hasPassingTestReport(evidence: SealEvidence, ctx?: TestReportVerifyContext): boolean {
+  if (!Array.isArray(evidence.test_reports) || evidence.test_reports.length === 0) return false
+  const hasRevision = typeof ctx?.reviewedRevision === 'string' && ctx.reviewedRevision.trim() !== ''
+  const binding = {
+    revision: hasRevision ? ctx!.reviewedRevision! : '',
+    spec_sha256: createHash('sha256').update(ctx?.spec ?? '').digest('hex'),
+  }
+  let validPassingAttested = false
+  for (const raw of evidence.test_reports) {
+    const parsed = readTestReport(raw)
+    if (!('report' in parsed)) return false
+    const rep = parsed.report
+    if (rep.totals.failed > 0 || rep.totals.error > 0) return false
+    if (rep.totals.passed <= 0) continue
+    if (hasRevision && isAttested(ctx?.attestTestReport, rep, binding)) {
+      validPassingAttested = true
+    }
+  }
+  return validPassingAttested
+}
 
 function hasMemoryEnvelope(references: EvidenceEnvelope[]): boolean {
   return references.some(r => r.type === 'memory' || (r.type === 'text' && ('label' in r) && /memory|retrieved/i.test(r.label)))
@@ -14,26 +43,37 @@ export interface EvidenceGapResult {
 const RISK_ORDER = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']
 
 const PLACEHOLDER_LOG_PATTERN = /^(?:n\/a|na|none|null|nil|todo|tbd|placeholder|pending|skipped|-+|\.+)$/i
-const ZERO_TEST_EXECUTION_PATTERN = /\b(?:0\s+tests?\s+ran|ran\s+0\s+tests?|no\s+tests?\s+(?:found|run|executed|matched)|collected\s+0\s+items|0\s+passing|(?<!\d)0\s+pass(?:ed)?)\b|^\s*1\.\.0(?:\s|#|$)/im
-const TEST_LOG_FAILURE_PATTERN = /\b(?:command\s+not\s+found|exit\s+code\s+[1-9]\d*|ERR!|[1-9]\d*\s+fail(?:ed|ures?|ing)?|fail(?:ed|ures?)?\s*[:=]\s*[1-9]\d*|Tests?:\s+[^\n]*[1-9]\d*\s+failed)\b|^\s*(?:\(fail\)|---\s*FAIL\b|FAIL[:\s]|✗\s|×\s|FAILED\b)/im
-const POSITIVE_TEST_EXECUTION_PATTERN = /\b(?:[1-9]\d*\s+pass(?:ed|ing)?|[1-9]\d*\s+(?:tests?|samples?|specs?|assertions?|examples?|checks?|cases?|scenarios?|suites?|files?)\s+(?:pass(?:ed|ing)?|ran|succeeded|complete(?:d)?|ok)|(?:pass(?:ed)?|succeeded|ran)\s+[1-9]\d*\s+(?:tests?|samples?|cases?|examples?)|Tests:\s+[1-9]\d*\s+passed|Test\s+Files\s+[1-9]\d*\s+passed|all\s+(?:\d+\s+)?tests?\s+pass(?:ed)?|tests?\s+pass(?:ed)?)\b|^\s*(?:✓|✔|PASS\b|\(pass\)|ok\s+[1-9]\d*\b)/im
-const ZERO_FAIL_OK_PATTERN = /\b0\s+fail(?:ed|ures?|ing)?\b/i
+const ZERO_TEST_EXECUTION_PATTERN = /\b(?:0\s+tests?\s+ran|ran\s+0\s+tests?|no\s+tests?\s+(?:found|run|executed|matched)|collected\s+0\s+items|0\s+passing|(?<!\d)0\s+pass(?:ed)?|0\s+(?:tests?|specs?|examples?|assertions?|scenarios?|cases?)\s+pass(?:ed)?|pass(?:ed)?\s*[:=]\s*0)\b|^\s*1\.\.0(?:\s|#|$)|^\s*#\s*pass\s+0\b/im
+const TEST_LOG_FAILURE_PATTERN = /\b(?:command\s+not\s+found|exit\s+(?:code\s+)?[1-9]\d*|ERR!|[1-9]\d*\s+fail(?:ed|ures?|ing)?|fail(?:ed|ures?)?\s*[:=]\s*[1-9]\d*|Tests?:\s+[^\n]*[1-9]\d*\s+failed)\b|^\s*(?:not\s+ok\b|(?:#\s*)?fail(?:ed)?\s+[1-9]\d*\b|\(fail\)|---\s*FAIL\b|FAIL[:\s]|✗\s|×\s|FAILED\b)/im
+const PASSING_TEST_CASE_TITLE_LINE = /^\s*(?:✓|✔|\(pass\)|PASS\s+(?=\S)|ok\s+[1-9]\d*\s+-(?![^\n]*#\s*(?:SKIP|TODO)\b)).*$/gm
+const TAP_LINE_MARKER = /^\s*(?:1\.\.\d+|(?:not\s+)?ok\s+[1-9]\d*\b)/m
+const POSITIVE_TEST_EXECUTION_PATTERN = /\b(?:[1-9]\d*\s+pass(?:ed|ing)?|[1-9]\d*\s+(?:tests?|samples?|specs?|assertions?|examples?|checks?|cases?|scenarios?|suites?|files?)\s+(?:pass(?:ed|ing)?|ran|succeeded|complete(?:d)?|ok)|[1-9]\d*\s+examples?,\s*0\s+failures?|Tests\s+run:\s*[1-9]\d*,\s*Failures:\s*0,\s*Errors:\s*0|Passed!\s*-\s*Failed:\s*0,\s*Passed:\s*[1-9]\d*|(?:pass(?:ed)?|succeeded|ran)\s+[1-9]\d*\s+(?:tests?|samples?|cases?|examples?)|Tests:\s+[1-9]\d*\s+passed|Test\s+Files\s+[1-9]\d*\s+passed|all\s+(?:\d+\s+)?tests?\s+pass(?:ed)?|tests?\s+pass(?:ed)?)\b|^\s*(?:✓|✔|PASS\b|\(pass\)|#\s*pass\s+[1-9]\d*\b|ok\s+\S+(?:\s+[\d.]+m?s|\s+\(cached\))|ok\s+[1-9]\d*\b(?![^\n]*#\s*(?:SKIP|TODO)\b))/im
+const ZERO_FAIL_OK_PATTERN = /\b(?:0\s+fail(?:ed|ures?|ing)?|fail(?:ed|ures?)?\s*[:=]\s*0)\b/gi
 const NONZERO_BUILD_ERROR_PATTERN = /\b(?:command\s+not\s+found|exit\s+(?:code\s+)?[1-9]\d*|ERR!|build\s+failed|compilation\s+failed|failed\s+to\s+compile|error\s+TS\d+|[1-9]\d*\s+errors?|errors?\s*[:=]\s*[1-9]\d*)\b/i
-const POSITIVE_BUILD_LOG_PATTERN = /\b(?:build\s+(?:succeeded|complete(?:d)?|ok|clean|passed?)|compiled\s+(?:successfully|cleanly|with\s+0\s+errors?)|0\s+errors?|done\s+in\s+\d|built\s+in\s+\d|tsc\b[^\n]*(?:clean|ok|pass|0\s+errors?)|exit\s+(?:code\s+)?0|up\s+to\s+date|no\s+errors?)\b|^\s*(?:✓|✔|PASS|OK)\b/im
+const POSITIVE_BUILD_LOG_PATTERN = /\b(?:build\s+(?:succeeded|successful|complete(?:d)?|ok|clean|passed?)|compiled\s+(?:successfully|cleanly|with\s+0\s+errors?)|0\s+errors?|done\s+in\s+\d|built\s+in\s+\d|finished\s+(?:`?[\w-]+`?\s+(?:profile\s+)?)?[^\n]*\bin\s+[\d.]+m?s|bundled\s+[1-9]\d*\s+modules?|\S+\.(?:js|mjs|cjs|ts)\s+[\d.]+\s*(?:B|kB|KB|MB)|tsc\b[^\n]*(?:clean|ok|pass|0\s+errors?)|exit\s+(?:code\s+)?0|up\s+to\s+date|no\s+errors?)\b|^\s*(?:✓|✔|PASS|OK)\b/im
 
 export function isTestRunnerCommand(command: string): boolean {
-  return /(?:^|[;&|]\s*|\b)(?:bun\s+test|bun\s+run\s+test|vitest|jest|pytest|py\.test|python\d*\s+-m\s+(?:pytest|unittest)|go\s+test|cargo\s+test|(?:npm|pnpm|yarn)\s+(?:run\s+)?test|node\s+--test|mocha|ava|tap|ctest|rspec|mvn\s+test|gradle\s+test|\.\/[\w./-]*test[\w.-]*)\b/i.test(command)
+  return /(?:^|[;&|]\s*|\b)(?:bun\s+test|bun\s+run\s+test|vitest|jest|pytest|py\.test|python\d*\s+-m\s+(?:pytest|unittest)|go\s+test|cargo\s+test|(?:npm|pnpm|yarn)\s+(?:run\s+)?test|node\s+--test|mocha|ava|tap|ctest|rspec|mvn\s+test|gradle\s+test|dotnet\s+test|\.\/[\w./-]*test[\w.-]*)\b/i.test(command)
 }
 
 export function isBuildRunnerCommand(command: string): boolean {
-  return /(?:^|[;&|]\s*|\b)(?:tsc|esbuild|vite\s+build|webpack|rollup|tsup|cargo\s+build|go\s+build|make|cmake|gradle|mvn|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:build|compile|typecheck))\b/i.test(command)
+  return /(?:^|[;&|]\s*|\b)(?:tsc|esbuild|vite\s+build|webpack|rollup|tsup|cargo\s+build|go\s+build|make|cmake|gradle|mvn|bun\s+build|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:build|compile|typecheck))\b/i.test(command)
 }
 
 export function isUsableTestLog(log: string): boolean {
   const trimmed = log.trim()
   if (!trimmed || PLACEHOLDER_LOG_PATTERN.test(trimmed)) return false
   if (ZERO_TEST_EXECUTION_PATTERN.test(trimmed)) return false
-  const withoutZeroFail = trimmed.replace(new RegExp(ZERO_FAIL_OK_PATTERN.source, 'gi'), '')
+  // For TAP logs, require at least one concrete non-skipped, non-TODO pass or explicit # pass N > 0.
+  if (TAP_LINE_MARKER.test(trimmed)) {
+    const lines = trimmed.split('\n')
+    if (lines.some(l => /^\s*not\s+ok\b/.test(l))) return false
+    const hasPositiveTapOk = lines.some(l => /^\s*ok\s+[1-9]\d*\b/.test(l) && !/#\s*(?:SKIP|TODO)\b/i.test(l))
+    const hasPositiveHashPass = /^\s*#\s*pass\s+[1-9]\d*\b/im.test(trimmed)
+    if (!hasPositiveTapOk && !hasPositiveHashPass) return false
+  }
+  const withoutPassingTitles = trimmed.replace(PASSING_TEST_CASE_TITLE_LINE, '')
+  const withoutZeroFail = withoutPassingTitles.replace(ZERO_FAIL_OK_PATTERN, '')
   if (TEST_LOG_FAILURE_PATTERN.test(withoutZeroFail)) return false
   if (!POSITIVE_TEST_EXECUTION_PATTERN.test(trimmed)) return false
   return true
@@ -49,7 +89,7 @@ export function isUsableBuildLog(log: string): boolean {
 }
 
 export class EvidenceGapDetector {
-  static detect(claims: Claim[], evidence: SealEvidence, risk_level = 'MEDIUM'): EvidenceGapResult {
+  static detect(claims: Claim[], evidence: SealEvidence, risk_level = 'MEDIUM', reportContext?: TestReportVerifyContext): EvidenceGapResult {
     const issues: SealIssue[] = []
     const missing_evidence: string[] = []
     let trust_deductions = 0
@@ -60,7 +100,7 @@ export class EvidenceGapDetector {
         const hasCommandEvidence = evidence.references.some(r =>
           r.type === 'command' && r.exit_code === 0 && isTestRunnerCommand(r.command) && isUsableTestLog(r.output)
         )
-        const hasTestReport = Array.isArray(evidence.test_reports) && evidence.test_reports.length > 0
+        const hasTestReport = hasPassingTestReport(evidence, reportContext)
         if (!hasLog && !hasCommandEvidence && !hasTestReport) {
           issues.push(makeIssue({
             type: 'MISSING_EVIDENCE', severity: 'HIGH', layer: 'L3', source: 'core',

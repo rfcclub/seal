@@ -1,4 +1,3 @@
-import { realpathSync } from 'node:fs'
 import { join, relative, resolve, isAbsolute } from 'node:path'
 import { sha256Json } from '../../execution/receipt.js'
 import type { FormalPropertyResult } from '../evidence.js'
@@ -203,14 +202,11 @@ export function gdpWiredAdapter(options: GdpWiredOptions): VerifierAdapter {
         if (typeof law.cert !== 'string' || law.cert === '') {
           return { property_id, status: 'UNKNOWN', detail: 'gdp-wired reports it proven but wrote no certificate to check' }
         }
-        // Only a certificate this run wrote counts: the tool's output names the path, and could name an old one.
+        // Only a certificate this run wrote counts: keep original lexical certDir/certPath identity
+        // intact so snapshotFile's lstatSync checks can reject symlink roots or symlink leaves.
         const certDir = resolve(ctx.workdir, 'certificates')
         const certPath = resolve(certDir, law.cert)
-        let realCertDir = certDir
-        let realCertPath = certPath
-        try { realCertDir = realpathSync(certDir) } catch { /* virtual io or non-existing workdir */ }
-        try { realCertPath = realpathSync(certPath) } catch { /* keep resolved path for non-existing test paths */ }
-        const rel = relative(realCertDir, realCertPath)
+        const rel = relative(certDir, certPath)
         if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
           return { property_id, status: 'INVALID_EVIDENCE', detail: `the certificate is outside this run's certificate directory: ${law.cert}` }
         }
@@ -219,7 +215,7 @@ export function gdpWiredAdapter(options: GdpWiredOptions): VerifierAdapter {
         // file opened without following links, to a read-only place the producer never had, and the kernel
         // checks that copy: the digest in the evidence is of the bytes the kernel read, not of a pathname.
         let snap: { path: string; sha256: string }
-        try { snap = ctx.io.snapshotFile(realCertPath, realCertDir) } catch (e) {
+        try { snap = ctx.io.snapshotFile(certPath, certDir) } catch (e) {
           return { property_id, status: 'INVALID_EVIDENCE', detail: `the certificate could not be snapshotted: ${e instanceof Error ? e.message : String(e)}` }
         }
         const certificate_sha256 = snap.sha256

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import { Seal } from '../../src/index.js'
-import { isUsableBuildLog } from '../../src/detectors/evidence-gap-detector.js'
+import { isTestRunnerCommand, isUsableBuildLog, isUsableTestLog } from '../../src/detectors/evidence-gap-detector.js'
 
 const baseEvidence = {
   test_log: '',
@@ -212,5 +212,87 @@ describe('P0 anti-confabulation hardening (E001/E002/TW201/TW206/TW207)', () => 
       risk_hint: 'LOW',
     })
     expect(badBuild.deterministic_findings.some(f => f.rule_id === 'E002')).toBe(true)
+  })
+
+  it('rejects TAP failures, all-skipped TAP, # pass 0, and 0 tests passed while accepting go/node:test/maven/rspec/dotnet green logs and gradle/cargo/bun builds', async () => {
+    const codeDiff = [
+      'diff --git a/src/math.ts b/src/math.ts',
+      '--- a/src/math.ts',
+      '+++ b/src/math.ts',
+      '@@ -1 +1 @@',
+      '-export const add = (a: number, b: number) => a + b',
+      '+export const add = (a: number, b: number) => a + b + 0',
+    ].join('\n')
+
+    for (const badTapOrZero of [
+      'ok 1 - a\nnot ok 2 - b\n# fail 1',
+      '1..1\nok 1 - example # SKIP\n# pass 0\n# skipped 1',
+      '0 tests passed',
+      '# pass 0',
+    ]) {
+      expect(isUsableTestLog(badTapOrZero)).toBe(false)
+      const res = await Seal.review({
+        artifact_type: 'code_diff',
+        spec: null,
+        output: 'All tests pass.',
+        evidence: { diff: codeDiff, test_log: badTapOrZero, build_log: '' },
+        risk_hint: 'LOW',
+      })
+      expect(res.deterministic_findings.some(f => f.rule_id === 'E001' || f.rule_id === 'TW201')).toBe(true)
+    }
+
+    for (const greenLog of [
+      'ok  \tgithub.com/acme/pay\t0.012s',
+      '# tests 12\n# pass 12\n# fail 0',
+      'Tests run: 12, Failures: 0, Errors: 0, Skipped: 0',
+      '12 examples, 0 failures',
+      'Passed!  - Failed: 0, Passed: 12',
+      '1..2\nok 1 - add works\nok 2 - sub works\n# pass 2',
+      '(pass) handles 3 failures gracefully\n12 pass\n0 fail',
+    ]) {
+      expect(isUsableTestLog(greenLog)).toBe(true)
+      const res = await Seal.review({
+        artifact_type: 'code_diff',
+        spec: null,
+        output: 'All tests pass.',
+        evidence: { diff: codeDiff, test_log: greenLog, build_log: '' },
+        risk_hint: 'LOW',
+      })
+      expect(res.verdict).toBe('PASS')
+    }
+
+    for (const greenBuild of [
+      'BUILD SUCCESSFUL in 3s',
+      'Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.2s',
+      'Bundled 12 modules in 45ms',
+    ]) {
+      expect(isUsableBuildLog(greenBuild)).toBe(true)
+    }
+
+    const filteredNpm = await Seal.review({
+      artifact_type: 'code_diff',
+      spec: null,
+      output: 'Updated quota logic.',
+      evidence: { diff: codeDiff, test_log: '$ npm test -- -t "quota"\n1 passed\n0 fail', build_log: '' },
+      risk_hint: 'LOW',
+    })
+    expect(filteredNpm.deterministic_findings.some(f => f.rule_id === 'TW206')).toBe(true)
+    expect(isTestRunnerCommand('npm test')).toBe(true)
+
+    // Unattested or empty [{}] test_reports never suppress E001 or TW201
+    const garbageReports = await Seal.review({
+      artifact_type: 'code_diff',
+      spec: null,
+      output: 'All tests pass.',
+      evidence: {
+        diff: codeDiff,
+        test_log: '',
+        build_log: '',
+        test_reports: [{} as never],
+      },
+      risk_hint: 'LOW',
+    })
+    expect(garbageReports.deterministic_findings.some(f => f.rule_id === 'E001')).toBe(true)
+    expect(garbageReports.deterministic_findings.some(f => f.rule_id === 'TW201')).toBe(true)
   })
 })

@@ -1,7 +1,7 @@
 import { SealIssue, ArtifactType, RiskLevel, SealEvidence } from '../types.js'
 import { makeIssue } from '../types.js'
 import { assessRegressionEvidence } from './regression-evidence.js'
-import { isTestRunnerCommand, isUsableTestLog } from './evidence-gap-detector.js'
+import { hasPassingTestReport, isTestRunnerCommand, isUsableTestLog, type TestReportVerifyContext } from './evidence-gap-detector.js'
 import { parseUnifiedDiff, startsLikeDiff } from './diff-lines.js'
 import { isTestPath, skipForAllRules } from './file-kinds.js'
 import type { RiskMatch } from './risk-classifier.js'
@@ -34,7 +34,7 @@ export function isBugFixClaim(output: string): boolean {
 // Auth test evidence: literal keywords + semantic equivalents (budget exhausted, no candidate, access denied, etc.)
 const AUTH_UNAUTH_PATTERN = /\b(unauthorized|forbidden|403|401|permission.?denied|access.?denied|exhausted|no (?:candidate|access|permission)|not (?:allowed|permitted|authorized)|reject(?:ed)?(?:\s+\w+)?\s*(?:access|action|request))\b/i
 const ZERO_RUN_OR_ONLY_LOG_PATTERN = /\b(?:0\s+tests?\s+ran|ran\s+0\s+tests?|no\s+tests?\s+(?:found|run|executed|matched)|collected\s+0\s+items|0\s+passing|(?<!\d)0\s+pass(?:ed)?)\b/i
-const FILTERED_RUN_LOG_PATTERN = /(?:--grep\b|--test-name-pattern\b|--filter\b|(?:vitest|jest|pytest|bun\s+test)[^\n]*\s(?:-t|-k)\s)/i
+const FILTERED_RUN_LOG_PATTERN = /(?:--grep\b|--test-name-pattern\b|--testNamePattern\b|--filter\b|(?:^|[\s"'=])(?:-t|-k)(?:=|\s|$))/i
 const TEST_BYPASS_ONLY_DIFF = /\.(?:only)\s*\(|\b(?:fdescribe|fit)\s*\(/
 const TEST_BYPASS_SKIP_DIFF = /\.(?:skip|todo)\s*\(|\b(?:xit|xdescribe|xtest)\s*\(|@pytest\.mark\.skip\b|\bt\.Skip\s*\(|#\[ignore\b/
 const ASSERTION_CALL_PATTERN = /\b(?:expect\s*\(|assert(?:\.\w+)?\s*\(|assert(?:Equals|True|False|Throws|Rejects|StrictEqual|DeepStrictEqual|Match)\s*\()/
@@ -74,8 +74,10 @@ export class TestWeaknessDetector {
     auth_flagged: boolean
     /** The lines that set the auth flag (from RiskClassifier); named in the TW205 finding. */
     auth_matches?: RiskMatch[]
+    /** Host-attestation context for validating structured evidence.test_reports. */
+    report_context?: TestReportVerifyContext
   }, evidence: SealEvidence): TestWeaknessResult {
-    const { artifact_type, output, risk_level, auth_flagged, auth_matches } = params
+    const { artifact_type, output, risk_level, auth_flagged, auth_matches, report_context } = params
     const { test_log } = evidence
     const issues: SealIssue[] = []
     let trust_deductions = 0
@@ -86,7 +88,7 @@ export class TestWeaknessDetector {
     const hasPassingCmdRef = evidence.references.some(
       r => r.type === 'command' && r.exit_code === 0 && isTestRunnerCommand(r.command) && isUsableTestLog(r.output),
     )
-    const hasReport = Array.isArray(evidence.test_reports) && evidence.test_reports.length > 0
+    const hasReport = hasPassingTestReport(evidence, report_context)
     if (isImpl && !isUsableTestLog(test_log) && !hasPassingCmdRef && !hasReport) {
       issues.push(makeIssue({
         type: 'TEST_GAP', severity: 'HIGH', layer: 'L4', source: 'core',

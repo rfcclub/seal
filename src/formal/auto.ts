@@ -36,10 +36,12 @@ export interface FormalReviewOptions {
 
 export interface FormalReviewSummary {
   mode: FormalReviewMode
-  status: 'SKIPPED' | 'NO_LAWS' | 'PROVEN_CHECKED' | 'FAILED' | 'UNAVAILABLE'
+  status: 'SKIPPED' | 'NO_LAWS' | 'PARTIAL' | 'PROVEN_CHECKED' | 'FAILED' | 'UNAVAILABLE'
   adapter: string
   version: string
   files: string[]
+  proven_files?: string[]
+  skipped_files?: string[]
   laws_checked: number
   proven: number
   refuted: number
@@ -178,19 +180,28 @@ export async function evaluateFormalReview(
   const candidates = candidateFilesFromInput(input, cfg?.files)
   const readableByLang = new Map<string, Array<{ relPath: string; absPath: string; sha256: string; laws: string[] }>>()
   const allReadablePaths: string[] = []
+  const unreadableFiles: string[] = []
+  const unannotatedStatefulFiles: string[] = []
   let hasStatefulSource = STATEFUL_RULE_PATTERN.test(input.evidence.diff || input.output)
 
   for (const { path: relPath, trusted } of candidates) {
     const absPath = trusted ? resolveRegularFile(relPath, cwd) : resolveInsideRoot(cwd, relPath)
-    if (!absPath) continue
-    const lang = EXT_TO_LANG[extname(absPath).toLowerCase()]
+    const lang = EXT_TO_LANG[extname(relPath).toLowerCase()]
     if (!lang) continue
+    if (!absPath) {
+      unreadableFiles.push(relPath)
+      continue
+    }
     const bytes = readFileSync(absPath)
     const content = bytes.toString('utf-8')
-    if (STATEFUL_RULE_PATTERN.test(content)) hasStatefulSource = true
+    const fileHasStateful = STATEFUL_RULE_PATTERN.test(content)
+    if (fileHasStateful) hasStatefulSource = true
     const laws = extractGdpLaws(content)
     allReadablePaths.push(relPath)
-    if (laws.length === 0) continue
+    if (laws.length === 0) {
+      if (fileHasStateful) unannotatedStatefulFiles.push(relPath)
+      continue
+    }
     const list = readableByLang.get(lang) ?? []
     list.push({ relPath, absPath, sha256: sha256Bytes(bytes), laws })
     readableByLang.set(lang, list)
@@ -198,38 +209,71 @@ export async function evaluateFormalReview(
 
   const advisory_notes: string[] = []
   const issues: SealIssue[] = []
+  let unverifiedCount = 0
+
+  if (unreadableFiles.length > 0) {
+    if (mode === 'required') {
+      unverifiedCount += unreadableFiles.length
+      issues.push(makeIssue({
+        type: 'MISSING_EVIDENCE',
+        severity: 'HIGH',
+        layer: 'L4',
+        source: 'core',
+        rule_id: 'FM-006',
+        required_verdict: 'ESCALATE_TO_REVIEWER',
+        evidence: `Required formal verification could not read candidate source file(s): ${unreadableFiles.join(', ')}`,
+        required_fix: 'Ensure cwd and changed file paths are readable regular files for formal verification',
+      }))
+    } else {
+      advisory_notes.push(`Formal verification skipped unreadable candidate file(s): ${unreadableFiles.join(', ')}`)
+    }
+  }
+
+  if (unannotatedStatefulFiles.length > 0) {
+    if (mode === 'required' && cfg?.requireStatefulLaws !== false) {
+      unverifiedCount += unannotatedStatefulFiles.length
+      issues.push(makeIssue({
+        type: 'TEST_GAP',
+        severity: 'HIGH',
+        layer: 'L4',
+        source: 'core',
+        rule_id: 'FM-005',
+        required_verdict: 'ESCALATE_TO_REVIEWER',
+        evidence: `Stateful rule patterns detected in ${unannotatedStatefulFiles.join(', ')} without any gdp: law comments`,
+        required_fix: 'Annotate stateful invariants with // gdp: law <name>: <expr> or opt out explicitly',
+      }))
+    } else {
+      advisory_notes.push(`Stateful rule code detected (${unannotatedStatefulFiles.join(', ')}) with no gdp: law invariants; formal proof did not run there`)
+    }
+  } else if (readableByLang.size === 0 && hasStatefulSource) {
+    if (mode === 'required' && cfg?.requireStatefulLaws !== false && unreadableFiles.length === 0) {
+      unverifiedCount++
+      issues.push(makeIssue({
+        type: 'TEST_GAP',
+        severity: 'HIGH',
+        layer: 'L4',
+        source: 'core',
+        rule_id: 'FM-005',
+        required_verdict: 'ESCALATE_TO_REVIEWER',
+        evidence: `Stateful rule patterns detected in diff/output without readable gdp: law source coverage (${allReadablePaths.join(', ') || 'none'})`,
+        required_fix: 'Annotate stateful invariants with // gdp: law <name>: <expr> and ensure source files are readable',
+      }))
+    }
+  }
 
   if (readableByLang.size === 0) {
-    if (hasStatefulSource && allReadablePaths.length > 0) {
-      if (mode === 'required' && cfg?.requireStatefulLaws !== false) {
-        issues.push(makeIssue({
-          type: 'TEST_GAP',
-          severity: 'HIGH',
-          layer: 'L4',
-          source: 'core',
-          rule_id: 'FM-005',
-          required_verdict: 'ESCALATE_TO_REVIEWER',
-          evidence: `Stateful rule patterns detected in ${allReadablePaths.join(', ')} without any gdp: law comments`,
-          required_fix: 'Annotate stateful invariants with // gdp: law <name>: <expr> or opt out explicitly',
-        }))
-        return {
-          issues,
-          advisory_notes,
-          report: baseReport({ status: 'FAILED', files: allReadablePaths }),
-        }
-      }
-      const note = `Stateful rule code detected (${allReadablePaths.join(', ')}) with no gdp: law invariants; formal proof did not run`
-      advisory_notes.push(note)
-      return {
-        issues,
-        advisory_notes: [...advisory_notes],
-        report: baseReport({ status: 'NO_LAWS', files: allReadablePaths, advisory_notes }),
-      }
-    }
     return {
-      issues: [],
-      advisory_notes: [],
-      report: baseReport({ status: 'NO_LAWS', files: allReadablePaths }),
+      issues,
+      advisory_notes: [...advisory_notes],
+      report: baseReport({
+        status: issues.length > 0 ? 'FAILED' : 'NO_LAWS',
+        files: allReadablePaths,
+        ...(unreadableFiles.length > 0 || unannotatedStatefulFiles.length > 0
+          ? { skipped_files: [...unreadableFiles, ...unannotatedStatefulFiles] }
+          : {}),
+        unverified: unverifiedCount,
+        advisory_notes,
+      }),
     }
   }
 
@@ -243,10 +287,11 @@ export async function evaluateFormalReview(
   let lawsChecked = 0
   let provenCount = 0
   let refutedCount = 0
-  let unverifiedCount = 0
   let unavailableReason: string | undefined
 
   const checkedFiles: string[] = []
+  const provenFiles: string[] = []
+  const skippedFilesList: string[] = [...unreadableFiles, ...unannotatedStatefulFiles]
   for (const [language, group] of readableByLang.entries()) {
     const properties = [...new Set(group.flatMap(g => g.laws))]
     const files = group.map(g => ({ path: g.absPath, sha256: g.sha256 }))
@@ -270,6 +315,8 @@ export async function evaluateFormalReview(
 
     if (runResult.status === 'skipped') {
       unavailableReason = runResult.reason
+      unverifiedCount += properties.length
+      skippedFilesList.push(...group.map(g => g.relPath))
       if (mode === 'required') {
         issues.push(makeIssue({
           type: 'MISSING_EVIDENCE',
@@ -289,6 +336,7 @@ export async function evaluateFormalReview(
 
     if (runResult.status === 'error') {
       unverifiedCount += properties.length
+      skippedFilesList.push(...group.map(g => g.relPath))
       issues.push(makeIssue({
         type: 'OTHER',
         severity: 'CRITICAL',
@@ -389,18 +437,27 @@ export async function evaluateFormalReview(
       }
     }
 
+    if (ev.results.every(r => r.status === 'PROVEN_CHECKED')) {
+      provenFiles.push(...group.map(g => g.relPath))
+    } else {
+      skippedFilesList.push(...group.map(g => g.relPath))
+    }
+
     if (ev.assumptions.length > 0) {
       advisory_notes.push(`Formal model assumptions (${language}): ${ev.assumptions.slice(0, 5).join('; ')}${ev.assumptions.length > 5 ? '; ...' : ''}`)
     }
   }
 
   if (provenCount > 0 && refutedCount === 0 && unverifiedCount === 0) {
-    advisory_notes.push(`gdp-wired (${version}) proved and kernel-checked ${provenCount} law(s) across ${checkedFiles.join(', ')}`)
+    advisory_notes.push(`gdp-wired (${version}) proved and kernel-checked ${provenCount} law(s) across ${provenFiles.join(', ')}`)
+  } else if (provenCount > 0 && unverifiedCount > 0) {
+    advisory_notes.push(`Partial formal verification: proved ${provenCount} law(s) (${provenFiles.join(', ')}), ${unverifiedCount} unverified/skipped (${skippedFilesList.join(', ')})`)
   }
 
   const status: FormalReviewSummary['status'] =
     issues.length > 0 ? 'FAILED' :
     unavailableReason && evidenceList.length === 0 ? 'UNAVAILABLE' :
+    provenCount > 0 && unverifiedCount > 0 ? 'PARTIAL' :
     provenCount > 0 ? 'PROVEN_CHECKED' : 'FAILED'
 
   return {
@@ -409,6 +466,8 @@ export async function evaluateFormalReview(
     report: baseReport({
       status,
       files: checkedFiles,
+      ...(provenFiles.length > 0 ? { proven_files: provenFiles } : {}),
+      ...(skippedFilesList.length > 0 ? { skipped_files: skippedFilesList } : {}),
       laws_checked: lawsChecked,
       proven: provenCount,
       refuted: refutedCount,
