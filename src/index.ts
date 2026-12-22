@@ -5,7 +5,7 @@ import { ClaimExtractor } from './detectors/claim-extractor.js'
 import { ArtifactClassifier } from './detectors/artifact-classifier.js'
 import { RiskClassifier } from './detectors/risk-classifier.js'
 import { EvidenceChecker } from './detectors/evidence-checker.js'
-import { EvidenceGapDetector } from './detectors/evidence-gap-detector.js'
+import { EvidenceGapDetector, isUsableBuildLog, isUsableTestLog } from './detectors/evidence-gap-detector.js'
 import { SpecCoverageDetector } from './detectors/spec-coverage-detector.js'
 import { SpecCoverageValidator } from './detectors/spec-coverage-validator.js'
 import { TestWeaknessDetector } from './detectors/test-weakness-detector.js'
@@ -26,6 +26,7 @@ import type { TestReportAttestor } from './reports/test-reports.js'
 import { evaluateExecutionEvidence, type ExecutionEvidenceOptions } from './execution-evidence/contract.js'
 import { evaluateSemanticFindings, type SemanticOptions } from './semantic/obligations.js'
 import { evaluateExperimentEvidence, type ExperimentEvidenceOptions } from './evolution/experiment.js'
+import { evaluateFormalReview, type FormalReviewOptions } from './formal/auto.js'
 import { stripDiagnostics } from './diagnostics/diagnostics.js'
 import { buildAssurance, type LlmReviewStatus } from './assurance/assurance.js'
 import { decideL2Run, validateLLMSignals, applyL2Policy, l2RequiredIssue, reviewerFailure, type L2Failure, type L2Policy, type L2ReviewReport } from './engine/l2-policy.js'
@@ -60,6 +61,8 @@ export interface ReviewOptions extends PropertyReviewOptions {
    * Set it from trusted code or the operator's command line, never from the reviewed input.
    */
   l2Policy?: L2Policy
+  /** Hybrid formal verification (gdp-wired) options from trusted caller / CLI flags. */
+  formal?: FormalReviewOptions
 }
 
 const registry = new ExtensionRegistry()
@@ -274,10 +277,12 @@ export const Seal = {
     // Issue #22: the Property review also says what happened to each contract, for the assurance report.
     // Asked once per review too: a second wording or adjudicator pass reuses the verifier's answer.
     const property = await once('property', () => reviewPropertyEvidence(input, options))
+    const formal = await once('formal', () => evaluateFormalReview(input, options))
 
     // Collect all detector findings
     const allDetectorFindings: SealIssue[] = [
       ...property.issues,
+      ...formal.issues,
       ...execution.issues,
       ...semantic.issues,
       ...experiment.issues,
@@ -290,7 +295,7 @@ export const Seal = {
     ]
 
     // Collect advisory notes
-    const advisoryNotes: string[] = [...confResult.advisory_notes]
+    const advisoryNotes: string[] = [...confResult.advisory_notes, ...formal.advisory_notes]
     // Issue #32: name the files whose diff lines the rules did not read, so the skip is reviewable.
     const docFiles = [...new Set([...skippedFiles(input.output, skipForAllRules), ...skippedFiles(input.evidence.diff, skipForAllRules)])]
     if (docFiles.length > 0) {
@@ -349,6 +354,8 @@ export const Seal = {
     const fieldBonus = evidenceFields.filter(f => {
       const val = input.evidence[f]
       if (!val || typeof val !== 'string' || !val.trim()) return false
+      if (f === 'test_log' && !isUsableTestLog(val)) return false
+      if (f === 'build_log' && !isUsableBuildLog(val)) return false
       const failPattern = /\b(FAIL|ERROR|failed|error:)\b/i
       return !failPattern.test(val)
     }).length * 5
@@ -559,6 +566,7 @@ export const Seal = {
       ...(execution.report ? { execution_evidence: execution.report } : {}),
       ...(semantic.report ? { semantic_review: semantic.report } : {}),
       ...(experiment.report ? { experiment_evidence: experiment.report } : {}),
+      ...(options.formal && options.formal.mode !== 'off' ? { formal_verification: formal.report } : {}),
       l2_review: l2,
     }
   },

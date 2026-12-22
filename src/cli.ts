@@ -5,6 +5,7 @@ import { ArtifactType, RiskLevel } from './types.js'
 import { VERSION } from './version.js'
 import { VALID_ARTIFACT_TYPES, VALID_RISK_LEVELS } from './engine/input-normalizer.js'
 import { L2_POLICIES, type L2Policy } from './engine/l2-policy.js'
+import type { FormalReviewMode } from './formal/auto.js'
 import { readFileSync, existsSync, realpathSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -67,6 +68,10 @@ ${BOLD}OPTIONS${RESET}
   --agent-id <id>              Agent identifier for trust memory
   --json                       Raw JSON output (no formatting)
   --artifact-type <type>       Override: llm_response, code_diff, test_plan, design, migration, plan_review
+  --formal <off|auto|required> Hybrid gdp-wired formal verification on annotated stateful files (auto for code/review)
+  --formal-bin <path>          Override path to gdp-wired binary
+  --formal-check-bin <path>    Override path to gdp-wired-check binary
+  --formal-version <ver>       Pinned gdp-wired version string (default 0.73.0)
 
 ${BOLD}EXAMPLES${RESET}
   ${DIM}# Review with LLM reviewer${RESET}
@@ -124,6 +129,8 @@ export function parseArgs(args: string[]) {
         errors.push(`--artifact-type must be one of: ${VALID_ARTIFACT_TYPES.join(', ')}`)
       } else if (key === 'llm-policy' && !(L2_POLICIES as readonly string[]).includes(next)) {
         errors.push(`--llm-policy must be one of: ${L2_POLICIES.join(', ')}`)
+      } else if (key === 'formal' && !['off', 'auto', 'required'].includes(next)) {
+        errors.push('--formal must be one of: off, auto, required')
       }
     } else {
       positional.push(args[i])
@@ -338,6 +345,12 @@ async function run(args: string[]) {
     console.log(`${DIM}Seal reviewing ${artifactFile} (${artifactType})...${RESET}`)
   }
 
+  const formalMode: FormalReviewMode = parsed['formal']
+    ? (parsed['formal'] as FormalReviewMode)
+    : artifactType === 'plan_review'
+      ? 'off'
+      : 'auto'
+
   const verdict = await Seal.review({
     artifact_type: artifactType,
     spec,
@@ -348,6 +361,20 @@ async function run(args: string[]) {
   }, {
     operatorLowRisk: riskHint === 'LOW',
     ...(parsed['llm-policy'] ? { l2Policy: parsed['llm-policy'] as L2Policy } : {}),
+    formal: {
+      mode: formalMode,
+      cwd: process.cwd(),
+      files: existsSync(resolve(filePath)) ? [resolve(filePath)] : [],
+      ...(parsed['formal-bin'] || parsed['formal-check-bin'] || parsed['formal-version']
+        ? {
+            gdpWired: {
+              ...(parsed['formal-bin'] ? { bin: String(parsed['formal-bin']) } : {}),
+              ...(parsed['formal-check-bin'] ? { checkBin: String(parsed['formal-check-bin']) } : {}),
+              ...(parsed['formal-version'] ? { version: String(parsed['formal-version']) } : {}),
+            },
+          }
+        : {}),
+    },
   })
 
   formatVerdict(verdict, jsonOutput)

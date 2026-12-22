@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs'
 import { join, relative, resolve, isAbsolute } from 'node:path'
 import { sha256Json } from '../../execution/receipt.js'
 import type { FormalPropertyResult } from '../evidence.js'
@@ -57,10 +58,23 @@ interface LawOut {
   stopped?: true
   termination?: { kind: 'wall-deadline' | 'work-exhausted'; phase: string }
 }
-interface RuleOut { file: string; entry?: string; ok: boolean; refusals: Array<{ where: string; what: string }>; laws: LawOut[] }
-interface CheckReport { accepted: boolean; claims: Array<{ name: string; accepted: boolean; why?: string }>; malformed?: string }
+interface AssumptionLedgerOut {
+  reachability?: { inferredAssumes?: string[] }
+  unprovedFnFacts?: string[]
+  environment?: string[]
+}
+interface RuleOut {
+  file: string
+  entry?: string
+  ok: boolean
+  refusals: Array<{ where: string; what: string }>
+  laws: LawOut[]
+  assumptions?: AssumptionLedgerOut
+}
+interface CheckReport { kind?: string; accepted: boolean; claims: Array<{ name: string; accepted: boolean; why?: string }>; malformed?: string }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+const stringList = (v: unknown): string[] => Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.trim() !== '') : []
 
 function readCheckOutput(stdout: string): RuleOut[] | undefined {
   let doc: unknown
@@ -70,22 +84,47 @@ function readCheckOutput(stdout: string): RuleOut[] | undefined {
   for (const r of doc.rules) {
     if (!isObj(r) || !Array.isArray(r.laws)) return undefined
     const laws = r.laws.filter((l): l is LawOut => isObj(l) && typeof l.name === 'string' && typeof l.verdict === 'string')
+    const ledger = isObj(r.assumptions)
+      ? {
+          reachability: isObj(r.assumptions.reachability)
+            ? { inferredAssumes: stringList(r.assumptions.reachability.inferredAssumes) }
+            : undefined,
+          unprovedFnFacts: stringList(r.assumptions.unprovedFnFacts),
+          environment: stringList(r.assumptions.environment),
+        }
+      : undefined
     rules.push({
       file: String(r.file ?? ''),
       ...(typeof r.entry === 'string' ? { entry: r.entry } : {}),
       ok: r.ok === true,
       refusals: Array.isArray(r.refusals) ? r.refusals.filter(isObj).map(x => ({ where: String(x.where ?? ''), what: String(x.what ?? '') })) : [],
       laws,
+      ...(ledger ? { assumptions: ledger } : {}),
     })
   }
   return rules
 }
 
-function readCertReport(stdout: string): CheckReport | undefined {
+function isCheckReport(v: unknown): v is CheckReport {
+  return isObj(v) && typeof v.accepted === 'boolean' && Array.isArray(v.claims)
+}
+
+/**
+ * Supports both gdp-wired 0.66's single Report object and gdp-wired 0.73+'s array of
+ * `{ file, report }` entries emitted by `gdp-wired-check --json <cert...>`.
+ */
+function readCertReport(stdout: string, targetFile?: string): CheckReport | undefined {
   let doc: unknown
   try { doc = JSON.parse(stdout) } catch { return undefined }
-  if (!isObj(doc) || typeof doc.accepted !== 'boolean' || !Array.isArray(doc.claims)) return undefined
-  return doc as unknown as CheckReport
+  if (isCheckReport(doc)) return doc
+  if (!Array.isArray(doc) || doc.length === 0) return undefined
+  const entries = doc.filter((item): item is { file?: unknown; report: CheckReport } => isObj(item) && isCheckReport(item.report))
+  if (entries.length === 0) return undefined
+  if (targetFile) {
+    const match = entries.find(e => typeof e.file === 'string' && resolve(e.file) === resolve(targetFile))
+    if (match) return match.report
+  }
+  return entries.length === 1 ? entries[0].report : undefined
 }
 
 const excerpt = (s: string) => s.trim().slice(0, 300)
@@ -132,7 +171,12 @@ export function gdpWiredAdapter(options: GdpWiredOptions): VerifierAdapter {
 
       const assumptions: string[] = []
       const artifacts: Array<{ ref: string; sha256: string }> = []
-      for (const r of rules) for (const x of r.refusals) assumptions.push(`left out by the extractor in ${r.file}: ${x.where}: ${x.what}`)
+      for (const r of rules) {
+        for (const x of r.refusals) assumptions.push(`left out by the extractor in ${r.file}: ${x.where}: ${x.what}`)
+        for (const a of r.assumptions?.reachability?.inferredAssumes ?? []) assumptions.push(`${r.file}: reachability assumes ${a}`)
+        for (const f of r.assumptions?.unprovedFnFacts ?? []) assumptions.push(`${r.file}: unproved fn fact ${f}`)
+        for (const envA of r.assumptions?.environment ?? []) assumptions.push(`${r.file}: environment assumes ${envA}`)
+      }
 
       const results: FormalPropertyResult[] = []
       for (const property_id of job.properties) {
@@ -162,7 +206,11 @@ export function gdpWiredAdapter(options: GdpWiredOptions): VerifierAdapter {
         // Only a certificate this run wrote counts: the tool's output names the path, and could name an old one.
         const certDir = resolve(ctx.workdir, 'certificates')
         const certPath = resolve(certDir, law.cert)
-        const rel = relative(certDir, certPath)
+        let realCertDir = certDir
+        let realCertPath = certPath
+        try { realCertDir = realpathSync(certDir) } catch { /* virtual io or non-existing workdir */ }
+        try { realCertPath = realpathSync(certPath) } catch { /* keep resolved path for non-existing test paths */ }
+        const rel = relative(realCertDir, realCertPath)
         if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
           return { property_id, status: 'INVALID_EVIDENCE', detail: `the certificate is outside this run's certificate directory: ${law.cert}` }
         }
@@ -171,14 +219,14 @@ export function gdpWiredAdapter(options: GdpWiredOptions): VerifierAdapter {
         // file opened without following links, to a read-only place the producer never had, and the kernel
         // checks that copy: the digest in the evidence is of the bytes the kernel read, not of a pathname.
         let snap: { path: string; sha256: string }
-        try { snap = ctx.io.snapshotFile(certPath, certDir) } catch (e) {
+        try { snap = ctx.io.snapshotFile(realCertPath, realCertDir) } catch (e) {
           return { property_id, status: 'INVALID_EVIDENCE', detail: `the certificate could not be snapshotted: ${e instanceof Error ? e.message : String(e)}` }
         }
         const certificate_sha256 = snap.sha256
         const check = await ctx.io.exec(checkBin, [...checkBinArgs, '--json', snap.path], { timeout_ms: ctx.remaining(), max_output_bytes: ctx.max_output_bytes, cwd: ctx.job.cwd })
         runs.push(check)
         if (check.timed_out) return { property_id, status: 'TIMEOUT', detail: 'the certificate check passed the bound' }
-        const report = check.error ? undefined : readCertReport(check.stdout)
+        const report = check.error ? undefined : readCertReport(check.stdout, snap.path)
         if (!report) return { property_id, status: 'TOOL_ERROR', detail: `gdp-wired-check gave no readable result: ${failedRun(check)}` }
         let after: string
         try { after = sha256Bytes(ctx.io.readFile(snap.path)) } catch { after = '' }

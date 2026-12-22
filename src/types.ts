@@ -6,6 +6,7 @@ import type { TestReportInput } from './reports/test-reports.js'
 import type { DiagnosticsReport, SealDiagnostic } from './diagnostics/diagnostics.js'
 import type { AssuranceReport } from './assurance/assurance.js'
 import type { L2ReviewReport } from './engine/l2-policy.js'
+import type { FormalReviewSummary } from './formal/auto.js'
 export type ArtifactType = 'llm_response' | 'code_diff' | 'test_plan' | 'design' | 'migration' | 'plan_review'
 export type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'
 export type Verdict = 'PASS' | 'PASS_WITH_WARNINGS' | 'REVISE' | 'ESCALATE_TO_REVIEWER' | 'BLOCK'
@@ -241,6 +242,8 @@ export interface SealVerdict {
   assurance: AssuranceReport
   /** Issue #23: what the L2 (LLM reviewer) policy asked for and what happened. Set on every Seal.review. */
   l2_review?: L2ReviewReport
+  /** Hybrid formal verification (gdp-wired) summary when --formal or options.formal is enabled. */
+  formal_verification?: FormalReviewSummary
 }
 
 export interface SealExtension {
