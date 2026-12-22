@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import { Seal } from '../../src/index.js'
+import { isUsableBuildLog } from '../../src/detectors/evidence-gap-detector.js'
 
 const baseEvidence = {
   test_log: '',
@@ -132,5 +133,84 @@ describe('P0 anti-confabulation hardening (E001/E002/TW201/TW206/TW207)', () => 
     })
     expect(v.deterministic_findings.some(f => f.rule_id === 'TW207')).toBe(true)
     expect(['ESCALATE_TO_REVIEWER', 'BLOCK']).toContain(v.verdict)
+  })
+
+  it('rejects plural failures, all-skipped TAP, non-test logs, and build error counts while allowing passing test names mentioning "failed"', async () => {
+    const codeDiff = [
+      'diff --git a/src/math.ts b/src/math.ts',
+      '--- a/src/math.ts',
+      '+++ b/src/math.ts',
+      '@@ -1 +1 @@',
+      '-export const add = (a: number, b: number) => a + b',
+      '+export const add = (a: number, b: number) => a + b + 0',
+    ].join('\n')
+
+    for (const badLog of ['10 failures', '1..0 # SKIP', 'hello world']) {
+      const res = await Seal.review({
+        artifact_type: 'code_diff',
+        spec: null,
+        output: 'All tests pass.',
+        evidence: { diff: codeDiff, test_log: badLog, build_log: '' },
+        risk_hint: 'LOW',
+      })
+      expect(res.deterministic_findings.some(f => f.rule_id === 'E001' || f.rule_id === 'TW201')).toBe(true)
+    }
+
+    const nonRunnerCmd = await Seal.review({
+      artifact_type: 'code_diff',
+      spec: null,
+      output: 'All tests pass.',
+      evidence: {
+        diff: codeDiff,
+        test_log: '',
+        build_log: '',
+        references: [{ type: 'command', command: 'bun --version', exit_code: 0, output: '1.4.4' }],
+      },
+      risk_hint: 'LOW',
+    })
+    expect(nonRunnerCmd.deterministic_findings.some(f => f.rule_id === 'E001' || f.rule_id === 'TW201')).toBe(true)
+
+    const catCmd = await Seal.review({
+      artifact_type: 'code_diff',
+      spec: null,
+      output: 'All tests pass.',
+      evidence: {
+        diff: codeDiff,
+        test_log: '',
+        build_log: '',
+        references: [{ type: 'command', command: 'cat spec.md', exit_code: 0, output: 'spec contents' }],
+      },
+      risk_hint: 'LOW',
+    })
+    expect(catCmd.deterministic_findings.some(f => f.rule_id === 'E001' || f.rule_id === 'TW201')).toBe(true)
+
+    const greenWithFailedWord = await Seal.review({
+      artifact_type: 'code_diff',
+      spec: null,
+      output: 'Updated math helper.',
+      evidence: {
+        diff: codeDiff,
+        test_log: '(pass) returns an error when the payment failed\n12 pass\n0 fail\nRan 12 tests across 2 files.',
+        build_log: 'compiled with 0 errors',
+      },
+      risk_hint: 'LOW',
+    })
+    expect(greenWithFailedWord.verdict).toBe('PASS')
+
+    expect(isUsableBuildLog('compiled with 2 errors')).toBe(false)
+    expect(isUsableBuildLog('compiled with 0 errors')).toBe(true)
+
+    const badBuild = await Seal.review({
+      artifact_type: 'code_diff',
+      spec: null,
+      output: 'Build succeeded.',
+      evidence: {
+        diff: codeDiff,
+        test_log: '12 pass\n0 fail',
+        build_log: 'compiled with 2 errors',
+      },
+      risk_hint: 'LOW',
+    })
+    expect(badBuild.deterministic_findings.some(f => f.rule_id === 'E002')).toBe(true)
   })
 })

@@ -127,23 +127,33 @@ export function resolveDynamicProfile(params: {
     if (params.riskLevel === 'LOW' && !docsOnly) {
       testWeaknessRisk = 'MEDIUM'
     }
-    if (!params.l2Policy && isHighRisk) {
+  } else if (resolved === 'carbon') {
+    const lowCeremonyEligible = docsOnly || (params.riskLevel === 'LOW' && !statefulDetected && !isHighRisk)
+    if (lowCeremonyEligible) {
+      if (params.formal?.mode !== 'required') formalMode = 'off'
+      // Never silently turn off an explicitly configured LLM reviewer (--llm).
+      if (!params.l2Policy && !params.hasLlmAdapter) l2Policy = 'off'
+      suppressConfidenceWording = true
+    } else if (params.formal?.mode === undefined) {
+      formalMode = 'auto'
+    }
+  }
+
+  // Non-bypassable risk floor: HIGH/CRITICAL and stateful diffs keep formal + L2 protections
+  // even when carbon or neon was explicitly requested.
+  if (statefulDetected && params.formal?.mode !== 'off' && (resolved === 'helium' || isHighRisk)) {
+    formalMode = 'required'
+  }
+  if (isHighRisk) {
+    suppressConfidenceWording = false
+    if (!params.l2Policy) {
       if (params.hasLlmAdapter) {
         l2Policy = 'required'
       } else {
         advisoryNotes.push(
-          `Dynamic profile 'helium' recommends an L2 LLM review on ${params.riskLevel} changes (no LLM adapter configured; keeping optional).`,
+          `Dynamic profile '${resolved}' recommends an L2 LLM review on ${params.riskLevel} changes (no LLM adapter configured; keeping optional).`,
         )
       }
-    }
-  } else if (resolved === 'carbon') {
-    const lowCeremonyEligible = docsOnly || (params.riskLevel === 'LOW' && !statefulDetected)
-    if (lowCeremonyEligible) {
-      if (params.formal?.mode !== 'required') formalMode = 'off'
-      if (!params.l2Policy) l2Policy = 'off'
-      suppressConfidenceWording = true
-    } else if (params.formal?.mode === undefined) {
-      formalMode = 'auto'
     }
   }
 

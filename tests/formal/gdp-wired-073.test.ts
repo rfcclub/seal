@@ -10,7 +10,7 @@ import { parseArgs } from '../../src/cli.js'
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex')
 
-function fakeIO073(mode: 'proven' | 'broken' | 'unavailable'): VerifierIO {
+function fakeIO073(mode: 'proven' | 'broken' | 'unavailable', checkerExitCode = 0): VerifierIO {
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'seal-073-')))
   const certs = new Map<string, Uint8Array>()
   const certFile = join(work, 'certificates', 'Counter.cap-holds.json')
@@ -67,7 +67,7 @@ function fakeIO073(mode: 'proven' | 'broken' | 'unavailable'): VerifierIO {
           ],
         },
       }]
-      return run(command, args, 0, JSON.stringify(reportArr))
+      return run(command, args, checkerExitCode, JSON.stringify(reportArr))
     },
   }
 }
@@ -176,6 +176,22 @@ describe('gdp-wired@0.73.0 adapter and Seal.review formal integration', () => {
       )
       expect(reqMissingTool.verdict).toBe('BLOCK')
       expect(reqMissingTool.blocking_issues.some(i => i.rule_id === 'FM-001')).toBe(true)
+
+      const failedCheckerExit = await runVerifier(
+        gdpWiredAdapter({ version: '0.73.0' }),
+        {
+          contract: { id: 'c2', sha256: sha('c2') },
+          target: { revision: 'r2', language: 'typescript', files: [{ path: file, sha256: sha(readFileSync(file, 'utf8')) }] },
+          properties: ['cap holds'],
+          limits: { timeout_ms: 5000 },
+        },
+        fakeIO073('proven', 9),
+        { allow_uncontained: true },
+      )
+      expect(failedCheckerExit.status).toBe('ran')
+      if (failedCheckerExit.status !== 'ran') throw new Error('expected ran')
+      expect(failedCheckerExit.evidence.results[0]!.status).toBe('INVALID_EVIDENCE')
+      expect(failedCheckerExit.evidence.results[0]!.detail).toContain('exited non-zero (9)')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

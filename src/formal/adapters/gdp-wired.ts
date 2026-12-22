@@ -237,6 +237,9 @@ export function gdpWiredAdapter(options: GdpWiredOptions): VerifierAdapter {
           const why = report.malformed ?? (refused.map(c => `${c.name}: ${c.why ?? 'refused'}`).join('; ') || 'no claim was checked')
           return { property_id, status: 'INVALID_EVIDENCE', detail: `the kernel refused the certificate: ${why}` }
         }
+        if (check.exit_code !== 0) {
+          return { property_id, status: 'INVALID_EVIDENCE', detail: `gdp-wired-check exited non-zero (${String(check.exit_code)}): ${failedRun(check)}` }
+        }
         if (!report.claims.some(c => c.name === law.name && c.accepted === true)) {
           return { property_id, status: 'INVALID_EVIDENCE', detail: `the certificate does not cover this law; the kernel accepted: ${report.claims.map(c => c.name).join('; ')}` }
         }

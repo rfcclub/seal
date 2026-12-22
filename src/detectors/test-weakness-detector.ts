@@ -1,7 +1,7 @@
 import { SealIssue, ArtifactType, RiskLevel, SealEvidence } from '../types.js'
 import { makeIssue } from '../types.js'
 import { assessRegressionEvidence } from './regression-evidence.js'
-import { isUsableTestLog } from './evidence-gap-detector.js'
+import { isTestRunnerCommand, isUsableTestLog } from './evidence-gap-detector.js'
 import { parseUnifiedDiff, startsLikeDiff } from './diff-lines.js'
 import { isTestPath, skipForAllRules } from './file-kinds.js'
 import type { RiskMatch } from './risk-classifier.js'
@@ -84,7 +84,7 @@ export class TestWeaknessDetector {
     const isImpl = artifact_type === 'code_diff' || artifact_type === 'llm_response' ||
       (artifact_type !== 'plan_review' && hasImplDiffLines(evidence.diff || output))
     const hasPassingCmdRef = evidence.references.some(
-      r => r.type === 'command' && r.exit_code === 0 && /test|spec|jest|vitest|pytest|bun/i.test(r.command) && isUsableTestLog(r.output),
+      r => r.type === 'command' && r.exit_code === 0 && isTestRunnerCommand(r.command) && isUsableTestLog(r.output),
     )
     const hasReport = Array.isArray(evidence.test_reports) && evidence.test_reports.length > 0
     if (isImpl && !isUsableTestLog(test_log) && !hasPassingCmdRef && !hasReport) {

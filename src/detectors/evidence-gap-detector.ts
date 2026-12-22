@@ -14,18 +14,28 @@ export interface EvidenceGapResult {
 const RISK_ORDER = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']
 
 const PLACEHOLDER_LOG_PATTERN = /^(?:n\/a|na|none|null|nil|todo|tbd|placeholder|pending|skipped|-+|\.+)$/i
-const ZERO_TEST_EXECUTION_PATTERN = /\b(?:0\s+tests?\s+ran|ran\s+0\s+tests?|no\s+tests?\s+(?:found|run|executed|matched)|collected\s+0\s+items|0\s+passing|(?<!\d)0\s+pass(?:ed)?)\b/i
-const LOG_FAILURE_PATTERN = /\b(?:command\s+not\s+found|exit\s+code\s+[1-9]\d*|ERR!|FAILED|FAILURE)\b|(?:^|[\s:✓✗×-])FAIL\b/i
-const ZERO_FAIL_OK_PATTERN = /\b0\s+fail(?:ed|ures?)?\b/i
+const ZERO_TEST_EXECUTION_PATTERN = /\b(?:0\s+tests?\s+ran|ran\s+0\s+tests?|no\s+tests?\s+(?:found|run|executed|matched)|collected\s+0\s+items|0\s+passing|(?<!\d)0\s+pass(?:ed)?)\b|^\s*1\.\.0(?:\s|#|$)/im
+const TEST_LOG_FAILURE_PATTERN = /\b(?:command\s+not\s+found|exit\s+code\s+[1-9]\d*|ERR!|[1-9]\d*\s+fail(?:ed|ures?|ing)?|fail(?:ed|ures?)?\s*[:=]\s*[1-9]\d*|Tests?:\s+[^\n]*[1-9]\d*\s+failed)\b|^\s*(?:\(fail\)|---\s*FAIL\b|FAIL[:\s]|✗\s|×\s|FAILED\b)/im
+const POSITIVE_TEST_EXECUTION_PATTERN = /\b(?:[1-9]\d*\s+pass(?:ed|ing)?|[1-9]\d*\s+(?:tests?|samples?|specs?|assertions?|examples?|checks?|cases?|scenarios?|suites?|files?)\s+(?:pass(?:ed|ing)?|ran|succeeded|complete(?:d)?|ok)|(?:pass(?:ed)?|succeeded|ran)\s+[1-9]\d*\s+(?:tests?|samples?|cases?|examples?)|Tests:\s+[1-9]\d*\s+passed|Test\s+Files\s+[1-9]\d*\s+passed|all\s+(?:\d+\s+)?tests?\s+pass(?:ed)?|tests?\s+pass(?:ed)?)\b|^\s*(?:✓|✔|PASS\b|\(pass\)|ok\s+[1-9]\d*\b)/im
+const ZERO_FAIL_OK_PATTERN = /\b0\s+fail(?:ed|ures?|ing)?\b/i
+const NONZERO_BUILD_ERROR_PATTERN = /\b(?:command\s+not\s+found|exit\s+(?:code\s+)?[1-9]\d*|ERR!|build\s+failed|compilation\s+failed|failed\s+to\s+compile|error\s+TS\d+|[1-9]\d*\s+errors?|errors?\s*[:=]\s*[1-9]\d*)\b/i
+const POSITIVE_BUILD_LOG_PATTERN = /\b(?:build\s+(?:succeeded|complete(?:d)?|ok|clean|passed?)|compiled\s+(?:successfully|cleanly|with\s+0\s+errors?)|0\s+errors?|done\s+in\s+\d|built\s+in\s+\d|tsc\b[^\n]*(?:clean|ok|pass|0\s+errors?)|exit\s+(?:code\s+)?0|up\s+to\s+date|no\s+errors?)\b|^\s*(?:✓|✔|PASS|OK)\b/im
+
+export function isTestRunnerCommand(command: string): boolean {
+  return /(?:^|[;&|]\s*|\b)(?:bun\s+test|bun\s+run\s+test|vitest|jest|pytest|py\.test|python\d*\s+-m\s+(?:pytest|unittest)|go\s+test|cargo\s+test|(?:npm|pnpm|yarn)\s+(?:run\s+)?test|node\s+--test|mocha|ava|tap|ctest|rspec|mvn\s+test|gradle\s+test|\.\/[\w./-]*test[\w.-]*)\b/i.test(command)
+}
+
+export function isBuildRunnerCommand(command: string): boolean {
+  return /(?:^|[;&|]\s*|\b)(?:tsc|esbuild|vite\s+build|webpack|rollup|tsup|cargo\s+build|go\s+build|make|cmake|gradle|mvn|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:build|compile|typecheck))\b/i.test(command)
+}
 
 export function isUsableTestLog(log: string): boolean {
   const trimmed = log.trim()
   if (!trimmed || PLACEHOLDER_LOG_PATTERN.test(trimmed)) return false
   if (ZERO_TEST_EXECUTION_PATTERN.test(trimmed)) return false
-  // Allow lines like "12 pass, 0 fail" or "0 failed", but reject failing test logs unless
-  // only "0 fail(ed)" matched.
   const withoutZeroFail = trimmed.replace(new RegExp(ZERO_FAIL_OK_PATTERN.source, 'gi'), '')
-  if (LOG_FAILURE_PATTERN.test(withoutZeroFail)) return false
+  if (TEST_LOG_FAILURE_PATTERN.test(withoutZeroFail)) return false
+  if (!POSITIVE_TEST_EXECUTION_PATTERN.test(trimmed)) return false
   return true
 }
 
@@ -33,9 +43,8 @@ export function isUsableBuildLog(log: string): boolean {
   const trimmed = log.trim()
   if (!trimmed || PLACEHOLDER_LOG_PATTERN.test(trimmed)) return false
   const withoutZeroErrors = trimmed.replace(/\b0\s+errors?\b/gi, '')
-  if (/\b(?:command\s+not\s+found|exit\s+code\s+[1-9]\d*|ERR!|build\s+failed|compilation\s+failed|error\s+TS\d+)\b/i.test(withoutZeroErrors)) {
-    return false
-  }
+  if (NONZERO_BUILD_ERROR_PATTERN.test(withoutZeroErrors)) return false
+  if (!POSITIVE_BUILD_LOG_PATTERN.test(trimmed)) return false
   return true
 }
 
@@ -49,7 +58,7 @@ export class EvidenceGapDetector {
       if (claim.type === 'test_result_claim') {
         const hasLog = isUsableTestLog(evidence.test_log)
         const hasCommandEvidence = evidence.references.some(r =>
-          r.type === 'command' && r.exit_code === 0 && /test|spec|jest|vitest|pytest|bun/i.test(r.command) && isUsableTestLog(r.output)
+          r.type === 'command' && r.exit_code === 0 && isTestRunnerCommand(r.command) && isUsableTestLog(r.output)
         )
         const hasTestReport = Array.isArray(evidence.test_reports) && evidence.test_reports.length > 0
         if (!hasLog && !hasCommandEvidence && !hasTestReport) {
@@ -67,7 +76,7 @@ export class EvidenceGapDetector {
       if (claim.type === 'build_claim') {
         const hasLog = isUsableBuildLog(evidence.build_log)
         const hasCommandEvidence = evidence.references.some(r =>
-          r.type === 'command' && r.exit_code === 0 && /build|compile|make|gradle|maven|tsc/i.test(r.command) && isUsableBuildLog(r.output)
+          r.type === 'command' && r.exit_code === 0 && isBuildRunnerCommand(r.command) && isUsableBuildLog(r.output)
         )
         if (!hasLog && !hasCommandEvidence) {
           issues.push(makeIssue({

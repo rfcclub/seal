@@ -139,4 +139,83 @@ describe('Dynamic workflow profiles (auto | helium | neon | carbon)', () => {
     expect(invalid.errors.length).toBe(1)
     expect(invalid.errors[0]).toContain('--profile must be one of:')
   })
+
+  test('HIGH risk stateful diff enforces required formal and L2 floors under carbon and neon overrides', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'seal-profile-floor-'))
+    try {
+      const target = join(dir, 'auth-quota.ts')
+      writeFileSync(target, 'export function checkQuota(quota: number, token: string) { return Boolean(token && quota > 0) }\n')
+      let llmCalls = 0
+      Seal.withLLM({
+        name: 'fake-llm',
+        review: async () => {
+          llmCalls++
+          return { suspected_issues: [], missing_requirements: [], possible_edge_cases: [], evidence_gaps: [], risk_guess: 'HIGH', confidence: 0.9 }
+        },
+      })
+      try {
+        for (const prof of ['carbon', 'neon', 'auto'] as const) {
+          const verdict = await Seal.review({
+            artifact_type: 'code_diff',
+            spec: 'Check token and quota bounds',
+            output: 'Updated auth quota check.',
+            evidence: {
+              diff: [
+                'diff --git a/auth-quota.ts b/auth-quota.ts',
+                '--- a/auth-quota.ts',
+                '+++ b/auth-quota.ts',
+                '@@ -1 +1 @@',
+                '-export const ok = true',
+                '+export function checkQuota(quota: number, token: string) { return Boolean(token && quota > 0) }',
+              ].join('\n'),
+              test_log: '2 pass, 0 fail',
+              build_log: 'tsc 0 errors',
+            },
+            context: { scope_files: ['auth-quota.ts'] },
+          }, {
+            profile: prof,
+            formal: { cwd: dir, files: [target] },
+          })
+          expect(verdict.risk_level).toBe('HIGH')
+          expect(verdict.dynamic_profile?.applied.formal_mode).toBe('required')
+          expect(verdict.dynamic_profile?.applied.l2_policy).toBe('required')
+          expect(verdict.l2_review?.status).toBe('COMPLETED')
+        }
+        expect(llmCalls).toBe(3)
+      } finally {
+        Seal.withLLM(null)
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('docs-only change with configured --llm keeps L2 optional rather than silently turning it off', async () => {
+    let called = 0
+    Seal.withLLM({
+      name: 'docs-llm',
+      review: async () => {
+        called++
+        return { suspected_issues: [], missing_requirements: [], possible_edge_cases: [], evidence_gaps: [], risk_guess: 'LOW', confidence: 0.95 }
+      },
+    })
+    try {
+      const verdict = await Seal.review({
+        artifact_type: 'code_diff',
+        spec: 'Docs update',
+        output: 'Updated docs/security.md.',
+        evidence: {
+          diff: 'diff --git a/docs/security.md b/docs/security.md\n--- a/docs/security.md\n+++ b/docs/security.md\n@@ -1 +1,2 @@\n # Security\n+Admins note debug port.',
+          test_log: '',
+          build_log: '',
+        },
+      }, { profile: 'auto' })
+      expect(verdict.dynamic_profile?.resolved).toBe('carbon')
+      expect(verdict.dynamic_profile?.applied.l2_policy).toBe('optional')
+      expect(verdict.l2_review?.status).toBe('COMPLETED')
+      expect(called).toBe(1)
+    } finally {
+      Seal.withLLM(null)
+    }
+  })
 })
