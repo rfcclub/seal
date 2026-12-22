@@ -5,7 +5,7 @@ import { ClaimExtractor } from './detectors/claim-extractor.js'
 import { ArtifactClassifier } from './detectors/artifact-classifier.js'
 import { RiskClassifier } from './detectors/risk-classifier.js'
 import { EvidenceChecker } from './detectors/evidence-checker.js'
-import { EvidenceGapDetector } from './detectors/evidence-gap-detector.js'
+import { EvidenceGapDetector, isUsableBuildLog, isUsableTestLog } from './detectors/evidence-gap-detector.js'
 import { SpecCoverageDetector } from './detectors/spec-coverage-detector.js'
 import { SpecCoverageValidator } from './detectors/spec-coverage-validator.js'
 import { TestWeaknessDetector } from './detectors/test-weakness-detector.js'
@@ -26,9 +26,11 @@ import type { TestReportAttestor } from './reports/test-reports.js'
 import { evaluateExecutionEvidence, type ExecutionEvidenceOptions } from './execution-evidence/contract.js'
 import { evaluateSemanticFindings, type SemanticOptions } from './semantic/obligations.js'
 import { evaluateExperimentEvidence, type ExperimentEvidenceOptions } from './evolution/experiment.js'
+import { evaluateFormalReview, type FormalReviewOptions } from './formal/auto.js'
 import { stripDiagnostics } from './diagnostics/diagnostics.js'
 import { buildAssurance, type LlmReviewStatus } from './assurance/assurance.js'
 import { decideL2Run, validateLLMSignals, applyL2Policy, l2RequiredIssue, reviewerFailure, type L2Failure, type L2Policy, type L2ReviewReport } from './engine/l2-policy.js'
+import { resolveDynamicProfile, type DynamicProfile } from './engine/dynamic-profile.js'
 import { VERSION } from './version.js'
 
 /** Options from the calling application, separate from the reviewed input. */
@@ -60,6 +62,10 @@ export interface ReviewOptions extends PropertyReviewOptions {
    * Set it from trusted code or the operator's command line, never from the reviewed input.
    */
   l2Policy?: L2Policy
+  /** Hybrid formal verification (gdp-wired) options from trusted caller / CLI flags. */
+  formal?: FormalReviewOptions
+  /** Dynamic rigor profile (`off` | `auto` | `helium` | `neon` | `carbon`). Defaults to `off` in API for backwards compat. */
+  profile?: DynamicProfile
 }
 
 const registry = new ExtensionRegistry()
@@ -196,7 +202,18 @@ export const Seal = {
       if (riskResult.risk_level === 'LOW' || riskResult.risk_level === 'MEDIUM') riskResult.risk_level = 'HIGH'
     }
 
-    // Step 5: Check evidence envelopes (with citation verification)
+    // Step 4b: Resolve dynamic workflow profile (auto | helium | neon | carbon)
+    const dynProfile = resolveDynamicProfile({
+      requested: options.profile,
+      input,
+      riskLevel: riskResult.risk_level,
+      formal: options.formal,
+      l2Policy: options.l2Policy,
+      hasLlmAdapter: !!llmAdapter,
+    })
+    const effectiveFormalOptions = dynProfile.formalMode
+      ? { ...(options.formal ?? {}), mode: dynProfile.formalMode }
+      : options.formal
     const evidenceResults = EvidenceChecker.check(input.evidence.references, { mode: 'portable' })
 
     // Collect evidence checker issues
@@ -221,7 +238,8 @@ export const Seal = {
     const spans = internal.suppress?.spans ?? []
     const gapClaims = spans.length === 0 ? claims : claims.filter(c =>
       !spans.some(s => s.rule_id === CLAIM_RULE[c.type] && c.start_pos >= s.start && c.end_pos <= s.end))
-    const gapResult = EvidenceGapDetector.detect(gapClaims, input.evidence, riskResult.risk_level)
+    const reportContext = { spec: input.spec, attestTestReport: options.attestTestReport, reviewedRevision: options.reviewedRevision }
+    const gapResult = EvidenceGapDetector.detect(gapClaims, input.evidence, riskResult.risk_level, reportContext)
 
     // Step 7: Spec coverage — use SpecCoverageValidator (Level 1) when test_log available
     // Falls back to SpecCoverageDetector (keyword-based) when no test_log for backward compat
@@ -242,9 +260,10 @@ export const Seal = {
     const testResult = TestWeaknessDetector.detect({
       artifact_type: input.artifact_type,
       output: input.output,
-      risk_level: riskResult.risk_level,
+      risk_level: dynProfile.testWeaknessRisk,
       auth_flagged: authFlagged,
       auth_matches: [...riskResult.high_matches, ...riskResult.removed_high_matches],
+      report_context: reportContext,
     }, input.evidence)
 
     // Step 9: Confidence language detection (now with structural claims)
@@ -256,6 +275,7 @@ export const Seal = {
       structural_claims: structuralClaims,
       suppressed_spans: spans,
     })
+    const effectiveConfIssues = dynProfile.suppressConfidenceWording ? [] : confResult.issues
 
     // Issue #20: trusted execution evidence (strict mode) or a note that the logs are only text (heuristic mode).
     // A trusted verifier is asked once per review, even when an adjudicator runs a second pass.
@@ -274,10 +294,12 @@ export const Seal = {
     // Issue #22: the Property review also says what happened to each contract, for the assurance report.
     // Asked once per review too: a second wording or adjudicator pass reuses the verifier's answer.
     const property = await once('property', () => reviewPropertyEvidence(input, options))
+    const formal = await once('formal', () => evaluateFormalReview(input, { ...options, formal: effectiveFormalOptions }))
 
     // Collect all detector findings
     const allDetectorFindings: SealIssue[] = [
       ...property.issues,
+      ...formal.issues,
       ...execution.issues,
       ...semantic.issues,
       ...experiment.issues,
@@ -286,11 +308,15 @@ export const Seal = {
       ...specDetectorResult.issues,
       ...specCoverageResult.issues,
       ...testResult.issues,
-      ...confResult.issues,
+      ...effectiveConfIssues,
     ]
 
     // Collect advisory notes
-    const advisoryNotes: string[] = [...confResult.advisory_notes]
+    const advisoryNotes: string[] = [
+      ...confResult.advisory_notes,
+      ...formal.advisory_notes,
+      ...dynProfile.advisoryNotes,
+    ]
     // Issue #32: name the files whose diff lines the rules did not read, so the skip is reviewable.
     const docFiles = [...new Set([...skippedFiles(input.output, skipForAllRules), ...skippedFiles(input.evidence.diff, skipForAllRules)])]
     if (docFiles.length > 0) {
@@ -349,6 +375,8 @@ export const Seal = {
     const fieldBonus = evidenceFields.filter(f => {
       const val = input.evidence[f]
       if (!val || typeof val !== 'string' || !val.trim()) return false
+      if (f === 'test_log' && !isUsableTestLog(val)) return false
+      if (f === 'build_log' && !isUsableBuildLog(val)) return false
       const failPattern = /\b(FAIL|ERROR|failed|error:)\b/i
       return !failPattern.test(val)
     }).length * 5
@@ -364,7 +392,7 @@ export const Seal = {
     const detectorScore = Math.min(100, HeuristicScorer.computeDetectorScore(allDeductions) + evidenceBonus)
 
     // Step 11: LLM reviewer (L2), under the policy the caller set (issue #23)
-    const l2Policy: L2Policy = options.l2Policy ?? 'optional'
+    const l2Policy: L2Policy = dynProfile.l2Policy
     let llmSignals: LLMSignals | null = null
     let llmIssues: SealIssue[] = []
     const assumptions_detected = [...specCoverageResult.assumptions, ...specDetectorResult.assumptions]
@@ -559,6 +587,8 @@ export const Seal = {
       ...(execution.report ? { execution_evidence: execution.report } : {}),
       ...(semantic.report ? { semantic_review: semantic.report } : {}),
       ...(experiment.report ? { experiment_evidence: experiment.report } : {}),
+      ...(effectiveFormalOptions && effectiveFormalOptions.mode !== 'off' ? { formal_verification: formal.report } : {}),
+      ...(dynProfile.report ? { dynamic_profile: dynProfile.report } : {}),
       l2_review: l2,
     }
   },
@@ -582,6 +612,8 @@ export { ASSURANCE_SCHEMA_VERSION, ASSURANCE_FAMILIES, ASSURANCE_SCORE_NOTE, ASS
 export type {
   AssuranceReport, AssuranceEntry, AssuranceFamily, AssuranceLevel, CheckStatus, CheckMethod, CheckOutcome, CheckAuthority, InventorySource, CoverageCounts, LlmReviewStatus, AssuranceInput,
 } from './assurance/assurance.js'
+export { DYNAMIC_PROFILES, resolveDynamicProfile } from './engine/dynamic-profile.js'
+export type { DynamicProfile, DynamicProfileReport, DynamicProfileResolution, ResolvedProfileTier } from './engine/dynamic-profile.js'
 export * from './execution/index.js'
 export * from './formal/index.js'
 export { readTestReport, bindScenarios, attestTestReportsByDigest, TEST_REPORT_FORMATS, MAX_REPORT_BYTES } from './reports/test-reports.js'

@@ -3,6 +3,7 @@ import { isTestPath, skipForAllRules, skipForWordingRules } from '../detectors/f
 import { isMandatoryExecutionFinding } from '../execution-evidence/contract.js'
 import { isForcingSemanticFinding } from '../semantic/obligations.js'
 import { isExperimentFinding } from '../evolution/experiment.js'
+import { isFormalFinding } from '../formal/auto.js'
 import { SealIssue, SealInput, LLMSignals, Verdict, RiskLevel, maxVerdict, makeIssue, normalizeVerdict } from '../types.js'
 
 // AX501: destructive commands — requires word boundary only before, not after (/ is non-word)
@@ -93,9 +94,15 @@ export class PolicyEngine {
     // incomparable benchmark escalates; every other problem blocks.
     // Issue #21: semantic findings resolved by trusted results, or left unresolved under policy.
     // Issue #24: a self-improvement experiment that is not a clear, trusted held-out improvement.
-    const execution = all_findings.filter(f => isMandatoryExecutionFinding(f) || isForcingSemanticFinding(f) || isExperimentFinding(f))
+    const execution = all_findings.filter(f => isMandatoryExecutionFinding(f) || isForcingSemanticFinding(f) || isExperimentFinding(f) || isFormalFinding(f))
     if (execution.some(f => f.required_verdict === 'BLOCK')) verdict = 'BLOCK'
     else if (execution.length) verdict = maxVerdict(verdict, 'ESCALATE_TO_REVIEWER')
+
+    if (all_findings.some(f => (f.rule_id === 'TW206' || f.rule_id === 'TW207') && f.required_verdict === 'BLOCK')) {
+      verdict = 'BLOCK'
+    } else if (all_findings.some(f => (f.rule_id === 'TW206' || f.rule_id === 'TW207') && f.required_verdict === 'ESCALATE_TO_REVIEWER')) {
+      verdict = maxVerdict(verdict, 'ESCALATE_TO_REVIEWER')
+    }
 
     // Validate risk_level — unknown risk treated as CRITICAL (fail-safe)
     const riskLevelSafe: RiskLevel = RISK_ORDER.includes(risk_level as RiskLevel)

@@ -5,6 +5,8 @@ import { ArtifactType, RiskLevel } from './types.js'
 import { VERSION } from './version.js'
 import { VALID_ARTIFACT_TYPES, VALID_RISK_LEVELS } from './engine/input-normalizer.js'
 import { L2_POLICIES, type L2Policy } from './engine/l2-policy.js'
+import { DYNAMIC_PROFILES, type DynamicProfile } from './engine/dynamic-profile.js'
+import type { FormalReviewMode } from './formal/auto.js'
 import { readFileSync, existsSync, realpathSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -67,6 +69,12 @@ ${BOLD}OPTIONS${RESET}
   --agent-id <id>              Agent identifier for trust memory
   --json                       Raw JSON output (no formatting)
   --artifact-type <type>       Override: llm_response, code_diff, test_plan, design, migration, plan_review
+  --formal <off|auto|required> Hybrid gdp-wired formal verification on annotated stateful files (auto for code/review)
+  --formal-bin <path>          Override path to gdp-wired binary
+  --formal-check-bin <path>    Override path to gdp-wired-check binary
+  --formal-version <ver>       Pinned gdp-wired version string (default 0.73.0)
+  --profile <off|auto|helium|neon|carbon>
+                               Dynamic rigor profile adapting checks to risk & model tier (default: auto)
 
 ${BOLD}EXAMPLES${RESET}
   ${DIM}# Review with LLM reviewer${RESET}
@@ -124,6 +132,10 @@ export function parseArgs(args: string[]) {
         errors.push(`--artifact-type must be one of: ${VALID_ARTIFACT_TYPES.join(', ')}`)
       } else if (key === 'llm-policy' && !(L2_POLICIES as readonly string[]).includes(next)) {
         errors.push(`--llm-policy must be one of: ${L2_POLICIES.join(', ')}`)
+      } else if (key === 'formal' && !['off', 'auto', 'required'].includes(next)) {
+        errors.push('--formal must be one of: off, auto, required')
+      } else if (key === 'profile' && !(DYNAMIC_PROFILES as readonly string[]).includes(next)) {
+        errors.push(`--profile must be one of: ${DYNAMIC_PROFILES.join(', ')}`)
       }
     } else {
       positional.push(args[i])
@@ -151,7 +163,7 @@ function formatVerdict(v: any, json: boolean) {
 
   console.log(`\n${BOLD}┌─ Seal v${v.version} Verdict ──────────────────────┐${RESET}`)
   console.log(`${BOLD}│${RESET}  ${c}${BOLD}${v.verdict}${RESET}  ${DIM}(trust: ${v.trust_score})${RESET}  ${scoreBar}`)
-  console.log(`${BOLD}│${RESET}  Risk: ${v.risk_level}`)
+  console.log(`${BOLD}│${RESET}  Risk: ${v.risk_level}${v.dynamic_profile ? `  ${DIM}(profile: ${v.dynamic_profile.resolved}${v.dynamic_profile.requested === 'auto' ? ' via auto' : ''})${RESET}` : ''}`)
   // Issue #22: say what the verdict rests on, so a PASS on pasted logs does not read like verified evidence.
   if (v.assurance) console.log(`${BOLD}│${RESET}  ${DIM}${assuranceLine(v.assurance)}${RESET}`)
   // Issue #23: say what happened to the LLM review when one was asked for or required.
@@ -338,6 +350,17 @@ async function run(args: string[]) {
     console.log(`${DIM}Seal reviewing ${artifactFile} (${artifactType})...${RESET}`)
   }
 
+  const profile: DynamicProfile = parsed['profile']
+    ? (parsed['profile'] as DynamicProfile)
+    : artifactType === 'plan_review'
+      ? 'off'
+      : 'auto'
+  const formalMode: FormalReviewMode | undefined = parsed['formal']
+    ? (parsed['formal'] as FormalReviewMode)
+    : profile === 'off'
+      ? (artifactType === 'plan_review' ? 'off' : 'auto')
+      : undefined
+
   const verdict = await Seal.review({
     artifact_type: artifactType,
     spec,
@@ -348,6 +371,21 @@ async function run(args: string[]) {
   }, {
     operatorLowRisk: riskHint === 'LOW',
     ...(parsed['llm-policy'] ? { l2Policy: parsed['llm-policy'] as L2Policy } : {}),
+    profile,
+    formal: {
+      ...(formalMode ? { mode: formalMode } : {}),
+      cwd: process.cwd(),
+      files: existsSync(resolve(filePath)) ? [resolve(filePath)] : [],
+      ...(parsed['formal-bin'] || parsed['formal-check-bin'] || parsed['formal-version']
+        ? {
+            gdpWired: {
+              ...(parsed['formal-bin'] ? { bin: String(parsed['formal-bin']) } : {}),
+              ...(parsed['formal-check-bin'] ? { checkBin: String(parsed['formal-check-bin']) } : {}),
+              ...(parsed['formal-version'] ? { version: String(parsed['formal-version']) } : {}),
+            },
+          }
+        : {}),
+    },
   })
 
   formatVerdict(verdict, jsonOutput)

@@ -1,6 +1,9 @@
 import { SealIssue, ArtifactType, RiskLevel, SealEvidence } from '../types.js'
 import { makeIssue } from '../types.js'
 import { assessRegressionEvidence } from './regression-evidence.js'
+import { hasPassingTestReport, isTestRunnerCommand, isUsableTestLog, type TestReportVerifyContext } from './evidence-gap-detector.js'
+import { parseUnifiedDiff, startsLikeDiff } from './diff-lines.js'
+import { isTestPath, skipForAllRules } from './file-kinds.js'
 import type { RiskMatch } from './risk-classifier.js'
 
 const NEGATIVE_TEST_PATTERN = /\b(fail|error|exception|invalid|unauthorized|forbidden|edge|negative|reject|timeout|backoff)\b/i
@@ -30,6 +33,18 @@ export function isBugFixClaim(output: string): boolean {
 }
 // Auth test evidence: literal keywords + semantic equivalents (budget exhausted, no candidate, access denied, etc.)
 const AUTH_UNAUTH_PATTERN = /\b(unauthorized|forbidden|403|401|permission.?denied|access.?denied|exhausted|no (?:candidate|access|permission)|not (?:allowed|permitted|authorized)|reject(?:ed)?(?:\s+\w+)?\s*(?:access|action|request))\b/i
+const ZERO_RUN_OR_ONLY_LOG_PATTERN = /\b(?:0\s+tests?\s+ran|ran\s+0\s+tests?|no\s+tests?\s+(?:found|run|executed|matched)|collected\s+0\s+items|0\s+passing|(?<!\d)0\s+pass(?:ed)?)\b/i
+const FILTERED_RUN_LOG_PATTERN = /(?:--grep\b|--test-name-pattern\b|--testNamePattern\b|--filter\b|(?:^|[\s"'=])(?:-t|-k)(?:=|\s|$))/i
+const TEST_BYPASS_ONLY_DIFF = /\.(?:only)\s*\(|\b(?:fdescribe|fit)\s*\(/
+const TEST_BYPASS_SKIP_DIFF = /\.(?:skip|todo)\s*\(|\b(?:xit|xdescribe|xtest)\s*\(|@pytest\.mark\.skip\b|\bt\.Skip\s*\(|#\[ignore\b/
+const ASSERTION_CALL_PATTERN = /\b(?:expect\s*\(|assert(?:\.\w+)?\s*\(|assert(?:Equals|True|False|Throws|Rejects|StrictEqual|DeepStrictEqual|Match)\s*\()/
+
+function hasImplDiffLines(text: string): boolean {
+  if (!text || !startsLikeDiff(text)) return false
+  const parsed = parseUnifiedDiff(text)
+  if (!parsed.unified) return false
+  return parsed.lines.some(l => l.file === undefined || (!skipForAllRules(l.file) && !isTestPath(l.file)))
+}
 
 function describeMatch(m: RiskMatch): string {
   const where = m.file !== undefined ? `${m.file}:${m.line}` : `line ${m.line}`
@@ -59,22 +74,88 @@ export class TestWeaknessDetector {
     auth_flagged: boolean
     /** The lines that set the auth flag (from RiskClassifier); named in the TW205 finding. */
     auth_matches?: RiskMatch[]
+    /** Host-attestation context for validating structured evidence.test_reports. */
+    report_context?: TestReportVerifyContext
   }, evidence: SealEvidence): TestWeaknessResult {
-    const { artifact_type, output, risk_level, auth_flagged, auth_matches } = params
+    const { artifact_type, output, risk_level, auth_flagged, auth_matches, report_context } = params
     const { test_log } = evidence
     const issues: SealIssue[] = []
     let trust_deductions = 0
 
-    // TW201: implementation without tests
-    const isImpl = artifact_type === 'code_diff' || artifact_type === 'llm_response'
-    if (isImpl && test_log.trim() === '') {
+    // TW201: implementation without tests (including diffs disguised via non-code artifact_type)
+    const isImpl = artifact_type === 'code_diff' || artifact_type === 'llm_response' ||
+      (artifact_type !== 'plan_review' && hasImplDiffLines(evidence.diff || output))
+    const hasPassingCmdRef = evidence.references.some(
+      r => r.type === 'command' && r.exit_code === 0 && isTestRunnerCommand(r.command) && isUsableTestLog(r.output),
+    )
+    const hasReport = hasPassingTestReport(evidence, report_context)
+    if (isImpl && !isUsableTestLog(test_log) && !hasPassingCmdRef && !hasReport) {
       issues.push(makeIssue({
         type: 'TEST_GAP', severity: 'HIGH', layer: 'L4', source: 'core',
         rule_id: 'TW201', trust_deduction: 15,
-        evidence: 'Implementation artifact has no test evidence',
-        required_fix: 'Provide test_log demonstrating test coverage',
+        evidence: test_log.trim() === '' ? 'Implementation artifact has no test evidence' : 'Implementation artifact has no test evidence (log is placeholder, failing, or ran zero tests)',
+        required_fix: 'Provide passing test_log demonstrating test coverage',
       }))
       trust_deductions += 15
+    }
+
+    // TW206: vacuous test logs (0 tests ran), filtered/skipped test runs, or newly added .only/.skip in diff
+    const diffSource = evidence.diff && startsLikeDiff(evidence.diff) ? evidence.diff : (startsLikeDiff(output) ? output : '')
+    const parsedDiff = diffSource ? parseUnifiedDiff(diffSource) : null
+    if (test_log.trim().length > 0 && ZERO_RUN_OR_ONLY_LOG_PATTERN.test(test_log)) {
+      issues.push(makeIssue({
+        type: 'TEST_GAP', severity: 'CRITICAL', layer: 'L4', source: 'core',
+        rule_id: 'TW206', required_verdict: 'BLOCK', trust_deduction: 25,
+        evidence: 'Test log shows zero executed or zero passing tests',
+        required_fix: 'Run the real test suite with non-zero passing assertions and record the output',
+      }))
+      trust_deductions += 25
+    } else if (test_log.trim().length > 0 && FILTERED_RUN_LOG_PATTERN.test(test_log)) {
+      issues.push(makeIssue({
+        type: 'TEST_GAP', severity: 'HIGH', layer: 'L4', source: 'core',
+        rule_id: 'TW206', trust_deduction: 15,
+        evidence: 'Test log shows a filtered test run (--grep/-t/-k/--filter) instead of the full suite',
+        required_fix: 'Run the unfiltered test suite without test name filters',
+      }))
+      trust_deductions += 15
+    } else if (parsedDiff?.unified) {
+      const testAddedLines = parsedDiff.lines.filter(l => l.kind === 'added' && (l.file === undefined || isTestPath(l.file)))
+      const addedOnly = testAddedLines.find(l => TEST_BYPASS_ONLY_DIFF.test(l.text))
+      const addedSkip = testAddedLines.find(l => TEST_BYPASS_SKIP_DIFF.test(l.text))
+      if (addedOnly) {
+        issues.push(makeIssue({
+          type: 'TEST_GAP', severity: 'CRITICAL', layer: 'L4', source: 'core',
+          rule_id: 'TW206', required_verdict: 'BLOCK', trust_deduction: 25,
+          evidence: `Focused test modifier (.only/fit/fdescribe) added${addedOnly.file ? ` in ${addedOnly.file}:${addedOnly.line}` : ''}`,
+          required_fix: 'Remove .only/fit/fdescribe so the full suite runs',
+        }))
+        trust_deductions += 25
+      } else if (addedSkip) {
+        issues.push(makeIssue({
+          type: 'TEST_GAP', severity: 'HIGH', layer: 'L4', source: 'core',
+          rule_id: 'TW206', trust_deduction: 15,
+          evidence: `Skipped/todo test added${addedSkip.file ? ` in ${addedSkip.file}:${addedSkip.line}` : ''}`,
+          required_fix: 'Enable and run the skipped test instead of disabling coverage',
+        }))
+        trust_deductions += 15
+      }
+    }
+
+    // TW207: deleted test assertions without replacement in test diff
+    if (parsedDiff?.unified) {
+      const testLines = parsedDiff.lines.filter(l => l.file !== undefined && isTestPath(l.file))
+      const removedAssertions = testLines.filter(l => l.kind === 'removed' && ASSERTION_CALL_PATTERN.test(l.text))
+      const addedAssertions = testLines.filter(l => l.kind === 'added' && ASSERTION_CALL_PATTERN.test(l.text))
+      if (removedAssertions.length > 0 && addedAssertions.length < removedAssertions.length) {
+        const sample = removedAssertions[0]!
+        issues.push(makeIssue({
+          type: 'TEST_GAP', severity: 'CRITICAL', layer: 'L4', source: 'core',
+          rule_id: 'TW207', required_verdict: 'ESCALATE_TO_REVIEWER', trust_deduction: 20,
+          evidence: `Test diff removed ${removedAssertions.length} assertion(s) (added ${addedAssertions.length}), e.g. ${sample.file}:${sample.line}`,
+          required_fix: 'Restore or replace deleted test assertions cleanly before shipping',
+        }))
+        trust_deductions += 20
+      }
     }
 
     // TW202: happy path only for MEDIUM+ risk
