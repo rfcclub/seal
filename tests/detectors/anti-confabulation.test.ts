@@ -298,11 +298,41 @@ describe('P0 anti-confabulation hardening (E001/E002/TW201/TW206/TW207)', () => 
     expect(garbageReports.deterministic_findings.some(f => f.rule_id === 'TW201')).toBe(true)
 
     // Pytest non-zero error summaries and all-skipped Maven summaries reject cleanly; controls accept
+    const mavenMultiClassGreen = [
+      '[INFO] Running com.acme.LegacyQuotaTest',
+      '[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 4, Time elapsed: 0.02 s - in com.acme.LegacyQuotaTest',
+      '[INFO] Running com.acme.QuotaTest',
+      '[INFO] Tests run: 12, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.31 s - in com.acme.QuotaTest',
+      '[INFO] Results:',
+      '[INFO] Tests run: 16, Failures: 0, Errors: 0, Skipped: 4',
+      '[INFO] BUILD SUCCESS',
+    ].join('\n')
+    const mavenMultiClassAllSkipped = [
+      '[INFO] Running com.acme.LegacyQuotaTest',
+      '[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 4, Time elapsed: 0.02 s - in com.acme.LegacyQuotaTest',
+      '[INFO] Running com.acme.QuotaTest',
+      '[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 2, Time elapsed: 0.01 s - in com.acme.QuotaTest',
+      '[INFO] Results:',
+      '[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 6',
+      '[INFO] BUILD SUCCESS',
+    ].join('\n')
+    const mavenMultiClassOneFailure = [
+      '[INFO] Running com.acme.LegacyQuotaTest',
+      '[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 4, Time elapsed: 0.02 s - in com.acme.LegacyQuotaTest',
+      '[INFO] Running com.acme.QuotaTest',
+      '[INFO] Tests run: 12, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.31 s - in com.acme.QuotaTest',
+      '[INFO] Results:',
+      '[INFO] Tests run: 16, Failures: 1, Errors: 0, Skipped: 4',
+      '[INFO] BUILD FAILURE',
+    ].join('\n')
+
     for (const badSummary of [
       '1 passed, 1 error',
       '1 passed, 2 errors in 0.05s',
       '==== ERRORS ====\nE collection error\n1 passed',
       'Tests run: 2, Failures: 0, Errors: 0, Skipped: 2',
+      mavenMultiClassAllSkipped,
+      mavenMultiClassOneFailure,
     ]) {
       expect(isUsableTestLog(badSummary)).toBe(false)
     }
@@ -310,6 +340,7 @@ describe('P0 anti-confabulation hardening (E001/E002/TW201/TW206/TW207)', () => 
       '1 passed',
       '1 passed, 0 errors',
       'Tests run: 2, Failures: 0, Errors: 0, Skipped: 1',
+      mavenMultiClassGreen,
     ]) {
       expect(isUsableTestLog(goodSummary)).toBe(true)
     }

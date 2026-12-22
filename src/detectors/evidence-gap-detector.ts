@@ -73,18 +73,21 @@ export function isUsableTestLog(log: string): boolean {
     const hasPositiveHashPass = /^\s*#\s*pass\s+[1-9]\d*\b/im.test(trimmed)
     if (!hasPositiveTapOk && !hasPositiveHashPass) return false
   }
-  // Maven summary: require Tests run - Skipped >= 1 with Failures: 0 and Errors: 0
+  // Maven summary: reject any Failures/Errors > 0; require at least one summary line with Tests run - Skipped >= 1
+  let hasMavenSummary = false
   let mavenPositive = false
   let mavenMatch: RegExpExecArray | null
   const mavenRe = new RegExp(MAVEN_SUMMARY_RE.source, MAVEN_SUMMARY_RE.flags)
   while ((mavenMatch = mavenRe.exec(trimmed)) !== null) {
+    hasMavenSummary = true
     const runCount = Number(mavenMatch[1])
     const failCount = Number(mavenMatch[2])
     const errCount = Number(mavenMatch[3])
     const skipCount = mavenMatch[4] !== undefined ? Number(mavenMatch[4]) : 0
-    if (failCount > 0 || errCount > 0 || runCount - skipCount <= 0) return false
-    mavenPositive = true
+    if (failCount > 0 || errCount > 0) return false
+    if (runCount - skipCount > 0) mavenPositive = true
   }
+  if (hasMavenSummary && !mavenPositive) return false
   const withoutPassingTitles = trimmed.replace(PASSING_TEST_CASE_TITLE_LINE, '')
   const withoutZeroFail = withoutPassingTitles.replace(ZERO_FAIL_OK_PATTERN, '')
   if (TEST_LOG_FAILURE_PATTERN.test(withoutZeroFail)) return false
