@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'bun:test'
 import { Seal } from '../../src/index.js'
 import { attestTestReportsByDigest } from '../../src/reports/test-reports.js'
-import { isTestRunnerCommand, isUsableBuildLog, isUsableTestLog } from '../../src/detectors/evidence-gap-detector.js'
+import { isTestRunnerCommand, isUsableBuildLog, isUsableTestLog, stripBenignCargoZeroSummaries } from '../../src/detectors/evidence-gap-detector.js'
 
 const baseEvidence = {
   test_log: '',
@@ -371,5 +371,225 @@ describe('P0 anti-confabulation hardening (E001/E002/TW201/TW206/TW207)', () => 
     }, { attestTestReport: attestor, reviewedRevision: 'rev-wrong' })
     expect(wrongRev.deterministic_findings.some(f => f.rule_id === 'E001')).toBe(true)
     expect(wrongRev.deterministic_findings.some(f => f.rule_id === 'TW201')).toBe(true)
+  })
+
+  it('accepts multi-target Cargo logs with benign zero-test sections while blocking all-zero, failing, and non-Cargo zero-test logs (#100)', async () => {
+    const codeDiff = [
+      'diff --git a/src/lib.rs b/src/lib.rs',
+      '--- a/src/lib.rs',
+      '+++ b/src/lib.rs',
+      '@@ -1 +1 @@',
+      '-pub fn add(a: i32, b: i32) -> i32 { a + b }',
+      '+pub fn add(a: i32, b: i32) -> i32 { a + b + 0 }',
+    ].join('\n')
+
+    const cargoIssue100 = [
+      'running 12 tests',
+      'test result: ok. 12 passed; 0 failed',
+      '',
+      'running 0 tests',
+      'test result: ok. 0 passed; 0 failed',
+    ].join('\n')
+
+    const cargoReversedWithSuffix = [
+      'running 0 tests',
+      'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s',
+      '',
+      'running 12 tests',
+      'test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s',
+    ].join('\n')
+
+    // Helper sanity checks
+    expect(stripBenignCargoZeroSummaries(cargoIssue100)).toContain('12 passed; 0 failed')
+    expect(stripBenignCargoZeroSummaries(cargoIssue100)).not.toContain('0 passed; 0 failed')
+
+    for (const greenCargo of [cargoIssue100, cargoReversedWithSuffix]) {
+      expect(isUsableTestLog(greenCargo)).toBe(true)
+
+      const viaTestLog = await Seal.review({
+        artifact_type: 'code_diff',
+        spec: null,
+        output: 'Updated add helper; all tests pass.',
+        evidence: { ...baseEvidence, diff: codeDiff, test_log: greenCargo },
+        risk_hint: 'LOW',
+      })
+      expect(viaTestLog.deterministic_findings.some(f => ['E001', 'TW201', 'TW206'].includes(f.rule_id))).toBe(false)
+      expect(viaTestLog.verdict).toBe('PASS')
+
+      const viaCmdRef = await Seal.review({
+        artifact_type: 'code_diff',
+        spec: null,
+        output: 'Updated add helper; all tests pass.',
+        evidence: {
+          ...baseEvidence,
+          diff: codeDiff,
+          references: [{ type: 'command', command: 'cargo test', exit_code: 0, output: greenCargo }],
+        },
+        risk_hint: 'LOW',
+      })
+      expect(viaCmdRef.deterministic_findings.some(f => ['E001', 'TW201', 'TW206'].includes(f.rule_id))).toBe(false)
+      expect(viaCmdRef.verdict).toBe('PASS')
+    }
+
+    const negativeCases: Array<{ label: string; log: string; expectTw206: boolean }> = [
+      {
+        label: 'single zero-test Cargo log',
+        log: 'running 0 tests\ntest result: ok. 0 passed; 0 failed',
+        expectTw206: true,
+      },
+      {
+        label: 'two zero-test Cargo sections',
+        log: 'running 0 tests\ntest result: ok. 0 passed; 0 failed\n\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s',
+        expectTw206: true,
+      },
+      {
+        label: 'green + FAILED Cargo section',
+        log: 'running 12 tests\ntest result: ok. 12 passed; 0 failed\n\nrunning 1 test\ntest result: FAILED. 0 passed; 1 failed',
+        expectTw206: true,
+      },
+      {
+        label: 'green + ok. 1 passed; 1 failed Cargo section',
+        log: 'running 12 tests\ntest result: ok. 12 passed; 0 failed\n\nrunning 2 tests\ntest result: ok. 1 passed; 1 failed',
+        expectTw206: false,
+      },
+      {
+        label: 'green Cargo + unrelated no tests found',
+        log: 'running 12 tests\ntest result: ok. 12 passed; 0 failed\nno tests found',
+        expectTw206: true,
+      },
+      {
+        label: 'green Cargo + stray 0 passed',
+        log: 'running 12 tests\ntest result: ok. 12 passed; 0 failed\n0 passed',
+        expectTw206: true,
+      },
+      {
+        label: 'green Cargo + filtered-out zero target',
+        log: 'running 12 tests\ntest result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s\n\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s',
+        expectTw206: true,
+      },
+      {
+        label: 'green Cargo + zero target with 1 ignored',
+        log: 'running 12 tests\ntest result: ok. 12 passed; 0 failed\n\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out',
+        expectTw206: true,
+      },
+      {
+        label: 'green Cargo + short 0 passed; 0 failed; 3 filtered out',
+        log: 'running 12 tests\ntest result: ok. 12 passed; 0 failed\n\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed; 3 filtered out',
+        expectTw206: true,
+      },
+      {
+        label: 'green Cargo + zero summary with trailing note',
+        log: 'running 12 tests\ntest result: ok. 12 passed; 0 failed\n\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed; trailing note',
+        expectTw206: true,
+      },
+      {
+        label: 'green Cargo + FAILED with extra detail',
+        log: 'running 12 tests\ntest result: ok. 12 passed; 0 failed\n\nrunning 1 test\ntest result: FAILED. 0 passed; 1 failed; extra detail',
+        expectTw206: true,
+      },
+      {
+        label: 'passing filtered target + empty target',
+        log: 'running 12 tests\ntest result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out\n\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out',
+        expectTw206: true,
+      },
+      {
+        label: 'passing target + contradictory FAILED with 0 failed + empty target',
+        log: 'running 12 tests\ntest result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n\nrunning 1 test\ntest result: FAILED. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out',
+        expectTw206: true,
+      },
+      {
+        label: 'contradictory FAILED with 0 failed alone',
+        log: 'running 1 test\ntest result: FAILED. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out',
+        expectTw206: false,
+      },
+    ]
+
+    for (const { label, log, expectTw206 } of negativeCases) {
+      expect(stripBenignCargoZeroSummaries(log), label).toBe(log)
+      expect(isUsableTestLog(log), label).toBe(false)
+
+      const res = await Seal.review({
+        artifact_type: 'code_diff',
+        spec: null,
+        output: 'Updated add helper; all tests pass.',
+        evidence: { ...baseEvidence, diff: codeDiff, test_log: log },
+        risk_hint: 'LOW',
+      })
+      expect(res.verdict, label).not.toBe('PASS')
+      expect(res.deterministic_findings.some(f => f.rule_id === 'TW201' || f.rule_id === 'TW206'), label).toBe(true)
+      if (expectTw206) {
+        expect(res.deterministic_findings.some(f => f.rule_id === 'TW206'), label).toBe(true)
+      }
+    }
+
+    // Also verify filtered-out zero target is rejected via exit-0 cargo test command reference
+    const filteredZeroLog = [
+      'running 12 tests',
+      'test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s',
+      '',
+      'running 0 tests',
+      'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s',
+    ].join('\n')
+    const filteredZeroCmdRef = await Seal.review({
+      artifact_type: 'code_diff',
+      spec: null,
+      output: 'Updated add helper; all tests pass.',
+      evidence: {
+        ...baseEvidence,
+        diff: codeDiff,
+        references: [{ type: 'command', command: 'cargo test', exit_code: 0, output: filteredZeroLog }],
+      },
+      risk_hint: 'LOW',
+    })
+    expect(filteredZeroCmdRef.verdict).not.toBe('PASS')
+    expect(filteredZeroCmdRef.deterministic_findings.some(f => f.rule_id === 'TW201')).toBe(true)
+
+    // Verify filtered-out zero target via test_log reports BOTH TW201 and TW206
+    const filteredZeroTestLog = await Seal.review({
+      artifact_type: 'code_diff',
+      spec: null,
+      output: 'Updated add helper; all tests pass.',
+      evidence: { ...baseEvidence, diff: codeDiff, test_log: filteredZeroLog },
+      risk_hint: 'LOW',
+    })
+    expect(filteredZeroTestLog.verdict).not.toBe('PASS')
+    expect(filteredZeroTestLog.deterministic_findings.some(f => f.rule_id === 'TW201')).toBe(true)
+    expect(filteredZeroTestLog.deterministic_findings.some(f => f.rule_id === 'TW206')).toBe(true)
+
+    // Verify contradictory explicit Cargo FAILED (0 failed count) + empty target is rejected via both paths
+    const contradictoryFailedLog = [
+      'running 12 tests',
+      'test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s',
+      '',
+      'running 1 test',
+      'test result: FAILED. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s',
+      '',
+      'running 0 tests',
+      'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s',
+    ].join('\n')
+    const contradictoryViaLog = await Seal.review({
+      artifact_type: 'code_diff',
+      spec: null,
+      output: 'Updated add helper; all tests pass.',
+      evidence: { ...baseEvidence, diff: codeDiff, test_log: contradictoryFailedLog },
+      risk_hint: 'LOW',
+    })
+    expect(contradictoryViaLog.verdict).not.toBe('PASS')
+    expect(contradictoryViaLog.deterministic_findings.some(f => f.rule_id === 'TW201')).toBe(true)
+    expect(contradictoryViaLog.deterministic_findings.some(f => f.rule_id === 'TW206')).toBe(true)
+
+    const contradictoryViaCmdRef = await Seal.review({
+      artifact_type: 'code_diff',
+      spec: null,
+      output: 'Updated add helper; all tests pass.',
+      evidence: {
+        ...baseEvidence,
+        diff: codeDiff,
+        references: [{ type: 'command', command: 'cargo test', exit_code: 0, output: contradictoryFailedLog }],
+      },
+      risk_hint: 'LOW',
+    })
+    expect(contradictoryViaCmdRef.verdict).not.toBe('PASS')
+    expect(contradictoryViaCmdRef.deterministic_findings.some(f => f.rule_id === 'TW201')).toBe(true)
   })
 })
