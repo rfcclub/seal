@@ -492,6 +492,16 @@ describe('P0 anti-confabulation hardening (E001/E002/TW201/TW206/TW207)', () => 
         log: 'running 12 tests\ntest result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out\n\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out',
         expectTw206: true,
       },
+      {
+        label: 'passing target + contradictory FAILED with 0 failed + empty target',
+        log: 'running 12 tests\ntest result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n\nrunning 1 test\ntest result: FAILED. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out',
+        expectTw206: true,
+      },
+      {
+        label: 'contradictory FAILED with 0 failed alone',
+        log: 'running 1 test\ntest result: FAILED. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out',
+        expectTw206: false,
+      },
     ]
 
     for (const { label, log, expectTw206 } of negativeCases) {
@@ -545,5 +555,41 @@ describe('P0 anti-confabulation hardening (E001/E002/TW201/TW206/TW207)', () => 
     expect(filteredZeroTestLog.verdict).not.toBe('PASS')
     expect(filteredZeroTestLog.deterministic_findings.some(f => f.rule_id === 'TW201')).toBe(true)
     expect(filteredZeroTestLog.deterministic_findings.some(f => f.rule_id === 'TW206')).toBe(true)
+
+    // Verify contradictory explicit Cargo FAILED (0 failed count) + empty target is rejected via both paths
+    const contradictoryFailedLog = [
+      'running 12 tests',
+      'test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s',
+      '',
+      'running 1 test',
+      'test result: FAILED. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s',
+      '',
+      'running 0 tests',
+      'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s',
+    ].join('\n')
+    const contradictoryViaLog = await Seal.review({
+      artifact_type: 'code_diff',
+      spec: null,
+      output: 'Updated add helper; all tests pass.',
+      evidence: { ...baseEvidence, diff: codeDiff, test_log: contradictoryFailedLog },
+      risk_hint: 'LOW',
+    })
+    expect(contradictoryViaLog.verdict).not.toBe('PASS')
+    expect(contradictoryViaLog.deterministic_findings.some(f => f.rule_id === 'TW201')).toBe(true)
+    expect(contradictoryViaLog.deterministic_findings.some(f => f.rule_id === 'TW206')).toBe(true)
+
+    const contradictoryViaCmdRef = await Seal.review({
+      artifact_type: 'code_diff',
+      spec: null,
+      output: 'Updated add helper; all tests pass.',
+      evidence: {
+        ...baseEvidence,
+        diff: codeDiff,
+        references: [{ type: 'command', command: 'cargo test', exit_code: 0, output: contradictoryFailedLog }],
+      },
+      risk_hint: 'LOW',
+    })
+    expect(contradictoryViaCmdRef.verdict).not.toBe('PASS')
+    expect(contradictoryViaCmdRef.deterministic_findings.some(f => f.rule_id === 'TW201')).toBe(true)
   })
 })

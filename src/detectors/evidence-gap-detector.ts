@@ -48,7 +48,7 @@ const TEST_LOG_FAILURE_PATTERN = /\b(?:command\s+not\s+found|exit\s+(?:code\s+)?
 const PASSING_TEST_CASE_TITLE_LINE = /^\s*(?:✓|✔|\(pass\)|PASS\s+(?=\S)|ok\s+[1-9]\d*\s+-(?![^\n]*#\s*(?:SKIP|TODO)\b)).*$/gm
 const TAP_LINE_MARKER = /^\s*(?:1\.\.\d+|(?:not\s+)?ok\s+[1-9]\d*\b)/m
 const MAVEN_SUMMARY_RE = /\bTests\s+run:\s*(\d+),\s*Failures:\s*(\d+),\s*Errors:\s*(\d+)(?:,\s*Skipped:\s*(\d+))?\b/gi
-const CARGO_ANY_FAILURE_LINE = /^\s*test result:\s*(?:FAILED\.|ok\.\s*\d+\s+passed;\s*[1-9]\d*\s+failed)\b/im
+const CARGO_ANY_FAILURE_LINE = /^\s*test result:\s*(?:FAILED\b|ok\.\s*\d+\s+passed;\s*[1-9]\d*\s+failed\b)/im
 const CARGO_TEST_SUMMARY_LINE = /^\s*test result:\s*ok\.\s*(\d+)\s+passed;\s*(\d+)\s+failed(?:\s*;\s*(\d+)\s+ignored;\s*(\d+)\s+measured;\s*(\d+)\s+filtered out(?:\s*;\s*finished in\s+\d+(?:\.\d+)?s)?)?\s*$/i
 const CARGO_BENIGN_ZERO_SUMMARY_LINE = /^\s*test result:\s*ok\.\s*0\s+passed;\s*0\s+failed(?:\s*;\s*0\s+ignored;\s*0\s+measured;\s*0\s+filtered out(?:\s*;\s*finished in\s+\d+(?:\.\d+)?s)?)?\s*$/i
 const POSITIVE_TEST_EXECUTION_PATTERN = /\b(?:[1-9]\d*\s+pass(?:ed|ing)?|[1-9]\d*\s+(?:tests?|samples?|specs?|assertions?|examples?|checks?|cases?|scenarios?|suites?|files?)\s+(?:pass(?:ed|ing)?|ran|succeeded|complete(?:d)?|ok)|[1-9]\d*\s+examples?,\s*0\s+failures?|Passed!\s*-\s*Failed:\s*0,\s*Passed:\s*[1-9]\d*|(?:pass(?:ed)?|succeeded|ran)\s+[1-9]\d*\s+(?:tests?|samples?|cases?|examples?)|Tests:\s+[1-9]\d*\s+passed|Test\s+Files\s+[1-9]\d*\s+passed|all\s+(?:\d+\s+)?tests?\s+pass(?:ed)?|tests?\s+pass(?:ed)?)\b|^\s*(?:✓|✔|PASS\b|\(pass\)|#\s*pass\s+[1-9]\d*\b|ok\s+\S+(?:\s+[\d.]+m?s|\s+\(cached\))|ok\s+[1-9]\d*\b(?![^\n]*#\s*(?:SKIP|TODO)\b))/im
@@ -89,6 +89,7 @@ export function stripBenignCargoZeroSummaries(log: string): string {
 export function isUsableTestLog(log: string): boolean {
   const trimmed = log.trim()
   if (!trimmed || PLACEHOLDER_LOG_PATTERN.test(trimmed)) return false
+  if (CARGO_ANY_FAILURE_LINE.test(trimmed)) return false
   if (ZERO_TEST_EXECUTION_PATTERN.test(stripBenignCargoZeroSummaries(trimmed))) return false
   // For TAP logs, require at least one concrete non-skipped, non-TODO pass or explicit # pass N > 0.
   if (TAP_LINE_MARKER.test(trimmed)) {
