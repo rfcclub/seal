@@ -39,20 +39,8 @@ const TEST_BYPASS_ONLY_DIFF = /\.(?:only)\s*\(|\b(?:fdescribe|fit)\s*\(/
 const TEST_BYPASS_SKIP_DIFF = /\.(?:skip|todo)\s*\(|\b(?:xit|xdescribe|xtest)\s*\(|@pytest\.mark\.skip\b|\bt\.Skip\s*\(|#\[ignore\b/
 const ASSERTION_CALL_PATTERN = /\b(?:expect\s*\(|assert(?:\.\w+)?\s*\(|assert(?:Equals|True|False|Throws|Rejects|StrictEqual|DeepStrictEqual|Match)\s*\()/
 
-type SanitizeStyle = {
-  line: string[]
-  block: boolean
-  backtick: 'template' | 'raw' | 'none'
-  tripleQuotes: boolean
-  regex: boolean
-}
-
-const JS_TEMPLATE_STYLE: SanitizeStyle = { line: ['//'], block: true, backtick: 'template', tripleQuotes: false, regex: true }
-const GO_STYLE: SanitizeStyle = { line: ['//'], block: true, backtick: 'raw', tripleQuotes: false, regex: false }
-const C_LIKE_STYLE: SanitizeStyle = { line: ['//'], block: true, backtick: 'none', tripleQuotes: false, regex: false }
-const PHP_STYLE: SanitizeStyle = { line: ['//', '#'], block: true, backtick: 'none', tripleQuotes: false, regex: false }
-const PY_STYLE: SanitizeStyle = { line: ['#'], block: false, backtick: 'none', tripleQuotes: true, regex: false }
-const HASH_STYLE: SanitizeStyle = { line: ['#'], block: false, backtick: 'none', tripleQuotes: false, regex: false }
+const JS_TS_EXTS = new Set(['ts', 'tsx', 'mts', 'cts', 'js', 'jsx', 'mjs', 'cjs'])
+const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/
 
 const REGEX_PREFIX_KEYWORDS = new Set([
   'return', 'case', 'throw', 'delete', 'void', 'typeof', 'yield', 'await',
@@ -103,18 +91,9 @@ function scanRegexLiteral(raw: string, start: number): number {
   return -1
 }
 
-const SANITIZE_STYLE_BY_EXT: Record<string, SanitizeStyle> = {
-  ...Object.fromEntries(['ts', 'tsx', 'mts', 'cts', 'js', 'jsx', 'mjs', 'cjs'].map(e => [e, JS_TEMPLATE_STYLE])),
-  go: GO_STYLE,
-  ...Object.fromEntries(['c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'cs', 'java', 'kt', 'kts', 'rs', 'swift', 'scala', 'dart', 'css', 'scss', 'less'].map(e => [e, C_LIKE_STYLE])),
-  php: PHP_STYLE,
-  py: PY_STYLE,
-  ...Object.fromEntries(['rb', 'sh', 'bash', 'zsh', 'yml', 'yaml', 'toml', 'pl', 'r'].map(e => [e, HASH_STYLE])),
-}
-
-function sanitizeStyleOf(file: string | undefined): SanitizeStyle | null {
+function isJsTsFile(file: string | undefined): boolean {
   const m = file ? /\.([A-Za-z0-9]+)$/.exec(file) : null
-  return m ? SANITIZE_STYLE_BY_EXT[m[1]!.toLowerCase()] ?? null : null
+  return m ? JS_TS_EXTS.has(m[1]!.toLowerCase()) : false
 }
 
 type TemplateFrame =
@@ -122,25 +101,20 @@ type TemplateFrame =
   | { kind: 'expr'; braceDepth: number; openIdx: number; parenCondStack: boolean[] }
 
 /**
- * Strip comments, string literals, and JS/TS regex literals from one side of a diff hunk
- * (context + added, or context + removed).
- * Fails closed: unknown extensions, malformed syntax (unterminated quote or regex, ambiguous `/`,
- * stray close block comment), or any multi-line construct left unclosed at hunk end revert affected
- * lines to raw text.
+ * Strip comments, string literals, and regex literals from one side of a JS/TS diff hunk
+ * (context + added). Non-JS/TS files and lines without a known file are returned raw (fail closed).
+ * Also fails closed on malformed syntax (unterminated quote or regex, ambiguous `/`, stray close
+ * block comment), shebangs, or any multi-line construct left unclosed at hunk end.
  */
-function sanitizeHunkSide(rows: DiffRow[], targetKind: 'added' | 'removed'): ChangedLine[] {
+function sanitizeJsHunkAdded(rows: DiffRow[]): ChangedLine[] {
   if (rows.length === 0) return []
   const cleaned = rows.map(r => r.text)
   const failed = rows.map(() => false)
 
   let inBlockComment = false
   let blockOpenIdx: number | null = null
-  let inTripleQuote: '"""' | "'''" | null = null
-  let tripleOpenIdx: number | null = null
-  let inGoRaw = false
-  let goRawOpenIdx: number | null = null
   const stack: TemplateFrame[] = []
-  let activeStyle: SanitizeStyle | null = null
+  let activeIsJs = false
   let activeFile: string | undefined
   let exprState: 'allow' | 'disallow' | 'ambiguous' = 'allow'
   let afterDot = false
@@ -163,30 +137,23 @@ function sanitizeHunkSide(rows: DiffRow[], targetKind: 'added' | 'removed'): Cha
     const row = rows[idx]!
     const raw = row.text
     if (row.file !== activeFile) {
-      // Unexpected file switch inside a hunk: fail closed for anything left open.
       if (inBlockComment && blockOpenIdx !== null) failRange(blockOpenIdx, idx - 1)
-      if (inTripleQuote && tripleOpenIdx !== null) failRange(tripleOpenIdx, idx - 1)
-      if (inGoRaw && goRawOpenIdx !== null) failRange(goRawOpenIdx, idx - 1)
       if (stack.length > 0) failRange(stack[0]!.openIdx, idx - 1)
       inBlockComment = false; blockOpenIdx = null
-      inTripleQuote = null; tripleOpenIdx = null
-      inGoRaw = false; goRawOpenIdx = null
       stack.length = 0
       activeFile = row.file
-      activeStyle = sanitizeStyleOf(row.file)
+      activeIsJs = isJsTsFile(row.file)
       exprState = 'allow'
       afterDot = false
       lastIdentIsCond = false
       topParenCondStack.length = 0
     }
 
-    const style = activeStyle
-    if (!style) {
+    if (!activeIsJs) {
       failed[idx] = true
       continue
     }
-    if (!inBlockComment && !inTripleQuote && !inGoRaw && stack.length === 0 && raw.trimStart().startsWith('#!')) {
-      // Shebang lines execute code and are never comments.
+    if (!inBlockComment && stack.length === 0 && raw.trimStart().startsWith('#!')) {
       failed[idx] = true
       continue
     }
@@ -203,29 +170,6 @@ function sanitizeHunkSide(rows: DiffRow[], targetKind: 'added' | 'removed'): Cha
         blockOpenIdx = null
         out += ' '
         i = end + 2
-        continue
-      }
-      if (inTripleQuote) {
-        if (raw[i] === '\\') { i += 2; continue }
-        if (raw.startsWith(inTripleQuote, i)) {
-          out += inTripleQuote
-          i += 3
-          inTripleQuote = null
-          tripleOpenIdx = null
-          exprState = 'disallow'
-          continue
-        }
-        i++
-        continue
-      }
-      if (inGoRaw) {
-        const end = raw.indexOf('`', i)
-        if (end === -1) { i = raw.length; break }
-        inGoRaw = false
-        goRawOpenIdx = null
-        out += '`'
-        i = end + 1
-        exprState = 'disallow'
         continue
       }
 
@@ -255,29 +199,26 @@ function sanitizeHunkSide(rows: DiffRow[], targetKind: 'added' | 'removed'): Cha
       }
 
       const ch = raw[i]!
-      // Code mode (top-level or inside template `${ ... }`).
       if (ch === ' ' || ch === '\t') {
         out += ch
         i++
         continue
       }
-      if (style.block && ch === '/' && raw[i + 1] === '*') {
+      if (ch === '/' && raw[i + 1] === '*') {
         inBlockComment = true
         blockOpenIdx = idx
         i += 2
         continue
       }
-      if (style.block && ch === '*' && raw[i + 1] === '/') {
-        // Closing block comment with no proven opener in this hunk: fail closed.
+      if (ch === '*' && raw[i + 1] === '/') {
         lineFailed = true
         break
       }
-      const lineMarker = style.line.find(m => raw.startsWith(m, i))
-      if (lineMarker) {
+      if (ch === '/' && raw[i + 1] === '/') {
         i = raw.length
         break
       }
-      if (style.regex && ch === '/') {
+      if (ch === '/') {
         if (exprState === 'allow') {
           const end = scanRegexLiteral(raw, i)
           if (end === -1) {
@@ -292,24 +233,14 @@ function sanitizeHunkSide(rows: DiffRow[], targetKind: 'added' | 'removed'): Cha
           continue
         }
         if (exprState === 'ambiguous') {
-          // Ambiguous slash (e.g. after `}` or `++`/`--`): fail closed.
           lineFailed = true
           break
         }
-        // Division operator.
         out += '/'
         i++
         exprState = 'allow'
         afterDot = false
         lastIdentIsCond = false
-        continue
-      }
-      if (style.tripleQuotes && (raw.startsWith('"""', i) || raw.startsWith("'''", i))) {
-        const q = raw.slice(i, i + 3) as '"""' | "'''"
-        inTripleQuote = q
-        tripleOpenIdx = idx
-        out += q
-        i += 3
         continue
       }
       if (ch === '"' || ch === "'") {
@@ -331,16 +262,9 @@ function sanitizeHunkSide(rows: DiffRow[], targetKind: 'added' | 'removed'): Cha
         lastIdentIsCond = false
         continue
       }
-      if (ch === '`' && style.backtick === 'template') {
+      if (ch === '`') {
         out += '`'
         stack.push({ kind: 'template', openIdx: idx })
-        i++
-        continue
-      }
-      if (ch === '`' && style.backtick === 'raw') {
-        out += '`'
-        inGoRaw = true
-        goRawOpenIdx = idx
         i++
         continue
       }
@@ -446,7 +370,6 @@ function sanitizeHunkSide(rows: DiffRow[], targetKind: 'added' | 'removed'): Cha
       cleaned[idx] = raw
       failed[idx] = true
       if (stack.length > 0) {
-        // An unparseable line inside an open template makes the enclosing template ambiguous.
         failRange(stack[0]!.openIdx, idx)
       }
     } else {
@@ -454,21 +377,18 @@ function sanitizeHunkSide(rows: DiffRow[], targetKind: 'added' | 'removed'): Cha
     }
   }
 
-  // Fail closed for any multi-line construct still open at the end of the hunk.
   if (inBlockComment && blockOpenIdx !== null) failRange(blockOpenIdx, rows.length - 1)
-  if (inTripleQuote && tripleOpenIdx !== null) failRange(tripleOpenIdx, rows.length - 1)
-  if (inGoRaw && goRawOpenIdx !== null) failRange(goRawOpenIdx, rows.length - 1)
   if (stack.length > 0) failRange(stack[0]!.openIdx, rows.length - 1)
 
   const results: ChangedLine[] = []
   for (let idx = 0; idx < rows.length; idx++) {
     const row = rows[idx]!
-    if (row.kind !== targetKind) continue
+    if (row.kind !== 'added') continue
     results.push({
       file: row.file,
       line: row.line ?? 0,
       text: failed[idx] ? row.text : cleaned[idx]!,
-      kind: targetKind,
+      kind: 'added',
     })
   }
   return results
@@ -477,31 +397,58 @@ function sanitizeHunkSide(rows: DiffRow[], targetKind: 'added' | 'removed'): Cha
 export function sanitizeDiffTestLines(
   diffSource: string,
   parsedDiff: ParsedDiff,
-): { added: ChangedLine[]; removed: ChangedLine[] } {
+): { added: ChangedLine[] } {
   const split = splitDiffRows(diffSource)
   if (!split.unified) {
-    // Malformed or truncated hunk: fall back to raw lines (fail closed).
-    return {
-      added: parsedDiff.lines.filter(l => l.kind === 'added'),
-      removed: parsedDiff.lines.filter(l => l.kind === 'removed'),
-    }
+    return { added: parsedDiff.lines.filter(l => l.kind === 'added') }
   }
   const added: ChangedLine[] = []
-  const removed: ChangedLine[] = []
   let hunkNew: DiffRow[] = []
-  let hunkOld: DiffRow[] = []
+  let oldCount = 0
+  let expectedOld: number | null = null
+  let expectedNew: number | null = null
   const flush = () => {
-    if (hunkNew.length) { added.push(...sanitizeHunkSide(hunkNew, 'added')); hunkNew = [] }
-    if (hunkOld.length) { removed.push(...sanitizeHunkSide(hunkOld, 'removed')); hunkOld = [] }
+    if (hunkNew.length) {
+      const complete =
+        expectedOld !== null &&
+        expectedNew !== null &&
+        oldCount === expectedOld &&
+        hunkNew.length === expectedNew
+      if (complete) {
+        added.push(...sanitizeJsHunkAdded(hunkNew))
+      } else {
+        // Declared hunk line counts not accounted for (e.g. EOF truncation): keep raw (fail closed).
+        for (const r of hunkNew) {
+          if (r.kind === 'added') {
+            added.push({ file: r.file, line: r.line ?? 0, text: r.text, kind: 'added' })
+          }
+        }
+      }
+      hunkNew = []
+    }
+    oldCount = 0
+    expectedOld = null
+    expectedNew = null
   }
   for (const r of split.rows) {
-    if (r.kind === 'header' || r.kind === 'prose') { flush(); continue }
-    if (r.kind === 'context') { hunkNew.push(r); hunkOld.push(r) }
+    if (r.kind === 'header' && r.text.startsWith('\\')) continue
+    if (r.kind === 'header' || r.kind === 'prose') {
+      flush()
+      if (r.kind === 'header') {
+        const h = HUNK_HEADER_RE.exec(r.text)
+        if (h) {
+          expectedOld = h[2] === undefined ? 1 : Number(h[2])
+          expectedNew = h[4] === undefined ? 1 : Number(h[4])
+        }
+      }
+      continue
+    }
+    if (r.kind === 'context') { hunkNew.push(r); oldCount++ }
     else if (r.kind === 'added') hunkNew.push(r)
-    else if (r.kind === 'removed') hunkOld.push(r)
+    else if (r.kind === 'removed') oldCount++
   }
   flush()
-  return { added, removed }
+  return { added }
 }
 
 function hasImplDiffLines(text: string): boolean {
@@ -607,10 +554,11 @@ export class TestWeaknessDetector {
       }
     }
 
-    // TW207: deleted test assertions without replacement in test diff
-    if (sanitized) {
-      const removedAssertions = sanitized.removed.filter(l => l.file !== undefined && isTestPath(l.file) && ASSERTION_CALL_PATTERN.test(l.text))
-      const addedAssertions = sanitized.added.filter(l => l.file !== undefined && isTestPath(l.file) && ASSERTION_CALL_PATTERN.test(l.text))
+    // TW207: deleted test assertions without replacement in test diff (raw lines, matching 0.6.0)
+    if (parsedDiff?.unified) {
+      const testLines = parsedDiff.lines.filter(l => l.file !== undefined && isTestPath(l.file))
+      const removedAssertions = testLines.filter(l => l.kind === 'removed' && ASSERTION_CALL_PATTERN.test(l.text))
+      const addedAssertions = testLines.filter(l => l.kind === 'added' && ASSERTION_CALL_PATTERN.test(l.text))
       if (removedAssertions.length > 0 && addedAssertions.length < removedAssertions.length) {
         const sample = removedAssertions[0]!
         issues.push(makeIssue({

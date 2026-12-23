@@ -33,8 +33,8 @@ async function reviewDiff(diff: string) {
   })
 }
 
-describe('TW206 / TW207 comment and string-literal sanitization', () => {
-  it('allows .only / fit / .skip when strictly inside comments or string literals', async () => {
+describe('TW206 JS/TS comment and string-literal sanitization', () => {
+  it('allows .only / fit / .skip in JS/TS when strictly inside comments, strings, templates, or regex literals', async () => {
     const cases: Array<[string, string, string[], string[]?, string[]?]> = [
       ['orca safe.test.ts fixture', 'safe.test.ts', ['// it.only("x", () => {})', 'const s = "it.only("', 'expect(s).toContain("only")']],
       ['single-line comments', 'tests/a.test.ts', ['// it.only("a", () => {})', '// fit("b", () => {})', '// it.skip("c", () => {})']],
@@ -48,8 +48,7 @@ describe('TW206 / TW207 comment and string-literal sanitization', () => {
       ['string containing // and /* without bypass after', 'tests/a.test.ts', ['const u = "https://example.org"', 'const c = "/* it.only("']],
       ['regex literal containing .only(', 'tests/a.test.ts', ['expect(s).toMatch(/it\\.only\\(/)']],
       ['regex literal with char class containing / and backtick', 'tests/a.test.ts', ['const r = /[/`]/g', 'const t = `it.only("x")`']],
-      ['python comment and triple-quoted docstring', 'tests/test_a.py', ['# @pytest.mark.skip', '"""', '@pytest.mark.skip', '"""']],
-      ['go raw string', 'tests/a_test.go', ['s := `t.Skip()`']],
+      ['normal trimmed diff with trailing empty context line', 'tests/a.test.ts', ['// it.only("x", () => {})'], [], ['']],
     ]
 
     for (const [label, file, added, before, after] of cases) {
@@ -60,7 +59,7 @@ describe('TW206 / TW207 comment and string-literal sanitization', () => {
     }
   })
 
-  it('still blocks real .only / fit and flags .skip in code', async () => {
+  it('still blocks real .only / fit and flags .skip in JS/TS code', async () => {
     const blockCases: Array<[string, string, string[]]> = [
       ['direct it.only', 'tests/a.test.ts', ["it.only('a', () => {})"]],
       ['direct fit', 'tests/a.test.ts', ["fit('a', () => {})"]],
@@ -91,8 +90,10 @@ describe('TW206 / TW207 comment and string-literal sanitization', () => {
       ['direct it.skip', 'tests/a.test.ts', ["it.skip('a', () => {})"]],
       ['after multi-line block comment ends', 'tests/a.test.ts', ['/*', ' * note', " */ it.skip('a', () => {})"]],
       ['after url string containing //', 'tests/a.test.ts', ["const u = 'http://x'; test.skip('a', () => {})"]],
-      ['python pytest skip', 'tests/test_a.py', ['@pytest.mark.skip']],
-      ['rust ignore attribute', 'tests/a_test.rs', ['#[ignore]']],
+      ['python pytest skip (kept raw)', 'tests/test_a.py', ['@pytest.mark.skip']],
+      ['python comment containing pytest skip (kept raw)', 'tests/test_a.py', ['# @pytest.mark.skip']],
+      ['go raw string containing t.Skip (kept raw)', 'tests/a_test.go', ['s := `t.Skip()`']],
+      ['rust ignore attribute (kept raw)', 'tests/a_test.rs', ['#[ignore]']],
     ]
 
     for (const [label, file, added] of skipCases) {
@@ -101,7 +102,7 @@ describe('TW206 / TW207 comment and string-literal sanitization', () => {
     }
   })
 
-  it('fails closed on unparseable or ambiguous constructs', async () => {
+  it('fails closed on unparseable, ambiguous, truncated, and non-JS/TS inputs', async () => {
     const failClosedCases: Array<[string, string]> = [
       ['unterminated double quote before it.only', makeDiff('tests/a.test.ts', ['const s = "unterminated; it.only(\'a\', () => {})'])],
       ['unclosed block comment in hunk', makeDiff('tests/a.test.ts', ['/*', "it.only('a', () => {})"])],
@@ -113,7 +114,8 @@ describe('TW206 / TW207 comment and string-literal sanitization', () => {
       ['ambiguous slash after postfix increment', makeDiff('tests/a.test.ts', ["const x = a++ / b; it.only('a', () => {})"])],
       ['unknown file extension', makeDiff('tests/a.unknown', ["// it.only('a', () => {})"])],
       ['diff without file header', ['@@ -0,0 +1,1 @@', "+// it.only('a', () => {})"].join('\n')],
-      ['malformed truncated hunk', ['diff --git a/tests/a.test.ts b/tests/a.test.ts', '--- a/tests/a.test.ts', '+++ b/tests/a.test.ts', '@@ -1,0 +1,3 @@', "+// it.only('a', () => {})", 'not a hunk line'].join('\n')],
+      ['malformed hunk with trailing prose', ['diff --git a/tests/a.test.ts b/tests/a.test.ts', '--- a/tests/a.test.ts', '+++ b/tests/a.test.ts', '@@ -1,0 +1,3 @@', "+// it.only('a', () => {})", 'not a hunk line'].join('\n')],
+      ['EOF-truncated hunk missing declared lines', ['diff --git a/tests/a.test.ts b/tests/a.test.ts', '--- a/tests/a.test.ts', '+++ b/tests/a.test.ts', '@@ -1,0 +1,3 @@', "+// it.only('a', () => {})"].join('\n')],
     ]
 
     for (const [label, diff] of failClosedCases) {
@@ -123,39 +125,25 @@ describe('TW206 / TW207 comment and string-literal sanitization', () => {
     }
   })
 
-  it('ignores comments and strings for TW207 removed/added assertions', async () => {
-    const removedComment = [
-      'diff --git a/tests/a.test.ts b/tests/a.test.ts',
-      '--- a/tests/a.test.ts',
-      '+++ b/tests/a.test.ts',
-      '@@ -1,1 +1,0 @@',
-      '-// expect(value).toBe(1)',
-    ].join('\n')
-    const commentRes = await reviewDiff(removedComment)
-    expect(commentRes.deterministic_findings.some(f => f.rule_id === 'TW207')).toBe(false)
+  it('keeps TW207 raw so removed assertions inside string interpolation still escalate', async () => {
+    const interpolationCases: Array<[string, string, string]> = [
+      ['kotlin string template assertion', 'tests/ExampleTest.kt', 'val msg = "${assertTrue(ok)}"'],
+      ['python f-string assertion', 'tests/test_example.py', 'msg = f"{assert(ok)}"'],
+      ['c# interpolated string assertion', 'tests/ExampleTests.cs', 'var msg = $"{assert.True(ok)}";'],
+      ['ruby interpolated string assertion', 'tests/example_spec.rb', 'msg = "#{expect(x).to eq(1)}"'],
+    ]
 
-    const replacedWithComment = [
-      'diff --git a/tests/a.test.ts b/tests/a.test.ts',
-      '--- a/tests/a.test.ts',
-      '+++ b/tests/a.test.ts',
-      '@@ -1,1 +1,1 @@',
-      '-expect(value).toBe(1)',
-      '+// expect(value).toBe(1)',
-    ].join('\n')
-    const spoofCommentRes = await reviewDiff(replacedWithComment)
-    expect(spoofCommentRes.deterministic_findings.some(f => f.rule_id === 'TW207')).toBe(true)
-    expect(spoofCommentRes.verdict).toBe('ESCALATE_TO_REVIEWER')
-
-    const replacedWithString = [
-      'diff --git a/tests/a.test.ts b/tests/a.test.ts',
-      '--- a/tests/a.test.ts',
-      '+++ b/tests/a.test.ts',
-      '@@ -1,1 +1,1 @@',
-      '-expect(value).toBe(1)',
-      '+const s = "expect(value).toBe(1)"',
-    ].join('\n')
-    const spoofStringRes = await reviewDiff(replacedWithString)
-    expect(spoofStringRes.deterministic_findings.some(f => f.rule_id === 'TW207')).toBe(true)
-    expect(spoofStringRes.verdict).toBe('ESCALATE_TO_REVIEWER')
+    for (const [label, file, removedLine] of interpolationCases) {
+      const diff = [
+        `diff --git a/${file} b/${file}`,
+        `--- a/${file}`,
+        `+++ b/${file}`,
+        '@@ -1,1 +1,0 @@',
+        `-${removedLine}`,
+      ].join('\n')
+      const verdict = await reviewDiff(diff)
+      expect(verdict.deterministic_findings.some(f => f.rule_id === 'TW207'), label).toBe(true)
+      expect(verdict.verdict, label).toBe('ESCALATE_TO_REVIEWER')
+    }
   })
 })
