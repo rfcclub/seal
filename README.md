@@ -4,7 +4,7 @@ Seal is a quality gate for AI output. You give it a piece of text (an agent's su
 
 The core is deterministic: regular expressions and fixed rules, no network, the same input gives the same verdict. An optional LLM reviewer can be added on top for a second opinion. The package ships a CLI (`seal`) and a TypeScript library.
 
-This is a beta release (`0.6.0-beta.1`). Behaviour is described below as verified against the source and a build of this branch; known problems are listed plainly in [Known limitations](#known-limitations).
+This is the `0.6.0` release. See [Known limitations](#known-limitations) before using Seal as a gate.
 
 ## What Seal is, and what it is not
 
@@ -25,22 +25,22 @@ Seal is not:
 Requirements: Node.js `>=22.5.0`. The `seal` command and the library run on every Node version in that range (the CLI was checked by hand on 22.12.0, 22.17.1, 22.18.0, 23.11.0, 24.1.0 and 24.2.0, and the quick start below was run on Node 26.5.0). Both also work under Bun 1.3.14. Releases before `0.6.0-beta.1` printed nothing on some Node versions; see [Troubleshooting](docs/troubleshooting.md#fixed-problems).
 
 ```sh
-npm install seal-gate@beta        # in a project
-npx seal --version                # prints seal v<installed version>
+npm install https://github.com/rfcclub/seal/releases/download/v0.6.0/seal-gate-0.6.0.tgz
+npx --no-install seal --version
 ```
 
-`npm install -g seal-gate@beta` gives you a global `seal` command (same package; only the project-local install was tested).
+The `0.6.0` package is distributed through [GitHub Releases](https://github.com/rfcclub/seal/releases/tag/v0.6.0), not the npm registry. You can also download the tarball and its `.sha256` file, verify them with `shasum -a 256 -c seal-gate-0.6.0.tgz.sha256`, then run `npm install ./seal-gate-0.6.0.tgz`.
 
 ## Quick start
 
-Everything here was run in an empty directory with no GitHub, no API key and no agent. It was run against a package built from this branch (`npm pack` of `0.6.0-beta.1`, installed from the tarball in place of `npm install seal-gate@beta`), not against the published package, so the printed version is `0.6.0-beta.1`; the `@beta` tag may still point at an older release until this one is published.
+This quick start uses the installed tarball. Once it is installed, the checks below run locally without a GitHub account, API key or agent.
 
 Create three small files:
 
 ```sh
 mkdir seal-demo && cd seal-demo
 npm init -y
-npm install seal-gate@beta
+npm install https://github.com/rfcclub/seal/releases/download/v0.6.0/seal-gate-0.6.0.tgz
 
 printf 'Added a helper that trims whitespace from user names.\n' > change.md
 
@@ -76,7 +76,7 @@ echo $?
 ```text
 Seal reviewing change.md (design)...
 
-┌─ Seal v0.6.0-beta.1 Verdict ──────────────────────┐
+┌─ Seal v0.6.0 Verdict ──────────────────────┐
 │  PASS  (trust: 100)  ██████████
 │  Risk: MEDIUM
 │  PASS (trust_score=100, risk=MEDIUM): 0 blocking, 1 non-blocking, 0 fabricated
