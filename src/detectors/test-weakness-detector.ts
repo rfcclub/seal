@@ -2,7 +2,7 @@ import { SealIssue, ArtifactType, RiskLevel, SealEvidence } from '../types.js'
 import { makeIssue } from '../types.js'
 import { assessRegressionEvidence } from './regression-evidence.js'
 import { hasPassingTestReport, isTestRunnerCommand, isUsableTestLog, stripBenignCargoZeroSummaries, type TestReportVerifyContext } from './evidence-gap-detector.js'
-import { parseUnifiedDiff, startsLikeDiff } from './diff-lines.js'
+import { parseUnifiedDiff, splitDiffRows, startsLikeDiff, type ChangedLine, type DiffRow, type ParsedDiff } from './diff-lines.js'
 import { isTestPath, skipForAllRules } from './file-kinds.js'
 import type { RiskMatch } from './risk-classifier.js'
 
@@ -38,6 +38,288 @@ const FILTERED_RUN_LOG_PATTERN = /(?:--grep\b|--test-name-pattern\b|--testNamePa
 const TEST_BYPASS_ONLY_DIFF = /\.(?:only)\s*\(|\b(?:fdescribe|fit)\s*\(/
 const TEST_BYPASS_SKIP_DIFF = /\.(?:skip|todo)\s*\(|\b(?:xit|xdescribe|xtest)\s*\(|@pytest\.mark\.skip\b|\bt\.Skip\s*\(|#\[ignore\b/
 const ASSERTION_CALL_PATTERN = /\b(?:expect\s*\(|assert(?:\.\w+)?\s*\(|assert(?:Equals|True|False|Throws|Rejects|StrictEqual|DeepStrictEqual|Match)\s*\()/
+
+type SanitizeStyle = {
+  line: string[]
+  block: boolean
+  backtick: 'template' | 'raw' | 'none'
+  tripleQuotes: boolean
+}
+
+const JS_TEMPLATE_STYLE: SanitizeStyle = { line: ['//'], block: true, backtick: 'template', tripleQuotes: false }
+const GO_STYLE: SanitizeStyle = { line: ['//'], block: true, backtick: 'raw', tripleQuotes: false }
+const C_LIKE_STYLE: SanitizeStyle = { line: ['//'], block: true, backtick: 'none', tripleQuotes: false }
+const PHP_STYLE: SanitizeStyle = { line: ['//', '#'], block: true, backtick: 'none', tripleQuotes: false }
+const PY_STYLE: SanitizeStyle = { line: ['#'], block: false, backtick: 'none', tripleQuotes: true }
+const HASH_STYLE: SanitizeStyle = { line: ['#'], block: false, backtick: 'none', tripleQuotes: false }
+
+const SANITIZE_STYLE_BY_EXT: Record<string, SanitizeStyle> = {
+  ...Object.fromEntries(['ts', 'tsx', 'mts', 'cts', 'js', 'jsx', 'mjs', 'cjs'].map(e => [e, JS_TEMPLATE_STYLE])),
+  go: GO_STYLE,
+  ...Object.fromEntries(['c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'cs', 'java', 'kt', 'kts', 'rs', 'swift', 'scala', 'dart', 'css', 'scss', 'less'].map(e => [e, C_LIKE_STYLE])),
+  php: PHP_STYLE,
+  py: PY_STYLE,
+  ...Object.fromEntries(['rb', 'sh', 'bash', 'zsh', 'yml', 'yaml', 'toml', 'pl', 'r'].map(e => [e, HASH_STYLE])),
+}
+
+function sanitizeStyleOf(file: string | undefined): SanitizeStyle | null {
+  const m = file ? /\.([A-Za-z0-9]+)$/.exec(file) : null
+  return m ? SANITIZE_STYLE_BY_EXT[m[1]!.toLowerCase()] ?? null : null
+}
+
+type TemplateFrame =
+  | { kind: 'template'; openIdx: number }
+  | { kind: 'expr'; braceDepth: number; openIdx: number }
+
+/**
+ * Strip comments and string literals from one side of a diff hunk (context + added, or context + removed).
+ * Fails closed: unknown extensions, malformed syntax (unterminated single/double quote, stray close
+ * block comment), or any multi-line construct left unclosed at hunk end revert affected lines to raw text.
+ */
+function sanitizeHunkSide(rows: DiffRow[], targetKind: 'added' | 'removed'): ChangedLine[] {
+  if (rows.length === 0) return []
+  const cleaned = rows.map(r => r.text)
+  const failed = rows.map(() => false)
+
+  let inBlockComment = false
+  let blockOpenIdx: number | null = null
+  let inTripleQuote: '"""' | "'''" | null = null
+  let tripleOpenIdx: number | null = null
+  let inGoRaw = false
+  let goRawOpenIdx: number | null = null
+  const stack: TemplateFrame[] = []
+  let activeStyle: SanitizeStyle | null = null
+  let activeFile: string | undefined
+
+  const failRange = (fromIdx: number, toIdx: number) => {
+    for (let k = Math.max(0, fromIdx); k <= Math.min(rows.length - 1, toIdx); k++) {
+      cleaned[k] = rows[k]!.text
+      failed[k] = true
+    }
+  }
+
+  for (let idx = 0; idx < rows.length; idx++) {
+    const row = rows[idx]!
+    const raw = row.text
+    if (row.file !== activeFile) {
+      // Unexpected file switch inside a hunk: fail closed for anything left open.
+      if (inBlockComment && blockOpenIdx !== null) failRange(blockOpenIdx, idx - 1)
+      if (inTripleQuote && tripleOpenIdx !== null) failRange(tripleOpenIdx, idx - 1)
+      if (inGoRaw && goRawOpenIdx !== null) failRange(goRawOpenIdx, idx - 1)
+      if (stack.length > 0) failRange(stack[0]!.openIdx, idx - 1)
+      inBlockComment = false; blockOpenIdx = null
+      inTripleQuote = null; tripleOpenIdx = null
+      inGoRaw = false; goRawOpenIdx = null
+      stack.length = 0
+      activeFile = row.file
+      activeStyle = sanitizeStyleOf(row.file)
+    }
+
+    const style = activeStyle
+    if (!style) {
+      failed[idx] = true
+      continue
+    }
+    if (!inBlockComment && !inTripleQuote && !inGoRaw && stack.length === 0 && raw.trimStart().startsWith('#!')) {
+      // Shebang lines execute code and are never comments.
+      failed[idx] = true
+      continue
+    }
+
+    let out = ''
+    let i = 0
+    let lineFailed = false
+
+    while (i < raw.length) {
+      if (inBlockComment) {
+        const end = raw.indexOf('*/', i)
+        if (end === -1) { i = raw.length; break }
+        inBlockComment = false
+        blockOpenIdx = null
+        out += ' '
+        i = end + 2
+        continue
+      }
+      if (inTripleQuote) {
+        if (raw[i] === '\\') { i += 2; continue }
+        if (raw.startsWith(inTripleQuote, i)) {
+          out += inTripleQuote
+          i += 3
+          inTripleQuote = null
+          tripleOpenIdx = null
+          continue
+        }
+        i++
+        continue
+      }
+      if (inGoRaw) {
+        const end = raw.indexOf('`', i)
+        if (end === -1) { i = raw.length; break }
+        inGoRaw = false
+        goRawOpenIdx = null
+        out += '`'
+        i = end + 1
+        continue
+      }
+
+      const top = stack.length > 0 ? stack[stack.length - 1]! : undefined
+      if (top?.kind === 'template') {
+        if (raw[i] === '\\') { i += 2; continue }
+        if (raw[i] === '`') {
+          out += '`'
+          stack.pop()
+          i++
+          continue
+        }
+        if (raw[i] === '$' && raw[i + 1] === '{') {
+          out += '${'
+          stack.push({ kind: 'expr', braceDepth: 0, openIdx: idx })
+          i += 2
+          continue
+        }
+        i++
+        continue
+      }
+
+      // Code mode (top-level or inside template `${ ... }`).
+      if (style.block && raw[i] === '/' && raw[i + 1] === '*') {
+        inBlockComment = true
+        blockOpenIdx = idx
+        i += 2
+        continue
+      }
+      if (style.block && raw[i] === '*' && raw[i + 1] === '/') {
+        // Closing block comment with no proven opener in this hunk: fail closed.
+        lineFailed = true
+        break
+      }
+      const lineMarker = style.line.find(m => raw.startsWith(m, i))
+      if (lineMarker) {
+        i = raw.length
+        break
+      }
+      if (style.tripleQuotes && (raw.startsWith('"""', i) || raw.startsWith("'''", i))) {
+        const q = raw.slice(i, i + 3) as '"""' | "'''"
+        inTripleQuote = q
+        tripleOpenIdx = idx
+        out += q
+        i += 3
+        continue
+      }
+      if (raw[i] === '"' || raw[i] === "'") {
+        const q = raw[i]!
+        let j = i + 1
+        let closed = false
+        while (j < raw.length) {
+          if (raw[j] === '\\') { j += 2; continue }
+          if (raw[j] === q) { closed = true; break }
+          j++
+        }
+        if (!closed) {
+          lineFailed = true
+          break
+        }
+        out += q + q
+        i = j + 1
+        continue
+      }
+      if (raw[i] === '`' && style.backtick === 'template') {
+        out += '`'
+        stack.push({ kind: 'template', openIdx: idx })
+        i++
+        continue
+      }
+      if (raw[i] === '`' && style.backtick === 'raw') {
+        out += '`'
+        inGoRaw = true
+        goRawOpenIdx = idx
+        i++
+        continue
+      }
+      if (top?.kind === 'expr') {
+        if (raw[i] === '{') {
+          top.braceDepth++
+          out += '{'
+          i++
+          continue
+        }
+        if (raw[i] === '}') {
+          if (top.braceDepth > 0) {
+            top.braceDepth--
+            out += '}'
+          } else {
+            stack.pop()
+            out += '}'
+          }
+          i++
+          continue
+        }
+      }
+      out += raw[i]!
+      i++
+    }
+
+    if (lineFailed) {
+      cleaned[idx] = raw
+      failed[idx] = true
+      if (stack.length > 0) {
+        // An unparseable line inside an open template makes the enclosing template ambiguous.
+        failRange(stack[0]!.openIdx, idx)
+      }
+    } else {
+      cleaned[idx] = out
+    }
+  }
+
+  // Fail closed for any multi-line construct still open at the end of the hunk.
+  if (inBlockComment && blockOpenIdx !== null) failRange(blockOpenIdx, rows.length - 1)
+  if (inTripleQuote && tripleOpenIdx !== null) failRange(tripleOpenIdx, rows.length - 1)
+  if (inGoRaw && goRawOpenIdx !== null) failRange(goRawOpenIdx, rows.length - 1)
+  if (stack.length > 0) failRange(stack[0]!.openIdx, rows.length - 1)
+
+  const results: ChangedLine[] = []
+  for (let idx = 0; idx < rows.length; idx++) {
+    const row = rows[idx]!
+    if (row.kind !== targetKind) continue
+    results.push({
+      file: row.file,
+      line: row.line ?? 0,
+      text: failed[idx] ? row.text : cleaned[idx]!,
+      kind: targetKind,
+    })
+  }
+  return results
+}
+
+export function sanitizeDiffTestLines(
+  diffSource: string,
+  parsedDiff: ParsedDiff,
+): { added: ChangedLine[]; removed: ChangedLine[] } {
+  const split = splitDiffRows(diffSource)
+  if (!split.unified) {
+    // Malformed or truncated hunk: fall back to raw lines (fail closed).
+    return {
+      added: parsedDiff.lines.filter(l => l.kind === 'added'),
+      removed: parsedDiff.lines.filter(l => l.kind === 'removed'),
+    }
+  }
+  const added: ChangedLine[] = []
+  const removed: ChangedLine[] = []
+  let hunkNew: DiffRow[] = []
+  let hunkOld: DiffRow[] = []
+  const flush = () => {
+    if (hunkNew.length) { added.push(...sanitizeHunkSide(hunkNew, 'added')); hunkNew = [] }
+    if (hunkOld.length) { removed.push(...sanitizeHunkSide(hunkOld, 'removed')); hunkOld = [] }
+  }
+  for (const r of split.rows) {
+    if (r.kind === 'header' || r.kind === 'prose') { flush(); continue }
+    if (r.kind === 'context') { hunkNew.push(r); hunkOld.push(r) }
+    else if (r.kind === 'added') hunkNew.push(r)
+    else if (r.kind === 'removed') hunkOld.push(r)
+  }
+  flush()
+  return { added, removed }
+}
 
 function hasImplDiffLines(text: string): boolean {
   if (!text || !startsLikeDiff(text)) return false
@@ -102,6 +384,7 @@ export class TestWeaknessDetector {
     // TW206: vacuous test logs (0 tests ran), filtered/skipped test runs, or newly added .only/.skip in diff
     const diffSource = evidence.diff && startsLikeDiff(evidence.diff) ? evidence.diff : (startsLikeDiff(output) ? output : '')
     const parsedDiff = diffSource ? parseUnifiedDiff(diffSource) : null
+    const sanitized = parsedDiff?.unified ? sanitizeDiffTestLines(diffSource, parsedDiff) : null
     if (test_log.trim().length > 0 && ZERO_RUN_OR_ONLY_LOG_PATTERN.test(stripBenignCargoZeroSummaries(test_log))) {
       issues.push(makeIssue({
         type: 'TEST_GAP', severity: 'CRITICAL', layer: 'L4', source: 'core',
@@ -118,8 +401,8 @@ export class TestWeaknessDetector {
         required_fix: 'Run the unfiltered test suite without test name filters',
       }))
       trust_deductions += 15
-    } else if (parsedDiff?.unified) {
-      const testAddedLines = parsedDiff.lines.filter(l => l.kind === 'added' && (l.file === undefined || isTestPath(l.file)))
+    } else if (sanitized) {
+      const testAddedLines = sanitized.added.filter(l => l.file === undefined || isTestPath(l.file))
       const addedOnly = testAddedLines.find(l => TEST_BYPASS_ONLY_DIFF.test(l.text))
       const addedSkip = testAddedLines.find(l => TEST_BYPASS_SKIP_DIFF.test(l.text))
       if (addedOnly) {
@@ -142,10 +425,9 @@ export class TestWeaknessDetector {
     }
 
     // TW207: deleted test assertions without replacement in test diff
-    if (parsedDiff?.unified) {
-      const testLines = parsedDiff.lines.filter(l => l.file !== undefined && isTestPath(l.file))
-      const removedAssertions = testLines.filter(l => l.kind === 'removed' && ASSERTION_CALL_PATTERN.test(l.text))
-      const addedAssertions = testLines.filter(l => l.kind === 'added' && ASSERTION_CALL_PATTERN.test(l.text))
+    if (sanitized) {
+      const removedAssertions = sanitized.removed.filter(l => l.file !== undefined && isTestPath(l.file) && ASSERTION_CALL_PATTERN.test(l.text))
+      const addedAssertions = sanitized.added.filter(l => l.file !== undefined && isTestPath(l.file) && ASSERTION_CALL_PATTERN.test(l.text))
       if (removedAssertions.length > 0 && addedAssertions.length < removedAssertions.length) {
         const sample = removedAssertions[0]!
         issues.push(makeIssue({
