@@ -44,14 +44,64 @@ type SanitizeStyle = {
   block: boolean
   backtick: 'template' | 'raw' | 'none'
   tripleQuotes: boolean
+  regex: boolean
 }
 
-const JS_TEMPLATE_STYLE: SanitizeStyle = { line: ['//'], block: true, backtick: 'template', tripleQuotes: false }
-const GO_STYLE: SanitizeStyle = { line: ['//'], block: true, backtick: 'raw', tripleQuotes: false }
-const C_LIKE_STYLE: SanitizeStyle = { line: ['//'], block: true, backtick: 'none', tripleQuotes: false }
-const PHP_STYLE: SanitizeStyle = { line: ['//', '#'], block: true, backtick: 'none', tripleQuotes: false }
-const PY_STYLE: SanitizeStyle = { line: ['#'], block: false, backtick: 'none', tripleQuotes: true }
-const HASH_STYLE: SanitizeStyle = { line: ['#'], block: false, backtick: 'none', tripleQuotes: false }
+const JS_TEMPLATE_STYLE: SanitizeStyle = { line: ['//'], block: true, backtick: 'template', tripleQuotes: false, regex: true }
+const GO_STYLE: SanitizeStyle = { line: ['//'], block: true, backtick: 'raw', tripleQuotes: false, regex: false }
+const C_LIKE_STYLE: SanitizeStyle = { line: ['//'], block: true, backtick: 'none', tripleQuotes: false, regex: false }
+const PHP_STYLE: SanitizeStyle = { line: ['//', '#'], block: true, backtick: 'none', tripleQuotes: false, regex: false }
+const PY_STYLE: SanitizeStyle = { line: ['#'], block: false, backtick: 'none', tripleQuotes: true, regex: false }
+const HASH_STYLE: SanitizeStyle = { line: ['#'], block: false, backtick: 'none', tripleQuotes: false, regex: false }
+
+const REGEX_PREFIX_KEYWORDS = new Set([
+  'return', 'case', 'throw', 'delete', 'void', 'typeof', 'yield', 'await',
+  'in', 'instanceof', 'new', 'of', 'else', 'do', 'export', 'default',
+])
+const COND_KEYWORDS = new Set(['if', 'while', 'for', 'with'])
+
+function isIdentStart(ch: string): boolean {
+  return /[A-Za-z_$]/.test(ch)
+}
+
+function isIdentPart(ch: string): boolean {
+  return /[A-Za-z0-9_$]/.test(ch)
+}
+
+/**
+ * Scan a JS/TS regex literal starting at `raw[start] === '/'`.
+ * Honours backslash escapes and `[...]` character classes.
+ * Returns the index immediately after the closing `/` and flags, or `-1` if unterminated.
+ */
+function scanRegexLiteral(raw: string, start: number): number {
+  let j = start + 1
+  let inClass = false
+  while (j < raw.length) {
+    const ch = raw[j]!
+    if (ch === '\\') {
+      if (j + 1 >= raw.length) return -1
+      j += 2
+      continue
+    }
+    if (inClass) {
+      if (ch === ']') inClass = false
+      j++
+      continue
+    }
+    if (ch === '[') {
+      inClass = true
+      j++
+      continue
+    }
+    if (ch === '/') {
+      j++
+      while (j < raw.length && /[a-zA-Z]/.test(raw[j]!)) j++
+      return j
+    }
+    j++
+  }
+  return -1
+}
 
 const SANITIZE_STYLE_BY_EXT: Record<string, SanitizeStyle> = {
   ...Object.fromEntries(['ts', 'tsx', 'mts', 'cts', 'js', 'jsx', 'mjs', 'cjs'].map(e => [e, JS_TEMPLATE_STYLE])),
@@ -69,12 +119,14 @@ function sanitizeStyleOf(file: string | undefined): SanitizeStyle | null {
 
 type TemplateFrame =
   | { kind: 'template'; openIdx: number }
-  | { kind: 'expr'; braceDepth: number; openIdx: number }
+  | { kind: 'expr'; braceDepth: number; openIdx: number; parenCondStack: boolean[] }
 
 /**
- * Strip comments and string literals from one side of a diff hunk (context + added, or context + removed).
- * Fails closed: unknown extensions, malformed syntax (unterminated single/double quote, stray close
- * block comment), or any multi-line construct left unclosed at hunk end revert affected lines to raw text.
+ * Strip comments, string literals, and JS/TS regex literals from one side of a diff hunk
+ * (context + added, or context + removed).
+ * Fails closed: unknown extensions, malformed syntax (unterminated quote or regex, ambiguous `/`,
+ * stray close block comment), or any multi-line construct left unclosed at hunk end revert affected
+ * lines to raw text.
  */
 function sanitizeHunkSide(rows: DiffRow[], targetKind: 'added' | 'removed'): ChangedLine[] {
   if (rows.length === 0) return []
@@ -90,12 +142,21 @@ function sanitizeHunkSide(rows: DiffRow[], targetKind: 'added' | 'removed'): Cha
   const stack: TemplateFrame[] = []
   let activeStyle: SanitizeStyle | null = null
   let activeFile: string | undefined
+  let exprState: 'allow' | 'disallow' | 'ambiguous' = 'allow'
+  let afterDot = false
+  let lastIdentIsCond = false
+  const topParenCondStack: boolean[] = []
 
   const failRange = (fromIdx: number, toIdx: number) => {
     for (let k = Math.max(0, fromIdx); k <= Math.min(rows.length - 1, toIdx); k++) {
       cleaned[k] = rows[k]!.text
       failed[k] = true
     }
+  }
+
+  const currentParenStack = (): boolean[] => {
+    const top = stack.length > 0 ? stack[stack.length - 1]! : undefined
+    return top?.kind === 'expr' ? top.parenCondStack : topParenCondStack
   }
 
   for (let idx = 0; idx < rows.length; idx++) {
@@ -113,6 +174,10 @@ function sanitizeHunkSide(rows: DiffRow[], targetKind: 'added' | 'removed'): Cha
       stack.length = 0
       activeFile = row.file
       activeStyle = sanitizeStyleOf(row.file)
+      exprState = 'allow'
+      afterDot = false
+      lastIdentIsCond = false
+      topParenCondStack.length = 0
     }
 
     const style = activeStyle
@@ -147,6 +212,7 @@ function sanitizeHunkSide(rows: DiffRow[], targetKind: 'added' | 'removed'): Cha
           i += 3
           inTripleQuote = null
           tripleOpenIdx = null
+          exprState = 'disallow'
           continue
         }
         i++
@@ -159,6 +225,7 @@ function sanitizeHunkSide(rows: DiffRow[], targetKind: 'added' | 'removed'): Cha
         goRawOpenIdx = null
         out += '`'
         i = end + 1
+        exprState = 'disallow'
         continue
       }
 
@@ -168,12 +235,18 @@ function sanitizeHunkSide(rows: DiffRow[], targetKind: 'added' | 'removed'): Cha
         if (raw[i] === '`') {
           out += '`'
           stack.pop()
+          exprState = 'disallow'
+          afterDot = false
+          lastIdentIsCond = false
           i++
           continue
         }
         if (raw[i] === '$' && raw[i + 1] === '{') {
           out += '${'
-          stack.push({ kind: 'expr', braceDepth: 0, openIdx: idx })
+          stack.push({ kind: 'expr', braceDepth: 0, openIdx: idx, parenCondStack: [] })
+          exprState = 'allow'
+          afterDot = false
+          lastIdentIsCond = false
           i += 2
           continue
         }
@@ -181,14 +254,20 @@ function sanitizeHunkSide(rows: DiffRow[], targetKind: 'added' | 'removed'): Cha
         continue
       }
 
+      const ch = raw[i]!
       // Code mode (top-level or inside template `${ ... }`).
-      if (style.block && raw[i] === '/' && raw[i + 1] === '*') {
+      if (ch === ' ' || ch === '\t') {
+        out += ch
+        i++
+        continue
+      }
+      if (style.block && ch === '/' && raw[i + 1] === '*') {
         inBlockComment = true
         blockOpenIdx = idx
         i += 2
         continue
       }
-      if (style.block && raw[i] === '*' && raw[i + 1] === '/') {
+      if (style.block && ch === '*' && raw[i + 1] === '/') {
         // Closing block comment with no proven opener in this hunk: fail closed.
         lineFailed = true
         break
@@ -198,6 +277,33 @@ function sanitizeHunkSide(rows: DiffRow[], targetKind: 'added' | 'removed'): Cha
         i = raw.length
         break
       }
+      if (style.regex && ch === '/') {
+        if (exprState === 'allow') {
+          const end = scanRegexLiteral(raw, i)
+          if (end === -1) {
+            lineFailed = true
+            break
+          }
+          out += '/(?:)/'
+          i = end
+          exprState = 'disallow'
+          afterDot = false
+          lastIdentIsCond = false
+          continue
+        }
+        if (exprState === 'ambiguous') {
+          // Ambiguous slash (e.g. after `}` or `++`/`--`): fail closed.
+          lineFailed = true
+          break
+        }
+        // Division operator.
+        out += '/'
+        i++
+        exprState = 'allow'
+        afterDot = false
+        lastIdentIsCond = false
+        continue
+      }
       if (style.tripleQuotes && (raw.startsWith('"""', i) || raw.startsWith("'''", i))) {
         const q = raw.slice(i, i + 3) as '"""' | "'''"
         inTripleQuote = q
@@ -206,56 +312,133 @@ function sanitizeHunkSide(rows: DiffRow[], targetKind: 'added' | 'removed'): Cha
         i += 3
         continue
       }
-      if (raw[i] === '"' || raw[i] === "'") {
-        const q = raw[i]!
+      if (ch === '"' || ch === "'") {
         let j = i + 1
         let closed = false
         while (j < raw.length) {
           if (raw[j] === '\\') { j += 2; continue }
-          if (raw[j] === q) { closed = true; break }
+          if (raw[j] === ch) { closed = true; break }
           j++
         }
         if (!closed) {
           lineFailed = true
           break
         }
-        out += q + q
+        out += ch + ch
         i = j + 1
+        exprState = 'disallow'
+        afterDot = false
+        lastIdentIsCond = false
         continue
       }
-      if (raw[i] === '`' && style.backtick === 'template') {
+      if (ch === '`' && style.backtick === 'template') {
         out += '`'
         stack.push({ kind: 'template', openIdx: idx })
         i++
         continue
       }
-      if (raw[i] === '`' && style.backtick === 'raw') {
+      if (ch === '`' && style.backtick === 'raw') {
         out += '`'
         inGoRaw = true
         goRawOpenIdx = idx
         i++
         continue
       }
-      if (top?.kind === 'expr') {
-        if (raw[i] === '{') {
-          top.braceDepth++
-          out += '{'
-          i++
-          continue
-        }
-        if (raw[i] === '}') {
+      if (isIdentStart(ch)) {
+        let j = i + 1
+        while (j < raw.length && isIdentPart(raw[j]!)) j++
+        const word = raw.slice(i, j)
+        const isProp = afterDot
+        afterDot = false
+        lastIdentIsCond = !isProp && COND_KEYWORDS.has(word)
+        exprState = !isProp && REGEX_PREFIX_KEYWORDS.has(word) ? 'allow' : 'disallow'
+        out += word
+        i = j
+        continue
+      }
+      if (/[0-9]/.test(ch)) {
+        let j = i + 1
+        while (j < raw.length && /[0-9A-Za-z_.]/.test(raw[j]!)) j++
+        out += raw.slice(i, j)
+        i = j
+        exprState = 'disallow'
+        afterDot = false
+        lastIdentIsCond = false
+        continue
+      }
+      if ((ch === '+' && raw[i + 1] === '+') || (ch === '-' && raw[i + 1] === '-')) {
+        out += ch + ch
+        i += 2
+        exprState = 'ambiguous'
+        afterDot = false
+        lastIdentIsCond = false
+        continue
+      }
+      if (ch === '(') {
+        currentParenStack().push(lastIdentIsCond)
+        out += '('
+        i++
+        exprState = 'allow'
+        afterDot = false
+        lastIdentIsCond = false
+        continue
+      }
+      if (ch === ')') {
+        const ps = currentParenStack()
+        exprState = ps.length === 0 ? 'ambiguous' : (ps.pop() ? 'allow' : 'disallow')
+        out += ')'
+        i++
+        afterDot = false
+        lastIdentIsCond = false
+        continue
+      }
+      if (ch === ']') {
+        out += ']'
+        i++
+        exprState = 'disallow'
+        afterDot = false
+        lastIdentIsCond = false
+        continue
+      }
+      if (ch === '{') {
+        if (top?.kind === 'expr') top.braceDepth++
+        out += '{'
+        i++
+        exprState = 'allow'
+        afterDot = false
+        lastIdentIsCond = false
+        continue
+      }
+      if (ch === '}') {
+        if (top?.kind === 'expr') {
           if (top.braceDepth > 0) {
             top.braceDepth--
-            out += '}'
+            exprState = 'ambiguous'
           } else {
             stack.pop()
-            out += '}'
           }
-          i++
-          continue
+        } else {
+          exprState = 'ambiguous'
         }
+        out += '}'
+        i++
+        afterDot = false
+        lastIdentIsCond = false
+        continue
       }
-      out += raw[i]!
+      if (ch === '.') {
+        out += '.'
+        i++
+        afterDot = true
+        lastIdentIsCond = false
+        continue
+      }
+      if (';,?:[=+-*%&|^!~<>'.includes(ch)) {
+        exprState = 'allow'
+      }
+      afterDot = false
+      lastIdentIsCond = false
+      out += ch
       i++
     }
 
