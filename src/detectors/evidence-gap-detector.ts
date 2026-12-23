@@ -48,7 +48,9 @@ const TEST_LOG_FAILURE_PATTERN = /\b(?:command\s+not\s+found|exit\s+(?:code\s+)?
 const PASSING_TEST_CASE_TITLE_LINE = /^\s*(?:✓|✔|\(pass\)|PASS\s+(?=\S)|ok\s+[1-9]\d*\s+-(?![^\n]*#\s*(?:SKIP|TODO)\b)).*$/gm
 const TAP_LINE_MARKER = /^\s*(?:1\.\.\d+|(?:not\s+)?ok\s+[1-9]\d*\b)/m
 const MAVEN_SUMMARY_RE = /\bTests\s+run:\s*(\d+),\s*Failures:\s*(\d+),\s*Errors:\s*(\d+)(?:,\s*Skipped:\s*(\d+))?\b/gi
-const CARGO_TEST_SUMMARY_LINE = /^\s*test result:\s*(ok|FAILED)\.\s*(\d+)\s+passed;\s*(\d+)\s+failed\b[^\n]*$/gim
+const CARGO_ANY_FAILURE_LINE = /^\s*test result:\s*(?:FAILED\.|ok\.\s*\d+\s+passed;\s*[1-9]\d*\s+failed)\b/im
+const CARGO_TEST_SUMMARY_LINE = /^\s*test result:\s*ok\.\s*(\d+)\s+passed;\s*(\d+)\s+failed(?:\s*;\s*(\d+)\s+ignored;\s*(\d+)\s+measured;\s*(\d+)\s+filtered out(?:\s*;\s*finished in\s+\d+(?:\.\d+)?s)?)?\s*$/i
+const CARGO_BENIGN_ZERO_SUMMARY_LINE = /^\s*test result:\s*ok\.\s*0\s+passed;\s*0\s+failed(?:\s*;\s*0\s+ignored;\s*0\s+measured;\s*0\s+filtered out(?:\s*;\s*finished in\s+\d+(?:\.\d+)?s)?)?\s*$/i
 const POSITIVE_TEST_EXECUTION_PATTERN = /\b(?:[1-9]\d*\s+pass(?:ed|ing)?|[1-9]\d*\s+(?:tests?|samples?|specs?|assertions?|examples?|checks?|cases?|scenarios?|suites?|files?)\s+(?:pass(?:ed|ing)?|ran|succeeded|complete(?:d)?|ok)|[1-9]\d*\s+examples?,\s*0\s+failures?|Passed!\s*-\s*Failed:\s*0,\s*Passed:\s*[1-9]\d*|(?:pass(?:ed)?|succeeded|ran)\s+[1-9]\d*\s+(?:tests?|samples?|cases?|examples?)|Tests:\s+[1-9]\d*\s+passed|Test\s+Files\s+[1-9]\d*\s+passed|all\s+(?:\d+\s+)?tests?\s+pass(?:ed)?|tests?\s+pass(?:ed)?)\b|^\s*(?:✓|✔|PASS\b|\(pass\)|#\s*pass\s+[1-9]\d*\b|ok\s+\S+(?:\s+[\d.]+m?s|\s+\(cached\))|ok\s+[1-9]\d*\b(?![^\n]*#\s*(?:SKIP|TODO)\b))/im
 const ZERO_FAIL_OK_PATTERN = /\b(?:0\s+(?:fail(?:ed|ures?|ing)?|errors?)|(?:fail(?:ed|ures?)?|errors?)\s*[:=]\s*0)\b/gi
 const NONZERO_BUILD_ERROR_PATTERN = /\b(?:command\s+not\s+found|exit\s+(?:code\s+)?[1-9]\d*|ERR!|build\s+failed|compilation\s+failed|failed\s+to\s+compile|error\s+TS\d+|[1-9]\d*\s+errors?|errors?\s*[:=]\s*[1-9]\d*)\b/i
@@ -63,27 +65,25 @@ export function isBuildRunnerCommand(command: string): boolean {
 }
 
 export function stripBenignCargoZeroSummaries(log: string): string {
+  if (CARGO_ANY_FAILURE_LINE.test(log)) return log
   let hasCargo = false
   let hasPositive = false
-  let hasFailure = false
-  const scanRe = new RegExp(CARGO_TEST_SUMMARY_LINE.source, CARGO_TEST_SUMMARY_LINE.flags)
-  let match: RegExpExecArray | null
-  while ((match = scanRe.exec(log)) !== null) {
+  let hasFiltered = false
+  const lines = log.split('\n')
+  for (const line of lines) {
+    const match = CARGO_TEST_SUMMARY_LINE.exec(line)
+    if (!match) continue
     hasCargo = true
-    const status = match[1]!.toLowerCase()
-    const passed = Number(match[2])
-    const failed = Number(match[3])
-    if (status !== 'ok' || failed > 0) {
-      hasFailure = true
+    const passed = Number(match[1])
+    const filtered = Number(match[5] ?? 0)
+    if (filtered > 0) {
+      hasFiltered = true
     } else if (passed > 0) {
       hasPositive = true
     }
   }
-  if (!hasCargo || !hasPositive || hasFailure) return log
-  const replaceRe = new RegExp(CARGO_TEST_SUMMARY_LINE.source, CARGO_TEST_SUMMARY_LINE.flags)
-  return log.replace(replaceRe, (line, status: string, passed: string, failed: string) =>
-    status.toLowerCase() === 'ok' && Number(passed) === 0 && Number(failed) === 0 ? '' : line,
-  )
+  if (!hasCargo || !hasPositive || hasFiltered) return log
+  return lines.map(line => CARGO_BENIGN_ZERO_SUMMARY_LINE.test(line) ? '' : line).join('\n')
 }
 
 export function isUsableTestLog(log: string): boolean {
