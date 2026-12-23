@@ -4,7 +4,7 @@ Seal is a quality gate for AI output. You give it a piece of text (an agent's su
 
 The core is deterministic: regular expressions and fixed rules, no network, the same input gives the same verdict. An optional LLM reviewer can be added on top for a second opinion. The package ships a CLI (`seal`) and a TypeScript library.
 
-This is the `0.6.0` release. See [Known limitations](#known-limitations) before using Seal as a gate.
+This is the `0.6.1` release. See [Known limitations](#known-limitations) before using Seal as a gate.
 
 ## What Seal is, and what it is not
 
@@ -25,11 +25,11 @@ Seal is not:
 Requirements: Node.js `>=22.5.0`. The `seal` command and the library run on every Node version in that range (the CLI was checked by hand on 22.12.0, 22.17.1, 22.18.0, 23.11.0, 24.1.0 and 24.2.0, and the quick start below was run on Node 26.5.0). Both also work under Bun 1.3.14. Releases before `0.6.0-beta.1` printed nothing on some Node versions; see [Troubleshooting](docs/troubleshooting.md#fixed-problems).
 
 ```sh
-npm install https://github.com/rfcclub/seal/releases/download/v0.6.0/seal-gate-0.6.0.tgz
+npm install https://github.com/rfcclub/seal/releases/download/v0.6.1/seal-gate-0.6.1.tgz
 npx --no-install seal --version
 ```
 
-The `0.6.0` package is distributed through [GitHub Releases](https://github.com/rfcclub/seal/releases/tag/v0.6.0), not the npm registry. You can also download the tarball and its `.sha256` file, verify them with `shasum -a 256 -c seal-gate-0.6.0.tgz.sha256`, then run `npm install ./seal-gate-0.6.0.tgz`.
+The `0.6.1` package is distributed through [GitHub Releases](https://github.com/rfcclub/seal/releases/tag/v0.6.1), not the npm registry. You can also download the tarball and its `.sha256` file, verify them with `shasum -a 256 -c seal-gate-0.6.1.tgz.sha256`, then run `npm install ./seal-gate-0.6.1.tgz`.
 
 ## Quick start
 
@@ -40,7 +40,7 @@ Create three small files:
 ```sh
 mkdir seal-demo && cd seal-demo
 npm init -y
-npm install https://github.com/rfcclub/seal/releases/download/v0.6.0/seal-gate-0.6.0.tgz
+npm install https://github.com/rfcclub/seal/releases/download/v0.6.1/seal-gate-0.6.1.tgz
 
 printf 'Added a helper that trims whitespace from user names.\n' > change.md
 
@@ -76,7 +76,7 @@ echo $?
 ```text
 Seal reviewing change.md (design)...
 
-┌─ Seal v0.6.0 Verdict ──────────────────────┐
+┌─ Seal v0.6.1 Verdict ──────────────────────┐
 │  PASS  (trust: 100)  ██████████
 │  Risk: MEDIUM
 │  PASS (trust_score=100, risk=MEDIUM): 0 blocking, 1 non-blocking, 0 fabricated
