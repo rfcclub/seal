@@ -21,3 +21,7 @@ jobs:
       - run: npm pack --dry-run
       # The milestone release steps (scripts/release-milestone.sh) against a fake GitHub API.
       - run: bash scripts/test-release-milestone.sh
+      - name: Install isolated gdp-wired tool and run law self-test
+        run: |
+          npm ci --prefix tools/gdp --ignore-scripts
+          bash scripts/test-gdp-wired.sh

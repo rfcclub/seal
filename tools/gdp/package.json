@@ -1,0 +1,8 @@
+{
+  "name": "gdp-wired-tool",
+  "private": true,
+  "dependencies": {
+    "gdp-wired": "0.73.0",
+    "typescript": "5.9.3"
+  }
+}
