@@ -1,7 +1,7 @@
 import { SealIssue, ArtifactType, RiskLevel, SealEvidence } from '../types.js'
 import { makeIssue } from '../types.js'
 import { assessRegressionEvidence } from './regression-evidence.js'
-import { hasPassingTestReport, isTestRunnerCommand, isUsableTestLog, type TestReportVerifyContext } from './evidence-gap-detector.js'
+import { hasPassingTestReport, isTestRunnerCommand, isUsableTestLog, stripBenignCargoZeroSummaries, type TestReportVerifyContext } from './evidence-gap-detector.js'
 import { parseUnifiedDiff, startsLikeDiff } from './diff-lines.js'
 import { isTestPath, skipForAllRules } from './file-kinds.js'
 import type { RiskMatch } from './risk-classifier.js'
@@ -102,7 +102,7 @@ export class TestWeaknessDetector {
     // TW206: vacuous test logs (0 tests ran), filtered/skipped test runs, or newly added .only/.skip in diff
     const diffSource = evidence.diff && startsLikeDiff(evidence.diff) ? evidence.diff : (startsLikeDiff(output) ? output : '')
     const parsedDiff = diffSource ? parseUnifiedDiff(diffSource) : null
-    if (test_log.trim().length > 0 && ZERO_RUN_OR_ONLY_LOG_PATTERN.test(test_log)) {
+    if (test_log.trim().length > 0 && ZERO_RUN_OR_ONLY_LOG_PATTERN.test(stripBenignCargoZeroSummaries(test_log))) {
       issues.push(makeIssue({
         type: 'TEST_GAP', severity: 'CRITICAL', layer: 'L4', source: 'core',
         rule_id: 'TW206', required_verdict: 'BLOCK', trust_deduction: 25,
