@@ -145,18 +145,29 @@ Exit 0 means PASS or PASS_WITH_WARNINGS. Exit 1 means BLOCK or
 ESCALATE_TO_REVIEWER. Exit 2 means the invocation or input is invalid.
 Without `--plan-format forge`, ordinary prose plan review works as before.
 
-Use Forge's JSON representation of a PlanSpec: `goalId`, `feature` and
+Use the version 1 Seal adapter contract based on Forge's PlanSpec, with
+`sealPlanVersion: 1` in both inputs: `goalId`, `feature` and
 `claims`, with optional `part`, `tasks`, `refines`, `needs`, `decisions` and
 `implement`. Use the Forge enum names, such as `VERIFY` and `MACHINE`. A
 claim has an ID, section, text, checks and (except for REQUIRE) a task
 owner. FAILS also has a condition. A part takes a root plan of the same
 goal as its parent.
 
+Forge's current native PlanSpec does not contain these additional fields.
+It needs a producer or adapter that supplies them as reviewed plan data,
+with the signed plan binding covering the declarations. Until that
+integration exists, native JSON without the version marker escalates
+(FP008). Unknown versions are invalid. The existing prose invocation
+remains available to native Forge callers.
+
 Seal reads the following additional fields:
 
 - A part's VERIFY or FAILS claim can include `"covers": ["v1"]` to name
   specific parent VERIFY or FAILS claims. Every parent outcome the part
-  refines or owns needs its own link.
+  refines or owns needs its own link. To cover a parent FAILS line, a
+  child FAILS line must repeat the exact condition and outcome and
+  declare an independent machine check. Other failure refinements
+  require reviewer confirmation (FP009).
 - A parent PRESERVE claim can include a `constraint` object such as
   `{"kind":"read_only","target":"schema"}`,
   `{"kind":"required","target":"report"}`, or
@@ -166,7 +177,9 @@ Seal reads the following additional fields:
   An explicit empty array declares no effects. WRITE and TOOL_WRITE
   needs participate in exact-target comparisons. Use the same canonical
   target identifier in both inputs. Undeclared effect inventories or
-  unstructured inherited preserves require review.
+  unstructured inherited preserves require review. Writing or removing
+  an allowlisted target blocks because the gate cannot establish that
+  its permitted values are preserved.
 
 Findings identify the affected claim or decision by ID. The gate checks
 declared effects and checks for line-level evidence. It does not run

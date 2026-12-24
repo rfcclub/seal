@@ -58,11 +58,12 @@ function parseClaim(input: unknown, path: string) {
   const value = record(input, path)
   const section = member(value.section, `${path}.section`, sections)
   const task = value.task == null && section === 'REQUIRE' ? undefined : string(value.task, `${path}.task`)
-  if (section === 'FAILS') string(value.condition, `${path}.condition`)
-  string(value.text, `${path}.text`)
+  const condition = section === 'FAILS' ? string(value.condition, `${path}.condition`) : undefined
+  const text = string(value.text, `${path}.text`)
   return {
     id: string(value.id, `${path}.id`),
     section,
+    text, condition,
     task,
     examples: optionalList(value.examples, `${path}.examples`, string),
     covers: optionalList(value.covers, `${path}.covers`, string),
@@ -81,6 +82,7 @@ function parseClaim(input: unknown, path: string) {
 
 function parsePlan(input: unknown, path: string) {
   const value = record(input, path)
+  if (value.sealPlanVersion !== undefined && value.sealPlanVersion !== 1) invalid(`${path}.sealPlanVersion`)
   const goalId = string(value.goalId, `${path}.goalId`)
   string(value.feature, `${path}.feature`)
   const claims = list(value.claims, `${path}.claims`, parseClaim)
@@ -114,7 +116,7 @@ function parsePlan(input: unknown, path: string) {
   const ids = [...claims, ...decisions, ...needs].map(line => line.id)
   if (new Set(ids).size !== ids.length) invalid(`${path} duplicate line IDs`)
   return {
-    goalId, claims, decisions, needs, effects,
+    sealPlanVersion: value.sealPlanVersion, goalId, claims, decisions, needs, effects,
     part: value.part == null ? undefined : string(value.part, `${path}.part`),
     tasks: optionalList(value.tasks, `${path}.tasks`, string),
     refines: optionalList(value.refines, `${path}.refines`, string),
@@ -134,6 +136,7 @@ function reviewPart(plan: Plan, parent: Plan, report: Report) {
   const items = new Set([...plan.tasks, ...plan.claims.map(line => line.task), ...plan.needs.map(line => line.task)])
   const refinements = new Set(plan.refines)
   const covered = new Set<string>()
+  const unverified = new Set<string>()
   for (const id of refinements) {
     if (!outcomes.has(id)) invalid(`plan.refines unknown parent outcome "${id}"`)
   }
@@ -141,12 +144,22 @@ function reviewPart(plan: Plan, parent: Plan, report: Report) {
     for (const id of line.covers) {
       const outcome = outcomes.get(id)
       if (!isOutcome(line) || !outcome) invalid(`plan claim "${line.id}" covers invalid parent outcome "${id}"`)
+      if (outcome.section === 'FAILS' &&
+          (line.section !== 'FAILS' || line.condition !== outcome.condition || line.text !== outcome.text ||
+           !line.checks.some(check => check.by === 'MACHINE' && check.command && check.writtenBy !== line.task))) {
+        unverified.add(id)
+        continue
+      }
       covered.add(id)
     }
   }
   for (const line of outcomes.values()) {
     if ((refinements.has(line.id) || items.has(line.task)) && !covered.has(line.id)) {
-      report('FP001', line.id, `Parent outcome "${line.id}" has no linked child outcome.`, mismatch)
+      if (unverified.has(line.id)) {
+        report('FP009', line.id, `Parent failure outcome "${line.id}" has a link but no matching independently checked failure condition and outcome.`, unresolved)
+      } else {
+        report('FP001', line.id, `Parent outcome "${line.id}" has no linked child outcome.`, mismatch)
+      }
     }
   }
   const effects: Effect[] = [
@@ -161,7 +174,7 @@ function reviewPart(plan: Plan, parent: Plan, report: Report) {
       if (constraint?.target !== effect.target) continue
       const violates = (constraint.kind === 'read_only' && effect.kind !== 'use') ||
         (constraint.kind === 'required' && effect.kind === 'remove') ||
-        (constraint.kind === 'only' && effect.kind === 'use' && (effect.value === undefined || !constraint.allowed.includes(effect.value)))
+        (constraint.kind === 'only' && (effect.kind !== 'use' || effect.value === undefined || !constraint.allowed.includes(effect.value)))
       if (violates) {
         report('FP002', line.id, `Child effect "${effect.id}" violates inherited preserve "${line.id}".`, mismatch)
         conflict = true
@@ -203,7 +216,9 @@ export function reviewForgePlan(input: unknown, parentInput?: unknown) {
   const report: Report = (rule_id, criterion_ref, evidence, issue) => {
     findings.push(makeIssue({ ...issue, rule_id, criterion_ref, evidence, layer: 'L1', source: 'core' }))
   }
-  if (parent) reviewPart(plan, parent, report)
+  if (plan.sealPlanVersion !== 1 || (parent && parent.sealPlanVersion !== 1)) {
+    report('FP008', plan.goalId, 'Forge native JSON needs a version 1 Seal plan adapter with reviewed coverage and effects.', unresolved)
+  } else if (parent) reviewPart(plan, parent, report)
   for (const line of plan.claims) {
     const machine = line.checks.filter(check => check.by === 'MACHINE' && check.command)
     const observable = machine.length > 0 || line.examples.some(example => /\S\s*(?:->|→)\s*\S/.test(example)) ||

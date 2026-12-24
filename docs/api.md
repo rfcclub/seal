@@ -246,7 +246,7 @@ import { reviewForgePlan } from 'seal-gate'
 const result = reviewForgePlan(planJson, parentPlanJson)
 ```
 
-Pass parsed JSON, with the second argument omitted for a goal plan. The
+Pass parsed version 1 Seal adapter JSON, with the second argument omitted for a goal plan. Native Forge JSON requires review until a producer supplies the adapter contract. The
 function returns the same structured-plan verdict and issue arrays as
 the CLI and throws a TypeError for malformed input. It is synchronous
 and has no network, filesystem or command side effects. See the

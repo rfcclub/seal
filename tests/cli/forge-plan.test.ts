@@ -10,7 +10,7 @@ const claim = (id: string, section = 'VERIFY', task = 'item') => ({
   checks: [{ by: 'MACHINE', command: 'test-export' }],
   ...(section === 'FAILS' ? { condition: 'Disk is full' } : {}),
 })
-const goal = (claims: unknown[] = [], extra = {}) => ({ goalId: 'g', feature: 'Export', claims, ...extra })
+const goal = (claims: unknown[] = [], extra = {}) => ({ sealPlanVersion: 1, goalId: 'g', feature: 'Export', claims, ...extra })
 const part = (claims: unknown[] = [], extra = {}) => goal(claims, { part: 'csv', ...extra })
 const review = (plan: unknown, parent?: unknown) => api.reviewForgePlan(plan, parent)
 const rules = (result: ReturnType<typeof review>) => result.deterministic_findings.map(issue => issue.rule_id)
@@ -56,7 +56,12 @@ describe('Forge plan review', () => {
     expect(review(part([claim('local')]), root).blocking_issues.map(i => i.criterion_ref)).toEqual(['v1'])
     expect(() => review(part([{ ...claim('local'), covers: ['absent'] }]), root)).toThrow(/absent/)
     expect(() => review(child)).toThrow(/parent/)
-    expect(review(part([{ ...claim('local'), covers: ['f1'] }], { refines: ['f1'], tasks: ['other'] }), goal([claim('f1', 'FAILS', 'other')])).verdict).toBe('PASS')
+    const failureRoot = goal([{ ...claim('f1', 'FAILS', 'other'), text: 'Original remains intact' }])
+    const linked = { refines: ['f1'], tasks: ['other'] }
+    expect(review(part([{ ...claim('local'), covers: ['f1'] }], linked), failureRoot).verdict).toBe('ESCALATE_TO_REVIEWER')
+    expect(review(part([{ ...claim('local', 'FAILS'), covers: ['f1'], text: 'Unrelated result' }], linked), failureRoot).verdict).toBe('ESCALATE_TO_REVIEWER')
+    expect(review(part([{ ...claim('local', 'FAILS'), covers: ['f1'], text: 'Original remains intact', condition: 'Other failure' }], linked), failureRoot).verdict).toBe('ESCALATE_TO_REVIEWER')
+    expect(review(part([{ ...claim('local', 'FAILS'), covers: ['f1'], text: 'Original remains intact' }], linked), failureRoot).verdict).toBe('PASS')
   })
 
   test('Weaken inherited preservation', () => {
@@ -71,6 +76,10 @@ describe('Forge plan review', () => {
     })
     expect(review(child, root).blocking_issues.map(i => i.criterion_ref)).toEqual(['p1', 'p2', 'p3'])
     expect(review(part([claim('local')], { effects: [] }), root).verdict).toBe('PASS')
+    for (const effect of [{ kind: 'write', target: 'profile' }, { kind: 'remove', target: 'profile' }]) {
+      expect(review(part([], { effects: [effect] }), root).verdict).toBe('BLOCK')
+    }
+    expect(review(part([], { effects: [], needs: [{ id: 'n2', kind: 'TOOL_WRITE', target: 'profile', task: 'item' }] }), root).verdict).toBe('BLOCK')
     const widened = part([
       { ...claim('p-local', 'PRESERVE'), constraint: { target: 'profile', kind: 'only', allowed: ['safe', 'wide'] } },
     ], { effects: [] })
@@ -93,6 +102,15 @@ describe('Forge plan review', () => {
       ['soft', 'FP004'], ['soft', 'FP005'], ['self', 'FP006'], ['self', 'FP005'],
       ['observable', 'FP005'], ['judge', 'FP005'], ['missing', 'FP004'], ['missing', 'FP005'],
     ])
+  })
+
+  test('Versioned contract distinguishes native Forge JSON', () => {
+    const native = { goalId: 'g', feature: 'Export', claims: [claim('v1')], implement: [], decisions: [], needs: [], version: 1, part: null, tasks: [], refines: [] }
+    const nativePart = { ...native, part: 'csv', claims: [claim('local')], tasks: ['item'], refines: ['v1'] }
+    expect(review(nativePart, native).verdict).toBe('ESCALATE_TO_REVIEWER')
+    expect(rules(review(nativePart, native))).toContain('FP008')
+    expect(() => review({ ...native, sealPlanVersion: 2 })).toThrow(/sealPlanVersion/)
+    expect(review({ ...native, sealPlanVersion: 1 }).verdict).toBe('PASS')
   })
 
   test('Child introduces a default', () => {
