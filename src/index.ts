@@ -631,3 +631,5 @@ export {
 export type {
   SealDiagnostic, UnmappedDiagnostic, DiagnosticItem, DiagnosticsReport, DiagnosticStage, DiagnosticCause, RepairKind, VerificationKind, DiagnosticValues,
 } from './diagnostics/diagnostics.js'
+
+export { reviewForgePlan } from './engine/forge-plan.js'

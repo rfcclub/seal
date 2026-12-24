@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { Seal } from './index.js'
+import { Seal, reviewForgePlan } from './index.js'
 import { assuranceLine } from './assurance/assurance.js'
 import { ArtifactType, RiskLevel } from './types.js'
 import { VERSION } from './version.js'
@@ -64,6 +64,8 @@ ${BOLD}OPTIONS${RESET}
                                optional (default): reviewer findings are advisory; required: the review must
                                complete and its MEDIUM+ findings escalate; off: never call the reviewer
   --spec <file>                Spec file for compliance check
+  --plan-format forge          Review structured Forge JSON instead of prose
+  --parent-plan <file>          Parent Forge plan JSON, required for a part
   --locked-criteria <file>     JSON file with locked acceptance criteria (plan_review)
   --risk <level>               Risk hint: low, medium, high, critical
   --agent-id <id>              Agent identifier for trust memory
@@ -215,6 +217,33 @@ async function run(args: string[]) {
   if (cmd === 'formal') {
     const { runFormalCommand } = await import('./formal/cli.js')
     process.exit(runFormalCommand(positional.slice(1), parsed))
+  }
+
+  if (parsed['plan-format'] !== undefined || parsed['parent-plan'] !== undefined) {
+    const allowed = new Set(['plan-format', 'parent-plan', 'json'])
+    if (cmd !== 'plan' || parsed['plan-format'] !== 'forge' || positional.length !== 2 ||
+        Object.keys(parsed).some(flag => !allowed.has(flag))) {
+      console.error('Usage: seal plan <file> --plan-format forge [--parent-plan <file>] [--json]')
+      process.exit(2)
+    }
+    try {
+      const readPlan = (path: string): unknown => {
+        if (!statSync(path).isFile()) throw new Error('Expected a Forge plan file')
+        return JSON.parse(readFileSync(path, 'utf-8'))
+      }
+      const parent = parsed['parent-plan']
+      const verdict = reviewForgePlan(readPlan(positional[1]), typeof parent === 'string' ? readPlan(parent) : undefined)
+      if (parsed['json']) {
+        console.log(JSON.stringify(verdict, null, 2))
+      } else {
+        console.log(`Forge plan verdict: ${verdict.verdict}`)
+        for (const finding of verdict.deterministic_findings) console.log(issueLine(finding))
+      }
+      process.exit(verdict.blocking_issues.length === 0 ? 0 : 1)
+    } catch (error) {
+      console.error(`Error: ${error instanceof Error ? error.message : String(error)}`)
+      process.exit(2)
+    }
   }
 
   // Wire LLM reviewer if --llm flag is present
