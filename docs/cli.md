@@ -132,3 +132,60 @@ For evidence (test logs, build logs, diffs, command receipts) use the [library](
 | `--artifact-type <type>` listed as a general override | Only `seal review` reads it. |
 | `code`: "default mode" | A bare file is reviewed as `llm_response`. |
 | Exit 2 for misuse only | A missing or invalid option value exits 2, but an empty or unreadable review file exits 1. |
+
+## Structured Forge plan review
+
+```sh
+seal plan goal.json --plan-format forge --json
+seal plan part.json --plan-format forge --parent-plan goal.json --json
+```
+
+The opt-in Forge mode returns a deterministic verdict and Seal issue arrays.
+Exit 0 means PASS or PASS_WITH_WARNINGS. Exit 1 means BLOCK or
+ESCALATE_TO_REVIEWER. Exit 2 means the invocation or input is invalid.
+Without `--plan-format forge`, ordinary prose plan review works as before.
+
+Use the version 1 Seal adapter contract based on Forge's PlanSpec, with
+`sealPlanVersion: 1` in both inputs: `goalId`, `feature` and
+`claims`, with optional `part`, `tasks`, `refines`, `needs`, `decisions` and
+`implement`. Use the Forge enum names, such as `VERIFY` and `MACHINE`. A
+claim has an ID, section, text, checks and (except for REQUIRE) a task
+owner. FAILS also has a condition. A part takes a root plan of the same
+goal as its parent.
+
+Forge's current native PlanSpec does not contain these additional fields.
+It needs a producer or adapter that supplies them as reviewed plan data,
+with the signed plan binding covering the declarations. Until that
+integration exists, native JSON without the version marker escalates
+(FP008). Unknown versions are invalid. The existing prose invocation
+remains available to native Forge callers.
+
+Seal reads the following additional fields:
+
+- A part's VERIFY or FAILS claim can include `"covers": ["v1"]` to name
+  specific parent VERIFY or FAILS claims. Every parent outcome the part
+  refines or owns needs its own link. To cover a parent FAILS line, a
+  child FAILS line must repeat the exact condition and outcome and
+  declare an independent machine check. Other failure refinements
+  require reviewer confirmation (FP009).
+- A parent PRESERVE claim can include a `constraint` object such as
+  `{"kind":"read_only","target":"schema"}`,
+  `{"kind":"required","target":"report"}`, or
+  `{"kind":"only","target":"profile","allowed":["safe"]}`.
+- A part can declare an `effects` array with `write`, `remove`, or `use`
+  entries, each with a `target`. A `use` entry also has a `value`.
+  An explicit empty array declares no effects. WRITE and TOOL_WRITE
+  needs participate in exact-target comparisons. Use the same canonical
+  target identifier in both inputs. Undeclared effect inventories or
+  unstructured inherited preserves require review. Writing or removing
+  an allowlisted target blocks because the gate cannot establish that
+  its permitted values are preserved.
+
+Findings identify the affected claim or decision by ID. The gate checks
+declared effects and checks for line-level evidence. It does not run
+commands, inspect the repository, verify test authorship, or interpret
+arbitrary prose. A planned command is treated as independent unless
+its declared `writtenBy` matches the claim's owning task. A child default
+that differs from the parent's decision by ID, question or default
+requires an owner answer. Forge still owns approval, command execution
+and access grants.
