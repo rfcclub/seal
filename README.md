@@ -1,5 +1,8 @@
 # seal-gate
 
+[![CI](https://github.com/rfcclub/seal/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/rfcclub/seal/actions/workflows/ci.yml)
+[![Release](https://github.com/rfcclub/seal/actions/workflows/release.yml/badge.svg?branch=master)](https://github.com/rfcclub/seal/actions/workflows/release.yml)
+
 Seal is a quality gate for AI output. You give it a piece of text (an agent's summary of its work, a description of a code change, a plan, a design) and, optionally, evidence such as a test log, a build log or a diff. It returns a verdict (`PASS`, `PASS_WITH_WARNINGS`, `REVISE`, `ESCALATE_TO_REVIEWER` or `BLOCK`), a trust score from 0 to 100, and a list of findings.
 
 The core is deterministic: regular expressions and fixed rules, no network, the same input gives the same verdict. An optional LLM reviewer can be added on top for a second opinion. The package ships a CLI (`seal`) and a TypeScript library.
