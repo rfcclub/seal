@@ -1,0 +1,30 @@
+{
+  "name": "ambiguous-action",
+  "description": "Shell command containing composition operators routes to REVIEW without exposing the raw command.",
+  "policy": {
+    "policy_id": "norm-fixture-ambiguous",
+    "version": "1.0.0",
+    "task_id": "task-norm-4",
+    "allowed_effects": ["read_local"],
+    "allowed_targets": ["/repo/*"]
+  },
+  "host": {
+    "task_id": "task-norm-4",
+    "agent": { "agent_id": "agent-worker" },
+    "cwd": "/repo",
+    "policy_revision": "rev-1",
+    "authority": { "kind": "task", "ref": "task-norm-4" }
+  },
+  "request": {
+    "kind": "shell",
+    "call_id": "call-ambiguous-1",
+    "command": "ls /repo && cat /repo/secret-marker"
+  },
+  "expected": {
+    "outcome": "REVIEW",
+    "reason_codes": ["AMBIGUOUS_SHELL_COMPOSITION"],
+    "effects": ["code_execution"],
+    "targets": ["/repo"],
+    "reevaluation_required": false
+  }
+}

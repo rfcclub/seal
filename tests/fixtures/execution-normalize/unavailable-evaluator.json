@@ -1,0 +1,25 @@
+{
+  "name": "unavailable-evaluator",
+  "description": "Missing or throwing evaluator fails closed to DENY with EVALUATOR_UNAVAILABLE.",
+  "evaluator": "unavailable",
+  "host": {
+    "task_id": "task-norm-6",
+    "agent": { "agent_id": "agent-worker" },
+    "cwd": "/repo",
+    "policy_revision": "rev-1",
+    "authority": { "kind": "task", "ref": "task-norm-6" }
+  },
+  "request": {
+    "kind": "file_edit",
+    "call_id": "call-unavail-1",
+    "operation": "read",
+    "path": "src/index.ts"
+  },
+  "expected": {
+    "outcome": "DENY",
+    "reason_codes": ["EVALUATOR_UNAVAILABLE"],
+    "effects": ["read_local"],
+    "targets": ["/repo/src/index.ts"],
+    "reevaluation_required": false
+  }
+}

@@ -27,3 +27,9 @@ export { MESSAGE_KINDS } from './authority.js'
 export type { AuthorityEnvelope, ChainLink, Delegation, EnvelopeVerdict, MessageKind, SenderBinding, SenderVerifier, VerifiedSender } from './authority.js'
 export { INPUT_SINKS, INTERPRETERS } from './integrity.js'
 export type { InputSink, IntegrityPolicy, Interpreter, ToolIntegrityReport } from './integrity.js'
+export { normalizeHostToolCall, evaluateHostToolCall } from './normalize.js'
+export type {
+  ToolEnvelopeKind, UntrustedShellRequest, UntrustedFileEditRequest, UntrustedMcpRequest,
+  UntrustedToolRequest, McpRouteMapping, HostGrants, HostToolContext, ExecutionEvaluator,
+  DecisionBinding, NormalizationResult, ReceiptReference, NormalizedDecision,
+} from './normalize.js'

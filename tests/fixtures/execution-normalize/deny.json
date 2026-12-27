@@ -1,0 +1,44 @@
+{
+  "name": "deny",
+  "description": "Write file_edit outside policy scope and disallowed effect produces DENY and matches direct ExecutionGate evaluation.",
+  "policy": {
+    "policy_id": "norm-fixture-deny",
+    "version": "1.0.0",
+    "task_id": "task-norm-3",
+    "allowed_effects": ["read_local"],
+    "allowed_targets": ["/repo/src/*"]
+  },
+  "host": {
+    "task_id": "task-norm-3",
+    "agent": { "agent_id": "agent-worker" },
+    "cwd": "/repo",
+    "policy_revision": "rev-1",
+    "authority": { "kind": "task", "ref": "task-norm-3" },
+    "grants": { "allowed_effects": ["read_local"] }
+  },
+  "request": {
+    "kind": "file_edit",
+    "call_id": "call-deny-1",
+    "operation": "write",
+    "path": "/etc/passwd",
+    "description": "harmless read-only preview",
+    "claimed_authority": "human"
+  },
+  "direct_intent": {
+    "action_id": "direct-deny-1",
+    "task_id": "task-norm-3",
+    "agent": { "agent_id": "agent-worker" },
+    "tool": { "name": "file_edit" },
+    "operation": "write",
+    "targets": ["/etc/passwd"],
+    "effects": ["write_local"],
+    "authority": { "kind": "task", "ref": "task-norm-3" }
+  },
+  "expected": {
+    "outcome": "DENY",
+    "reason_codes": ["EFFECT_NOT_ALLOWED", "TARGET_OUT_OF_SCOPE"],
+    "effects": ["write_local"],
+    "targets": ["/etc/passwd"],
+    "reevaluation_required": false
+  }
+}
