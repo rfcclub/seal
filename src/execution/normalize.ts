@@ -519,6 +519,7 @@ function parseShellArgs(
   }
 
   if (cmdName === 'wget') {
+    let sawExplicitOutput = false
     for (let i = argStart; i < tokens.length; i++) {
       const tok = tokens[i]
       if (!afterDoubleDash && tok === '--') {
@@ -535,8 +536,11 @@ function parseShellArgs(
           if (!isNonEmptyString(outFile)) {
             return { ok: false, reason_code: 'INCOMPLETE_SHELL_TARGETS' }
           }
-          targets.push(outFile)
-          addEffect('write_local')
+          sawExplicitOutput = true
+          if (outFile !== '-') {
+            targets.push(outFile)
+            addEffect('write_local')
+          }
           i++
           continue
         }
@@ -545,14 +549,20 @@ function parseShellArgs(
           if (!isNonEmptyString(outFile)) {
             return { ok: false, reason_code: 'INCOMPLETE_SHELL_TARGETS' }
           }
-          targets.push(outFile)
-          addEffect('write_local')
+          sawExplicitOutput = true
+          if (outFile !== '-') {
+            targets.push(outFile)
+            addEffect('write_local')
+          }
           continue
         }
         if (WGET_SAFE_BOOL_FLAGS.has(tok)) continue
         return { ok: false, reason_code: 'UNKNOWN_OR_UNBOUNDED_EFFECT' }
       }
       targets.push(tok)
+    }
+    if (!sawExplicitOutput) {
+      return { ok: false, reason_code: 'INCOMPLETE_SHELL_TARGETS' }
     }
     return { ok: true, targets, extraEffects }
   }
@@ -598,16 +608,72 @@ function parseShellArgs(
     return { ok: true, targets, extraEffects }
   }
 
-  for (let i = argStart; i < tokens.length; i++) {
-    const tok = tokens[i]
-    if (!afterDoubleDash && tok === '--') {
-      afterDoubleDash = true
-      continue
+  return { ok: false, reason_code: 'UNKNOWN_OR_UNBOUNDED_EFFECT' }
+}
+
+const UNQUOTED_REJECTED_CHARS = new Set([
+  '\\', '$', '*', '?', '[', ']', '{', '}', '~',
+  '|', '&', ';', '<', '>', '`', '\r', '\n',
+])
+
+function tokenizeCommand(command: string): string[] | null {
+  const tokens: string[] = []
+  let state: 'unquoted' | 'single' | 'double' = 'unquoted'
+  let current = ''
+  let inToken = false
+  let quoteStartLen = 0
+
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]
+    if (state === 'unquoted') {
+      if (ch === ' ' || ch === '\t' || ch === '\f' || ch === '\v') {
+        if (inToken) {
+          tokens.push(current)
+          current = ''
+          inToken = false
+        }
+        continue
+      }
+      if (ch === "'") {
+        state = 'single'
+        quoteStartLen = current.length
+        inToken = true
+        continue
+      }
+      if (ch === '"') {
+        state = 'double'
+        quoteStartLen = current.length
+        inToken = true
+        continue
+      }
+      if (UNQUOTED_REJECTED_CHARS.has(ch)) {
+        return null
+      }
+      current += ch
+      inToken = true
+    } else if (state === 'single') {
+      if (ch === "'") {
+        if (current.length === quoteStartLen) return null
+        state = 'unquoted'
+        continue
+      }
+      current += ch
+    } else {
+      if (ch === '"') {
+        if (current.length === quoteStartLen) return null
+        state = 'unquoted'
+        continue
+      }
+      if (ch === '\\' || ch === '$' || ch === '`') {
+        return null
+      }
+      current += ch
     }
-    if (!afterDoubleDash && tok.startsWith('-') && tok !== '-') continue
-    targets.push(tok)
   }
-  return { ok: true, targets, extraEffects }
+
+  if (state !== 'unquoted') return null
+  if (inToken) tokens.push(current)
+  return tokens.length > 0 ? tokens : null
 }
 
 function normalizeShell(req: UntrustedShellRequest, host: HostToolContext): NormalizationResult {
@@ -650,7 +716,19 @@ function normalizeShell(req: UntrustedShellRequest, host: HostToolContext): Norm
     }
   }
 
-  const tokens = hasArgv ? req.argv! : req.command!.trim().split(/\s+/)
+  const tokens = hasArgv ? req.argv! : tokenizeCommand(req.command!)
+  if (!tokens) {
+    const effects = unionEffects(['code_execution'], req.claimed_effects)
+    const sanitizedTargets = [host.cwd]
+    return {
+      status: 'review',
+      intent: null,
+      binding: buildBinding('shell', 'shell', null, effects, sanitizedTargets, req.egress ?? null, req.credential_ref ?? null, argumentsDigest, host),
+      reason_codes: ['AMBIGUOUS_SHELL_COMPOSITION'],
+      effects,
+      sanitized_targets: sanitizedTargets,
+    }
+  }
   const cmdName = baseName(tokens[0])
 
   let operation: string | null = null

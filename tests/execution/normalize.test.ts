@@ -763,4 +763,126 @@ describe('host tool normalization adapter', () => {
     }
     expect(calls).toBe(0)
   })
+
+  it('requires explicit wget output, tokenizes bounded quoted command strings, and routes unmodeled network commands to REVIEW', () => {
+    const host: HostToolContext = {
+      task_id: 'task-shell-r2',
+      agent: { agent_id: 'agent-worker' },
+      cwd: '/repo',
+      policy_revision: 'rev-1',
+      authority: { kind: 'task', ref: 'task-shell-r2' },
+    }
+
+    const wgetImplicit = normalizeHostToolCall({
+      kind: 'shell',
+      call_id: 'r2-wget-implicit',
+      argv: ['wget', 'https://example.com/file'],
+    }, host)
+    expect(wgetImplicit.status).toBe('review')
+    if (wgetImplicit.status === 'review') {
+      expect(wgetImplicit.reason_codes).toEqual(['INCOMPLETE_SHELL_TARGETS'])
+    }
+
+    const wgetStdout = normalizeHostToolCall({
+      kind: 'shell',
+      call_id: 'r2-wget-stdout',
+      argv: ['wget', '-O', '-', 'https://example.com/file'],
+    }, host)
+    expect(wgetStdout.status).toBe('normalized')
+    if (wgetStdout.status === 'normalized') {
+      expect(wgetStdout.intent.targets).toEqual(['https://example.com/file'])
+      expect(wgetStdout.intent.effects).not.toContain('write_local')
+    }
+
+    const wgetOut = normalizeHostToolCall({
+      kind: 'shell',
+      call_id: 'r2-wget-out',
+      argv: ['wget', '-O', 'out.bin', 'https://example.com/file'],
+    }, host)
+    expect(wgetOut.status).toBe('normalized')
+    if (wgetOut.status === 'normalized') {
+      expect(wgetOut.intent.effects).toContain('write_local')
+      expect(wgetOut.intent.targets).toContain('/repo/out.bin')
+      expect(wgetOut.intent.targets).toContain('https://example.com/file')
+    }
+
+    const m1 = 'mark-' + 'alpha'
+    const m2 = 'tok-' + 'beta'
+    const policy: ExecutionPolicy = {
+      policy_id: 'norm-r2-policy',
+      version: '1.0.0',
+      task_id: 'task-shell-r2',
+      allowed_effects: ['read_local'],
+      allowed_targets: ['/repo/*'],
+    }
+    const gate = new ExecutionGate(policy)
+
+    const grepDouble = evaluateHostToolCall({
+      kind: 'shell',
+      call_id: 'r2-grep-dq',
+      command: `grep "${m1} ${m2}" app.ts`,
+    }, host, gate)
+    expect(grepDouble.outcome).toBe('ALLOW')
+    expect(grepDouble.targets).toEqual(['/repo/app.ts'])
+    expect(JSON.stringify(grepDouble)).not.toContain(m1)
+    expect(JSON.stringify(grepDouble)).not.toContain(m2)
+
+    const grepSingle = evaluateHostToolCall({
+      kind: 'shell',
+      call_id: 'r2-grep-sq',
+      command: `grep '${m1} ${m2}' app.ts`,
+    }, host, gate)
+    expect(grepSingle.outcome).toBe('ALLOW')
+    expect(grepSingle.targets).toEqual(['/repo/app.ts'])
+    expect(JSON.stringify(grepSingle)).not.toContain(m1)
+    expect(JSON.stringify(grepSingle)).not.toContain(m2)
+
+    const ambiguousCommands = [
+      'grep "unclosed app.ts',
+      'grep $VAR app.ts',
+      'cat *.ts',
+      'cat ~/secret.txt',
+      'grep "a\\"b" app.ts',
+    ]
+    for (const [i, cmd] of ambiguousCommands.entries()) {
+      const res = normalizeHostToolCall({
+        kind: 'shell',
+        call_id: `r2-ambig-${i}`,
+        command: cmd,
+      }, host)
+      expect(res.status).toBe('review')
+      if (res.status === 'review') {
+        expect(res.reason_codes).toEqual(['AMBIGUOUS_SHELL_COMPOSITION'])
+      }
+    }
+
+    const gitQuotedOut = normalizeHostToolCall({
+      kind: 'shell',
+      call_id: 'r2-git-quoted-out',
+      command: 'git diff --output="my patch.diff"',
+    }, host)
+    expect(gitQuotedOut.status).toBe('normalized')
+    if (gitQuotedOut.status === 'normalized') {
+      expect(gitQuotedOut.intent.effects).toContain('write_local')
+      expect(gitQuotedOut.intent.targets).toContain('/repo/my patch.diff')
+    }
+
+    const unmodeledNetwork: string[][] = [
+      ['ssh', '-i', 'key.pem', 'host.example.com'],
+      ['scp', 'a', 'host:b'],
+      ['rsync', 'a', 'b'],
+      ['nc', 'host', '80'],
+    ]
+    for (const [i, argv] of unmodeledNetwork.entries()) {
+      const res = normalizeHostToolCall({
+        kind: 'shell',
+        call_id: `r2-net-${i}`,
+        argv,
+      }, host)
+      expect(res.status).toBe('review')
+      if (res.status === 'review') {
+        expect(res.reason_codes).toEqual(['UNKNOWN_OR_UNBOUNDED_EFFECT'])
+      }
+    }
+  })
 })

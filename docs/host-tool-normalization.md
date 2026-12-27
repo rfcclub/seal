@@ -24,14 +24,14 @@ Exported from `src/execution/index.ts`:
 ### `shell`
 
 - Accepts non-empty `argv` or non-empty `command`.
-- Commands containing shell composition operators (`|`, `&&`, `||`, `;`, `$(`, backticks, `<`, `>`, `\r`, `\n`) route to `REVIEW` with `AMBIGUOUS_SHELL_COMPOSITION`.
+- Command strings are tokenized with a bounded character-by-character tokenizer supporting single- and double-quoted literals (including adjacent quoted/unquoted text) without escapes or expansions. Commands containing shell composition operators (`|`, `&&`, `||`, `;`, `$(`, backticks, `<`, `>`, `\r`, `\n`), unclosed or empty quotes, backslashes, `$`, globs (`*`, `?`, `[`, `]`), braces (`{`, `}`), or `~` outside quotes (and `\`, `$`, or backticks inside double quotes) route to `REVIEW` with `AMBIGUOUS_SHELL_COMPOSITION`.
 - Conservative classification:
   - Read-only (`cat`, `ls`, `head`, `tail`, `grep`, `rg`, `wc`, `stat`, `pwd`, and `git status|diff|log|show`): `read_local`.
-  - Output destination flags (`git --output`, `curl -o`/`--output`, `wget -O`/`--output-document`) add both the resolved destination path to `targets` and `write_local` to `effects`. Missing destination operands route to `REVIEW` with `INCOMPLETE_SHELL_TARGETS`.
+  - Output destination flags (`git --output`, `curl -o`/`--output`, `wget -O`/`--output-document`) add both the resolved destination path to `targets` and `write_local` to `effects`. Missing destination operands—and `wget` without explicit `-O`/`--output-document`—route to `REVIEW` with `INCOMPLETE_SHELL_TARGETS`. `wget -O -` writes to stdout (no `write_local`).
   - Data operands are excluded from `targets`: `grep`/`rg` drop the search pattern operand (positional or `-e`/`--regexp`), and `curl` skips value operands for `-X`/`--request`, `-H`/`--header`, `-d`/`--data*`, and `-u`/`--user` (`-d`/`--data*` and mutating `-X` methods add `external_write`).
   - Unmodeled or exec-capable flags (e.g. `grep -f`/`--file`/`--pre`, `git --ext-diff`/`--exec-path`/`-c`/`--exec`/`--upload-pack`/`--receive-pack`, bare `curl -O`/`-D`/`-c`/`-K`/`-F`/`-T`, `wget -i`/`--config`/`--output-file`/`--save-cookies`) route to `REVIEW` with `UNKNOWN_OR_UNBOUNDED_EFFECT`.
   - Write-local (`cp`, `mv`, `touch`, `mkdir`, `tee`, `rm`, and `git add|commit`): `write_local`.
-  - Network (`curl`, `wget`, `ssh`, `scp`, `rsync`, `nc`, and `git fetch|clone`): `network`, `code_execution`; `git push` and mutating `curl` flags add `external_write`.
+  - Network (`curl`, `wget`, and `git fetch|clone|push`): `network`, `code_execution`; `git push` and mutating `curl` flags add `external_write`. Unmodeled network commands (`ssh`, `scp`, `rsync`, `nc`) and any command without an explicit argument parser fail closed to `REVIEW` with `UNKNOWN_OR_UNBOUNDED_EFFECT`.
   - Providing `credential_ref` adds `credential_use` so `ExecutionGate` checks `policy.credential_grants`.
   - Unknown executables and interpreters (`sh`, `bash`, `node`, `bun`, `python`): `REVIEW` with `UNKNOWN_OR_UNBOUNDED_EFFECT`.
 - Relative paths are joined with `host.cwd` without collapsing `.` or `..` segments so `ExecutionGate` still denies non-canonical targets (`TARGET_NOT_CANONICAL`).
