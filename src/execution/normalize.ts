@@ -341,7 +341,21 @@ function baseName(cmd: string): string {
 
 type ShellParseResult =
   | { ok: true; targets: string[]; extraEffects: EffectClass[] }
-  | { ok: false; reason_code: 'UNKNOWN_OR_UNBOUNDED_EFFECT' | 'INCOMPLETE_SHELL_TARGETS' }
+  | { ok: false; reason_code: 'UNKNOWN_OR_UNBOUNDED_EFFECT' | 'INCOMPLETE_SHELL_TARGETS'; extraEffects?: EffectClass[] }
+
+function isCurlFileBackedData(flag: string, value: string): boolean {
+  if (flag === '--data-raw') return false
+  if (flag === '--data-urlencode') {
+    const eq = value.indexOf('=')
+    const prefix = eq >= 0 ? value.slice(0, eq) : value
+    return prefix.includes('@')
+  }
+  return value.startsWith('@')
+}
+
+function isCurlFileBackedHeader(value: string): boolean {
+  return value.startsWith('@')
+}
 
 function flagName(tok: string): string {
   const eq = tok.indexOf('=')
@@ -472,16 +486,33 @@ function parseShellArgs(
           continue
         }
         if (CURL_DATA_FLAGS.has(tok)) {
-          if (i + 1 >= tokens.length || !isNonEmptyString(tokens[i + 1])) {
+          const val = tokens[i + 1]
+          if (!isNonEmptyString(val)) {
             return { ok: false, reason_code: 'INCOMPLETE_SHELL_TARGETS' }
+          }
+          if (isCurlFileBackedData(tok, val)) {
+            return { ok: false, reason_code: 'UNKNOWN_OR_UNBOUNDED_EFFECT', extraEffects: ['external_write', 'read_local'] }
           }
           addEffect('external_write')
           i++
           continue
         }
         if (tok.includes('=') && CURL_DATA_FLAGS.has(name)) {
+          const val = tok.slice(name.length + 1)
+          if (!isNonEmptyString(val)) {
+            return { ok: false, reason_code: 'INCOMPLETE_SHELL_TARGETS' }
+          }
+          if (isCurlFileBackedData(name, val)) {
+            return { ok: false, reason_code: 'UNKNOWN_OR_UNBOUNDED_EFFECT', extraEffects: ['external_write', 'read_local'] }
+          }
           addEffect('external_write')
           continue
+        }
+        if (tok.startsWith('-d') && tok.length > 2) {
+          if (tok.slice(2).startsWith('@')) {
+            return { ok: false, reason_code: 'UNKNOWN_OR_UNBOUNDED_EFFECT', extraEffects: ['external_write', 'read_local'] }
+          }
+          return { ok: false, reason_code: 'UNKNOWN_OR_UNBOUNDED_EFFECT', extraEffects: ['external_write'] }
         }
         if (tok === '-X' || tok === '--request') {
           const method = tokens[i + 1]
@@ -501,13 +532,29 @@ function parseShellArgs(
           continue
         }
         if (CURL_VALUE_SKIP_FLAGS.has(tok)) {
-          if (i + 1 >= tokens.length || !isNonEmptyString(tokens[i + 1])) {
+          const val = tokens[i + 1]
+          if (!isNonEmptyString(val)) {
             return { ok: false, reason_code: 'INCOMPLETE_SHELL_TARGETS' }
+          }
+          if ((tok === '-H' || tok === '--header') && isCurlFileBackedHeader(val)) {
+            return { ok: false, reason_code: 'UNKNOWN_OR_UNBOUNDED_EFFECT', extraEffects: ['read_local'] }
           }
           i++
           continue
         }
-        if (tok.includes('=') && CURL_VALUE_SKIP_FLAGS.has(name)) continue
+        if (tok.includes('=') && CURL_VALUE_SKIP_FLAGS.has(name)) {
+          const val = tok.slice(name.length + 1)
+          if (!isNonEmptyString(val)) {
+            return { ok: false, reason_code: 'INCOMPLETE_SHELL_TARGETS' }
+          }
+          if ((name === '-H' || name === '--header') && isCurlFileBackedHeader(val)) {
+            return { ok: false, reason_code: 'UNKNOWN_OR_UNBOUNDED_EFFECT', extraEffects: ['read_local'] }
+          }
+          continue
+        }
+        if (tok.startsWith('-H@')) {
+          return { ok: false, reason_code: 'UNKNOWN_OR_UNBOUNDED_EFFECT', extraEffects: ['read_local'] }
+        }
         if (CURL_SAFE_BOOL_FLAGS.has(tok)) continue
         return { ok: false, reason_code: 'UNKNOWN_OR_UNBOUNDED_EFFECT' }
       }
@@ -680,6 +727,9 @@ function normalizeShell(req: UntrustedShellRequest, host: HostToolContext): Norm
   if (!hasArgv && !hasCommand) {
     return { status: 'rejected', reason_codes: ['MALFORMED_ENVELOPE'] }
   }
+  if (req.argv !== undefined && req.command !== undefined) {
+    return { status: 'rejected', reason_codes: ['MALFORMED_ENVELOPE'] }
+  }
   if (req.argv !== undefined) {
     if (!Array.isArray(req.argv) || req.argv.some(t => !isNonEmptyString(t) || hasNullByte(t))) {
       return { status: 'rejected', reason_codes: ['MALFORMED_ENVELOPE'] }
@@ -794,7 +844,7 @@ function normalizeShell(req: UntrustedShellRequest, host: HostToolContext): Norm
 
   const parsed = parseShellArgs(cmdName, sub, tokens, argStart)
   if (!parsed.ok) {
-    const effects = unionEffects(baseEffects, req.claimed_effects)
+    const effects = unionEffects(unionEffects(baseEffects, parsed.extraEffects), req.claimed_effects)
     if (req.credential_ref && !effects.includes('credential_use')) {
       effects.push('credential_use')
     }

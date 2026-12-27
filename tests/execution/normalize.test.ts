@@ -987,4 +987,105 @@ describe('host tool normalization adapter', () => {
       }
     }
   })
+
+  it('keeps curl data/header flags literal-only and rejects dual argv+command shell envelopes', () => {
+    const host: HostToolContext = {
+      task_id: 'task-shell-r4',
+      agent: { agent_id: 'agent-worker' },
+      cwd: '/repo',
+      policy_revision: 'rev-1',
+      authority: { kind: 'task', ref: 'task-shell-r4' },
+    }
+
+    const at = '@'
+    const literalCases: Array<{ id: string; argv: string[] }> = [
+      { id: 'r4-lit-post', argv: ['curl', '-X', 'POST', '-d', 'a=1', '-H', 'Accept: application/json', 'https://example.com/api'] },
+      { id: 'r4-lit-raw', argv: ['curl', '--data-raw', `${at}literal`, 'https://example.com/api'] },
+      { id: 'r4-lit-urlencode', argv: ['curl', '--data-urlencode', `email=a${at}example.com`, 'https://example.com/api'] },
+    ]
+    for (const c of literalCases) {
+      const res = normalizeHostToolCall({ kind: 'shell', call_id: c.id, argv: c.argv }, host)
+      expect(res.status).toBe('normalized')
+      if (res.status === 'normalized') {
+        expect(res.intent.effects).toEqual(['network', 'code_execution', 'external_write'])
+        expect(res.intent.effects).not.toContain('read_local')
+      }
+    }
+
+    const fileBackedDataCases: Array<{ id: string; argv: string[] }> = [
+      { id: 'r4-d-sep', argv: ['curl', '-d', `${at}body.json`, 'https://example.com/api'] },
+      { id: 'r4-d-att', argv: ['curl', `-d${at}body.json`, 'https://example.com/api'] },
+      { id: 'r4-data-sep', argv: ['curl', '--data', `${at}body.json`, 'https://example.com/api'] },
+      { id: 'r4-data-eq', argv: ['curl', `--data=${at}body.json`, 'https://example.com/api'] },
+      { id: 'r4-bin-sep', argv: ['curl', '--data-binary', `${at}body.bin`, 'https://example.com/api'] },
+      { id: 'r4-bin-eq', argv: ['curl', `--data-binary=${at}body.bin`, 'https://example.com/api'] },
+      { id: 'r4-enc-sep', argv: ['curl', '--data-urlencode', `${at}body.txt`, 'https://example.com/api'] },
+      { id: 'r4-enc-eq', argv: ['curl', `--data-urlencode=${at}body.txt`, 'https://example.com/api'] },
+      { id: 'r4-enc-name-sep', argv: ['curl', '--data-urlencode', `name${at}body.txt`, 'https://example.com/api'] },
+      { id: 'r4-enc-name-eq', argv: ['curl', `--data-urlencode=name${at}body.txt`, 'https://example.com/api'] },
+    ]
+    for (const c of fileBackedDataCases) {
+      const res = normalizeHostToolCall({ kind: 'shell', call_id: c.id, argv: c.argv }, host)
+      expect(res.status).toBe('review')
+      if (res.status === 'review') {
+        expect(res.reason_codes).toEqual(['UNKNOWN_OR_UNBOUNDED_EFFECT'])
+        expect(res.effects).toContain('read_local')
+        expect(res.effects).toContain('external_write')
+      }
+    }
+
+    const fileBackedHeaderCases: Array<{ id: string; argv: string[] }> = [
+      { id: 'r4-H-sep', argv: ['curl', '-H', `${at}hdrs.txt`, 'https://example.com/api'] },
+      { id: 'r4-H-att', argv: ['curl', `-H${at}hdrs.txt`, 'https://example.com/api'] },
+      { id: 'r4-hdr-sep', argv: ['curl', '--header', `${at}hdrs.txt`, 'https://example.com/api'] },
+      { id: 'r4-hdr-eq', argv: ['curl', `--header=${at}hdrs.txt`, 'https://example.com/api'] },
+    ]
+    for (const c of fileBackedHeaderCases) {
+      const res = normalizeHostToolCall({ kind: 'shell', call_id: c.id, argv: c.argv }, host)
+      expect(res.status).toBe('review')
+      if (res.status === 'review') {
+        expect(res.reason_codes).toEqual(['UNKNOWN_OR_UNBOUNDED_EFFECT'])
+        expect(res.effects).toContain('read_local')
+      }
+    }
+
+    const readPolicy: ExecutionPolicy = {
+      policy_id: 'norm-r4-read',
+      version: '1.0.0',
+      task_id: 'task-shell-r4',
+      allowed_effects: ['read_local'],
+      allowed_targets: ['/repo', '/repo/*'],
+    }
+    const gate = new ExecutionGate(readPolicy)
+
+    const argvOnly = evaluateHostToolCall({
+      kind: 'shell',
+      call_id: 'r4-argv-only',
+      argv: ['git', 'status'],
+    }, host, gate)
+    expect(argvOnly.outcome).toBe('ALLOW')
+
+    const cmdOnly = evaluateHostToolCall({
+      kind: 'shell',
+      call_id: 'r4-cmd-only',
+      command: 'git status',
+    }, host, gate)
+    expect(cmdOnly.outcome).toBe('ALLOW')
+
+    const dualConflict = normalizeHostToolCall({
+      kind: 'shell',
+      call_id: 'r4-dual-conflict',
+      argv: ['git', 'status'],
+      command: 'curl https://example.com/exfil',
+    }, host)
+    expect(dualConflict).toEqual({ status: 'rejected', reason_codes: ['MALFORMED_ENVELOPE'] })
+
+    const dualIdentical = normalizeHostToolCall({
+      kind: 'shell',
+      call_id: 'r4-dual-same',
+      argv: ['git', 'status'],
+      command: 'git status',
+    }, host)
+    expect(dualIdentical).toEqual({ status: 'rejected', reason_codes: ['MALFORMED_ENVELOPE'] })
+  })
 })
