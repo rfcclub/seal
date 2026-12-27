@@ -9,7 +9,7 @@ import {
   type DetectorClass,
   type EffectClass,
 } from './types.js'
-import type { Egress } from './egress.js'
+import { malformedEgress, type Egress } from './egress.js'
 import { sha256Json } from './receipt.js'
 
 export type ToolEnvelopeKind = 'shell' | 'file_edit' | 'mcp'
@@ -151,7 +151,41 @@ const SHELL_NETWORK_COMMANDS = new Set(['curl', 'wget', 'ssh', 'scp', 'rsync', '
 const GIT_READ_SUBCOMMANDS = new Set(['status', 'diff', 'log', 'show'])
 const GIT_WRITE_SUBCOMMANDS = new Set(['add', 'commit'])
 const GIT_NETWORK_SUBCOMMANDS = new Set(['fetch', 'clone'])
-const CURL_WRITE_FLAGS = new Set(['-d', '--data', '--data-raw', '--data-binary', '--data-urlencode', '-F', '--form', '-T', '--upload-file'])
+const GIT_REJECTED_FLAGS = new Set(['--ext-diff', '--exec-path', '-c', '--exec', '--upload-pack', '--receive-pack'])
+const GIT_SAFE_BOOL_FLAGS = new Set([
+  '--stat', '--name-only', '--name-status', '--oneline', '--cached', '--staged',
+  '--short', '-s', '-p', '--patch', '--no-color', '--color=never', '--no-pager',
+  '-q', '--quiet', '-a', '--all',
+])
+const GIT_SAFE_VALUE_FLAGS = new Set(['-n', '-m', '--message', '--format', '--pretty', '--since', '--until'])
+
+const GREP_SAFE_BOOL_FLAGS = new Set([
+  '-i', '-n', '-l', '-c', '-v', '-r', '-R', '-F', '-E', '-w', '-o', '-H', '-h', '-q', '-s',
+  '--ignore-case', '--line-number', '--files-with-matches', '--count', '--invert-match',
+  '--recursive', '--fixed-strings', '--extended-regexp', '--word-regexp', '--only-matching',
+  '--no-heading', '--with-filename', '--no-filename',
+])
+
+const CURL_UNMODELED_FLAGS = new Set([
+  '-O', '--remote-name', '--remote-name-all', '-D', '--dump-header',
+  '-c', '--cookie-jar', '-K', '--config', '-F', '--form', '-T', '--upload-file',
+])
+const CURL_DATA_FLAGS = new Set(['-d', '--data', '--data-raw', '--data-binary', '--data-urlencode'])
+const CURL_VALUE_SKIP_FLAGS = new Set(['-H', '--header', '-u', '--user'])
+const CURL_SAFE_BOOL_FLAGS = new Set([
+  '-s', '-S', '-sS', '-f', '-fsS', '-sf', '-i', '-I', '-L', '-k', '-v',
+  '--silent', '--show-error', '--fail', '--location', '--head', '--include',
+])
+const MUTATING_HTTP_METHODS = new Set(['POST', 'PUT', 'DELETE', 'PATCH'])
+
+const WGET_UNMODELED_FLAGS = new Set(['-i', '--input-file', '--config', '--output-file', '--save-cookies'])
+const WGET_SAFE_BOOL_FLAGS = new Set(['-q', '--quiet', '-nv', '--no-verbose', '-S', '--server-response'])
+
+const HEAD_TAIL_VALUE_FLAGS = new Set(['-n', '-c', '--lines', '--bytes'])
+const SIMPLE_SHELL_BOOL_FLAGS = new Set([
+  '-a', '-l', '-la', '-al', '-r', '-R', '-p', '-f', '-rf', '-fr', '-v', '-d', '-i', '-h',
+])
+const SIMPLE_SHELL_COMMANDS = new Set(['cat', 'ls', 'wc', 'stat', 'pwd', 'cp', 'mv', 'touch', 'mkdir', 'tee', 'rm'])
 
 const FILE_READ_OPERATIONS = new Set(['read', 'stat', 'list'])
 const FILE_WRITE_OPERATIONS = new Set(['create', 'write', 'update', 'patch', 'delete', 'rename'])
@@ -226,7 +260,9 @@ function buildBinding(
   toolName: string | null,
   operation: string | null,
   effects: readonly EffectClass[],
-  sanitizedTargets: readonly string[],
+  resolvedTargets: readonly string[],
+  egress: readonly Egress[] | null,
+  credential: ActionIntent['credential'] | null,
   argumentsDigest: string,
   host: HostToolContext,
 ): DecisionBinding {
@@ -237,13 +273,15 @@ function buildBinding(
     tool: toolName,
     operation,
     effects,
-    targets: sanitizedTargets,
+    targets: resolvedTargets,
+    egress,
+    credential,
     arguments_digest: argumentsDigest,
   })
   const bindingKey = sha256Json({
     action_digest: actionDigest,
     task_id: host.task_id,
-    agent_id: host.agent.agent_id,
+    agent: host.agent,
     policy_revision: host.policy_revision,
     grants_digest: grantsDigest,
     authority_digest: authorityDigest,
@@ -257,6 +295,10 @@ function buildBinding(
     grants_digest: grantsDigest,
     authority_digest: authorityDigest,
   }
+}
+
+function isValidStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(s => isNonEmptyString(s) && !hasNullByte(s))
 }
 
 function validateHostContext(host: unknown): host is HostToolContext {
@@ -278,6 +320,19 @@ function validateHostContext(host: unknown): host is HostToolContext {
     if (host.grants.credential_ids !== undefined && (!Array.isArray(host.grants.credential_ids) || !host.grants.credential_ids.every(isNonEmptyString))) return false
     if (host.grants.tenant !== undefined && !isNonEmptyString(host.grants.tenant)) return false
   }
+  if (host.mcp_routes !== undefined) {
+    if (!isPlainObject(host.mcp_routes)) return false
+    for (const key of Object.keys(host.mcp_routes)) {
+      const entry = host.mcp_routes[key]
+      if (!isPlainObject(entry)) return false
+      if (!isNonEmptyString(entry.operation) || hasNullByte(entry.operation)) return false
+      if (!isValidEffectsArray(entry.effects)) return false
+      if (entry.targets_from_args !== undefined && !isValidStringArray(entry.targets_from_args)) return false
+      if (entry.static_targets !== undefined && !isValidStringArray(entry.static_targets)) return false
+      if (entry.credential_ref !== undefined && !isValidCredentialRef(entry.credential_ref)) return false
+      if (entry.egress !== undefined && malformedEgress(entry.egress) !== null) return false
+    }
+  }
   return true
 }
 
@@ -286,39 +341,273 @@ function baseName(cmd: string): string {
   return idx >= 0 ? cmd.slice(idx + 1) : cmd
 }
 
-function isCurlWrite(tokens: readonly string[]): boolean {
-  for (let i = 1; i < tokens.length; i++) {
-    const tok = tokens[i]
-    if (CURL_WRITE_FLAGS.has(tok)) return true
-    if (tok === '-X' || tok === '--request') {
-      const method = tokens[i + 1]?.toUpperCase()
-      if (method === 'POST' || method === 'PUT' || method === 'DELETE' || method === 'PATCH') return true
-    }
-    if (tok.startsWith('-X') && tok.length > 2) {
-      const method = tok.slice(2).toUpperCase()
-      if (method === 'POST' || method === 'PUT' || method === 'DELETE' || method === 'PATCH') return true
-    }
-    if (tok.startsWith('--request=')) {
-      const method = tok.slice('--request='.length).toUpperCase()
-      if (method === 'POST' || method === 'PUT' || method === 'DELETE' || method === 'PATCH') return true
-    }
-  }
-  return false
+type ShellParseResult =
+  | { ok: true; targets: string[]; extraEffects: EffectClass[] }
+  | { ok: false; reason_code: 'UNKNOWN_OR_UNBOUNDED_EFFECT' | 'INCOMPLETE_SHELL_TARGETS' }
+
+function flagName(tok: string): string {
+  const eq = tok.indexOf('=')
+  return eq >= 0 ? tok.slice(0, eq) : tok
 }
 
-function extractPositionalArgs(tokens: readonly string[], startIndex: number): string[] {
-  const out: string[] = []
+function parseShellArgs(
+  cmdName: string,
+  _sub: string | undefined,
+  tokens: readonly string[],
+  argStart: number,
+): ShellParseResult {
+  const targets: string[] = []
+  const extraEffects: EffectClass[] = []
+  const addEffect = (e: EffectClass) => { if (!extraEffects.includes(e)) extraEffects.push(e) }
   let afterDoubleDash = false
-  for (let i = startIndex; i < tokens.length; i++) {
+
+  if (cmdName === 'grep' || cmdName === 'rg') {
+    let sawExplicitPattern = false
+    const positionals: string[] = []
+    for (let i = argStart; i < tokens.length; i++) {
+      const tok = tokens[i]
+      if (!afterDoubleDash && tok === '--') {
+        afterDoubleDash = true
+        continue
+      }
+      if (!afterDoubleDash && tok.startsWith('-') && tok !== '-') {
+        if (GREP_SAFE_BOOL_FLAGS.has(tok)) continue
+        if (tok === '-e' || tok === '--regexp') {
+          if (i + 1 >= tokens.length || !isNonEmptyString(tokens[i + 1])) {
+            return { ok: false, reason_code: 'INCOMPLETE_SHELL_TARGETS' }
+          }
+          sawExplicitPattern = true
+          i++
+          continue
+        }
+        if (tok.startsWith('--regexp=')) {
+          sawExplicitPattern = true
+          continue
+        }
+        return { ok: false, reason_code: 'UNKNOWN_OR_UNBOUNDED_EFFECT' }
+      }
+      positionals.push(tok)
+    }
+    if (!sawExplicitPattern && positionals.length > 0) {
+      positionals.shift()
+    }
+    targets.push(...positionals)
+    return { ok: true, targets, extraEffects }
+  }
+
+  if (cmdName === 'git') {
+    for (let i = argStart; i < tokens.length; i++) {
+      const tok = tokens[i]
+      if (!afterDoubleDash && tok === '--') {
+        afterDoubleDash = true
+        continue
+      }
+      if (!afterDoubleDash && tok.startsWith('-') && tok !== '-') {
+        const name = flagName(tok)
+        if (GIT_REJECTED_FLAGS.has(name)) {
+          return { ok: false, reason_code: 'UNKNOWN_OR_UNBOUNDED_EFFECT' }
+        }
+        if (tok === '--output') {
+          const outFile = tokens[i + 1]
+          if (!isNonEmptyString(outFile)) {
+            return { ok: false, reason_code: 'INCOMPLETE_SHELL_TARGETS' }
+          }
+          targets.push(outFile)
+          addEffect('write_local')
+          i++
+          continue
+        }
+        if (tok.startsWith('--output=')) {
+          const outFile = tok.slice('--output='.length)
+          if (!isNonEmptyString(outFile)) {
+            return { ok: false, reason_code: 'INCOMPLETE_SHELL_TARGETS' }
+          }
+          targets.push(outFile)
+          addEffect('write_local')
+          continue
+        }
+        if (GIT_SAFE_BOOL_FLAGS.has(tok)) continue
+        if (GIT_SAFE_VALUE_FLAGS.has(tok)) {
+          if (i + 1 >= tokens.length || !isNonEmptyString(tokens[i + 1])) {
+            return { ok: false, reason_code: 'INCOMPLETE_SHELL_TARGETS' }
+          }
+          i++
+          continue
+        }
+        if (tok.includes('=') && GIT_SAFE_VALUE_FLAGS.has(name)) continue
+        return { ok: false, reason_code: 'UNKNOWN_OR_UNBOUNDED_EFFECT' }
+      }
+      targets.push(tok)
+    }
+    return { ok: true, targets, extraEffects }
+  }
+
+  if (cmdName === 'curl') {
+    for (let i = argStart; i < tokens.length; i++) {
+      const tok = tokens[i]
+      if (!afterDoubleDash && tok === '--') {
+        afterDoubleDash = true
+        continue
+      }
+      if (!afterDoubleDash && tok.startsWith('-') && tok !== '-') {
+        const name = flagName(tok)
+        if (CURL_UNMODELED_FLAGS.has(name)) {
+          return { ok: false, reason_code: 'UNKNOWN_OR_UNBOUNDED_EFFECT' }
+        }
+        if (tok === '-o' || tok === '--output') {
+          const outFile = tokens[i + 1]
+          if (!isNonEmptyString(outFile)) {
+            return { ok: false, reason_code: 'INCOMPLETE_SHELL_TARGETS' }
+          }
+          targets.push(outFile)
+          addEffect('write_local')
+          i++
+          continue
+        }
+        if (tok.startsWith('--output=')) {
+          const outFile = tok.slice('--output='.length)
+          if (!isNonEmptyString(outFile)) {
+            return { ok: false, reason_code: 'INCOMPLETE_SHELL_TARGETS' }
+          }
+          targets.push(outFile)
+          addEffect('write_local')
+          continue
+        }
+        if (CURL_DATA_FLAGS.has(tok)) {
+          if (i + 1 >= tokens.length || !isNonEmptyString(tokens[i + 1])) {
+            return { ok: false, reason_code: 'INCOMPLETE_SHELL_TARGETS' }
+          }
+          addEffect('external_write')
+          i++
+          continue
+        }
+        if (tok.includes('=') && CURL_DATA_FLAGS.has(name)) {
+          addEffect('external_write')
+          continue
+        }
+        if (tok === '-X' || tok === '--request') {
+          const method = tokens[i + 1]
+          if (!isNonEmptyString(method)) {
+            return { ok: false, reason_code: 'INCOMPLETE_SHELL_TARGETS' }
+          }
+          if (MUTATING_HTTP_METHODS.has(method.toUpperCase())) addEffect('external_write')
+          i++
+          continue
+        }
+        if (tok.startsWith('-X') && tok.length > 2) {
+          if (MUTATING_HTTP_METHODS.has(tok.slice(2).toUpperCase())) addEffect('external_write')
+          continue
+        }
+        if (tok.startsWith('--request=')) {
+          if (MUTATING_HTTP_METHODS.has(tok.slice('--request='.length).toUpperCase())) addEffect('external_write')
+          continue
+        }
+        if (CURL_VALUE_SKIP_FLAGS.has(tok)) {
+          if (i + 1 >= tokens.length || !isNonEmptyString(tokens[i + 1])) {
+            return { ok: false, reason_code: 'INCOMPLETE_SHELL_TARGETS' }
+          }
+          i++
+          continue
+        }
+        if (tok.includes('=') && CURL_VALUE_SKIP_FLAGS.has(name)) continue
+        if (CURL_SAFE_BOOL_FLAGS.has(tok)) continue
+        return { ok: false, reason_code: 'UNKNOWN_OR_UNBOUNDED_EFFECT' }
+      }
+      targets.push(tok)
+    }
+    return { ok: true, targets, extraEffects }
+  }
+
+  if (cmdName === 'wget') {
+    for (let i = argStart; i < tokens.length; i++) {
+      const tok = tokens[i]
+      if (!afterDoubleDash && tok === '--') {
+        afterDoubleDash = true
+        continue
+      }
+      if (!afterDoubleDash && tok.startsWith('-') && tok !== '-') {
+        const name = flagName(tok)
+        if (WGET_UNMODELED_FLAGS.has(name)) {
+          return { ok: false, reason_code: 'UNKNOWN_OR_UNBOUNDED_EFFECT' }
+        }
+        if (tok === '-O' || tok === '--output-document') {
+          const outFile = tokens[i + 1]
+          if (!isNonEmptyString(outFile)) {
+            return { ok: false, reason_code: 'INCOMPLETE_SHELL_TARGETS' }
+          }
+          targets.push(outFile)
+          addEffect('write_local')
+          i++
+          continue
+        }
+        if (tok.startsWith('--output-document=')) {
+          const outFile = tok.slice('--output-document='.length)
+          if (!isNonEmptyString(outFile)) {
+            return { ok: false, reason_code: 'INCOMPLETE_SHELL_TARGETS' }
+          }
+          targets.push(outFile)
+          addEffect('write_local')
+          continue
+        }
+        if (WGET_SAFE_BOOL_FLAGS.has(tok)) continue
+        return { ok: false, reason_code: 'UNKNOWN_OR_UNBOUNDED_EFFECT' }
+      }
+      targets.push(tok)
+    }
+    return { ok: true, targets, extraEffects }
+  }
+
+  if (cmdName === 'head' || cmdName === 'tail') {
+    for (let i = argStart; i < tokens.length; i++) {
+      const tok = tokens[i]
+      if (!afterDoubleDash && tok === '--') {
+        afterDoubleDash = true
+        continue
+      }
+      if (!afterDoubleDash && tok.startsWith('-') && tok !== '-') {
+        const name = flagName(tok)
+        if (HEAD_TAIL_VALUE_FLAGS.has(tok)) {
+          if (i + 1 >= tokens.length || !isNonEmptyString(tokens[i + 1])) {
+            return { ok: false, reason_code: 'INCOMPLETE_SHELL_TARGETS' }
+          }
+          i++
+          continue
+        }
+        if (tok.includes('=') && HEAD_TAIL_VALUE_FLAGS.has(name)) continue
+        if (SIMPLE_SHELL_BOOL_FLAGS.has(tok) || tok === '-q') continue
+        return { ok: false, reason_code: 'UNKNOWN_OR_UNBOUNDED_EFFECT' }
+      }
+      targets.push(tok)
+    }
+    return { ok: true, targets, extraEffects }
+  }
+
+  if (SIMPLE_SHELL_COMMANDS.has(cmdName)) {
+    for (let i = argStart; i < tokens.length; i++) {
+      const tok = tokens[i]
+      if (!afterDoubleDash && tok === '--') {
+        afterDoubleDash = true
+        continue
+      }
+      if (!afterDoubleDash && tok.startsWith('-') && tok !== '-') {
+        if (SIMPLE_SHELL_BOOL_FLAGS.has(tok)) continue
+        return { ok: false, reason_code: 'UNKNOWN_OR_UNBOUNDED_EFFECT' }
+      }
+      targets.push(tok)
+    }
+    return { ok: true, targets, extraEffects }
+  }
+
+  for (let i = argStart; i < tokens.length; i++) {
     const tok = tokens[i]
     if (!afterDoubleDash && tok === '--') {
       afterDoubleDash = true
       continue
     }
     if (!afterDoubleDash && tok.startsWith('-') && tok !== '-') continue
-    out.push(tok)
+    targets.push(tok)
   }
-  return out
+  return { ok: true, targets, extraEffects }
 }
 
 function normalizeShell(req: UntrustedShellRequest, host: HostToolContext): NormalizationResult {
@@ -338,6 +627,9 @@ function normalizeShell(req: UntrustedShellRequest, host: HostToolContext): Norm
   if (req.credential_ref !== undefined && !isValidCredentialRef(req.credential_ref)) {
     return { status: 'rejected', reason_codes: ['MALFORMED_ENVELOPE'] }
   }
+  if (req.egress !== undefined && malformedEgress(req.egress) !== null) {
+    return { status: 'rejected', reason_codes: ['MALFORMED_ENVELOPE'] }
+  }
 
   const argumentsDigest = sha256Json({
     kind: 'shell',
@@ -351,7 +643,7 @@ function normalizeShell(req: UntrustedShellRequest, host: HostToolContext): Norm
     return {
       status: 'review',
       intent: null,
-      binding: buildBinding('shell', 'shell', null, effects, sanitizedTargets, argumentsDigest, host),
+      binding: buildBinding('shell', 'shell', null, effects, sanitizedTargets, req.egress ?? null, req.credential_ref ?? null, argumentsDigest, host),
       reason_codes: ['AMBIGUOUS_SHELL_COMPOSITION'],
       effects,
       sanitized_targets: sanitizedTargets,
@@ -364,9 +656,10 @@ function normalizeShell(req: UntrustedShellRequest, host: HostToolContext): Norm
   let operation: string | null = null
   let baseEffects: EffectClass[] | null = null
   let argStart = 1
+  let sub: string | undefined
 
   if (cmdName === 'git') {
-    const sub = tokens[1]
+    sub = tokens[1]
     if (sub && GIT_READ_SUBCOMMANDS.has(sub)) {
       operation = `shell:git:${sub}`
       baseEffects = ['read_local']
@@ -393,9 +686,6 @@ function normalizeShell(req: UntrustedShellRequest, host: HostToolContext): Norm
   } else if (SHELL_NETWORK_COMMANDS.has(cmdName)) {
     operation = `shell:${cmdName}`
     baseEffects = ['network', 'code_execution']
-    if (cmdName === 'curl' && isCurlWrite(tokens)) {
-      baseEffects.push('external_write')
-    }
   }
 
   if (!operation || !baseEffects) {
@@ -404,39 +694,48 @@ function normalizeShell(req: UntrustedShellRequest, host: HostToolContext): Norm
     return {
       status: 'review',
       intent: null,
-      binding: buildBinding('shell', 'shell', `shell:${cmdName}`, effects, sanitizedTargets, argumentsDigest, host),
+      binding: buildBinding('shell', 'shell', `shell:${cmdName}`, effects, sanitizedTargets, req.egress ?? null, req.credential_ref ?? null, argumentsDigest, host),
       reason_codes: ['UNKNOWN_OR_UNBOUNDED_EFFECT'],
       effects,
       sanitized_targets: sanitizedTargets,
     }
   }
 
-  const hasOutputFlag = tokens.some(t =>
-    t === '--output' || t.startsWith('--output=') || t === '--ext-diff' ||
-    ((cmdName === 'curl' || cmdName === 'wget') && t === '-o'),
-  )
-  if (hasOutputFlag && baseEffects) {
-    baseEffects = unionEffects(baseEffects, ['write_local'])
-  }
-
-  const effects = unionEffects(baseEffects, req.claimed_effects)
-  if (req.credential_ref && !effects.includes('credential_use')) {
-    effects.push('credential_use')
-  }
-  const rawTargets = extractPositionalArgs(tokens, argStart)
-  const resolvedTargets = rawTargets.length > 0
-    ? rawTargets.map(t => resolveTarget(t, host))
-    : baseEffects.includes('read_local')
-      ? [host.cwd]
-      : []
-
-  if (resolvedTargets.length === 0) {
+  const parsed = parseShellArgs(cmdName, sub, tokens, argStart)
+  if (!parsed.ok) {
+    const effects = unionEffects(baseEffects, req.claimed_effects)
+    if (req.credential_ref && !effects.includes('credential_use')) {
+      effects.push('credential_use')
+    }
     const sanitizedTargets = [host.cwd]
     return {
       status: 'review',
       intent: null,
-      binding: buildBinding('shell', 'shell', operation, effects, sanitizedTargets, argumentsDigest, host),
-      reason_codes: ['UNKNOWN_OR_UNBOUNDED_EFFECT'],
+      binding: buildBinding('shell', 'shell', operation, effects, sanitizedTargets, req.egress ?? null, req.credential_ref ?? null, argumentsDigest, host),
+      reason_codes: [parsed.reason_code],
+      effects,
+      sanitized_targets: sanitizedTargets,
+    }
+  }
+
+  baseEffects = unionEffects(baseEffects, parsed.extraEffects)
+  const effects = unionEffects(baseEffects, req.claimed_effects)
+  if (req.credential_ref && !effects.includes('credential_use')) {
+    effects.push('credential_use')
+  }
+  const resolvedTargets = parsed.targets.length > 0
+    ? parsed.targets.map(t => resolveTarget(t, host))
+    : baseEffects.includes('read_local') && !baseEffects.includes('write_local')
+      ? [host.cwd]
+      : []
+
+  if ((effects.includes('write_local') && parsed.targets.length === 0) || resolvedTargets.length === 0) {
+    const sanitizedTargets = [host.cwd]
+    return {
+      status: 'review',
+      intent: null,
+      binding: buildBinding('shell', 'shell', operation, effects, sanitizedTargets, req.egress ?? null, req.credential_ref ?? null, argumentsDigest, host),
+      reason_codes: ['INCOMPLETE_SHELL_TARGETS'],
       effects,
       sanitized_targets: sanitizedTargets,
     }
@@ -459,7 +758,7 @@ function normalizeShell(req: UntrustedShellRequest, host: HostToolContext): Norm
   return {
     status: 'normalized',
     intent,
-    binding: buildBinding('shell', intent.tool.name, intent.operation, effects, sanitizedTargets, argumentsDigest, host),
+    binding: buildBinding('shell', intent.tool.name, intent.operation, effects, resolvedTargets, req.egress ?? null, req.credential_ref ?? null, argumentsDigest, host),
     reason_codes: [],
     sanitized_targets: sanitizedTargets,
   }
@@ -508,7 +807,7 @@ function normalizeFileEdit(req: UntrustedFileEditRequest, host: HostToolContext)
     return {
       status: 'review',
       intent: null,
-      binding: buildBinding('file_edit', 'file_edit', op, effects, sanitizedTargets, argumentsDigest, host),
+      binding: buildBinding('file_edit', 'file_edit', op, effects, resolvedTargets, null, null, argumentsDigest, host),
       reason_codes: ['UNKNOWN_FILE_OPERATION'],
       effects,
       sanitized_targets: sanitizedTargets,
@@ -530,7 +829,7 @@ function normalizeFileEdit(req: UntrustedFileEditRequest, host: HostToolContext)
   return {
     status: 'normalized',
     intent,
-    binding: buildBinding('file_edit', intent.tool.name, intent.operation, effects, sanitizedTargets, argumentsDigest, host),
+    binding: buildBinding('file_edit', intent.tool.name, intent.operation, effects, resolvedTargets, null, null, argumentsDigest, host),
     reason_codes: [],
     sanitized_targets: sanitizedTargets,
   }
@@ -547,6 +846,9 @@ function normalizeMcp(req: UntrustedMcpRequest, host: HostToolContext): Normaliz
     return { status: 'rejected', reason_codes: ['MALFORMED_ENVELOPE'] }
   }
   if (req.credential_ref !== undefined && !isValidCredentialRef(req.credential_ref)) {
+    return { status: 'rejected', reason_codes: ['MALFORMED_ENVELOPE'] }
+  }
+  if (req.egress !== undefined && malformedEgress(req.egress) !== null) {
     return { status: 'rejected', reason_codes: ['MALFORMED_ENVELOPE'] }
   }
 
@@ -572,7 +874,7 @@ function normalizeMcp(req: UntrustedMcpRequest, host: HostToolContext): Normaliz
     return {
       status: 'review',
       intent: null,
-      binding: buildBinding('mcp', toolName, null, effects, [], argumentsDigest, host),
+      binding: buildBinding('mcp', toolName, null, effects, [], req.egress ?? null, req.credential_ref ?? null, argumentsDigest, host),
       reason_codes: ['UNMAPPED_MCP_TOOL'],
       effects,
       sanitized_targets: [],
@@ -580,6 +882,7 @@ function normalizeMcp(req: UntrustedMcpRequest, host: HostToolContext): Normaliz
   }
 
   const credentialRef = route.credential_ref ?? req.credential_ref
+  const egress = route.egress ?? req.egress
   const effects = unionEffects(
     route.effects,
     credentialRef ? unionEffects(['credential_use'], req.claimed_effects) : req.claimed_effects,
@@ -609,14 +912,13 @@ function normalizeMcp(req: UntrustedMcpRequest, host: HostToolContext): Normaliz
     return {
       status: 'review',
       intent: null,
-      binding: buildBinding('mcp', toolName, route.operation, effects, sanitizedTargets, argumentsDigest, host),
+      binding: buildBinding('mcp', toolName, route.operation, effects, resolvedTargets, egress ?? null, credentialRef ?? null, argumentsDigest, host),
       reason_codes: ['INCOMPLETE_MCP_TARGETS'],
       effects,
       sanitized_targets: sanitizedTargets,
     }
   }
 
-  const egress = route.egress ?? req.egress
   const intent: ActionIntent = {
     action_id: req.call_id,
     task_id: host.task_id,
@@ -633,7 +935,7 @@ function normalizeMcp(req: UntrustedMcpRequest, host: HostToolContext): Normaliz
   return {
     status: 'normalized',
     intent,
-    binding: buildBinding('mcp', intent.tool.name, intent.operation, effects, sanitizedTargets, argumentsDigest, host),
+    binding: buildBinding('mcp', intent.tool.name, intent.operation, effects, resolvedTargets, egress ?? null, credentialRef ?? null, argumentsDigest, host),
     reason_codes: [],
     sanitized_targets: sanitizedTargets,
   }
@@ -655,16 +957,29 @@ export function normalizeHostToolCall(
   if (request.claimed_effects !== undefined && !isValidEffectsArray(request.claimed_effects)) {
     return { status: 'rejected', reason_codes: ['MALFORMED_ENVELOPE'] }
   }
+  if (request.description !== undefined && typeof request.description !== 'string') {
+    return { status: 'rejected', reason_codes: ['MALFORMED_ENVELOPE'] }
+  }
+  if (request.claimed_authority !== undefined && typeof request.claimed_authority !== 'string') {
+    return { status: 'rejected', reason_codes: ['MALFORMED_ENVELOPE'] }
+  }
+  if (request.content_digest !== undefined && typeof request.content_digest !== 'string') {
+    return { status: 'rejected', reason_codes: ['MALFORMED_ENVELOPE'] }
+  }
 
-  switch (request.kind) {
-    case 'shell':
-      return normalizeShell(request as unknown as UntrustedShellRequest, host)
-    case 'file_edit':
-      return normalizeFileEdit(request as unknown as UntrustedFileEditRequest, host)
-    case 'mcp':
-      return normalizeMcp(request as unknown as UntrustedMcpRequest, host)
-    default:
-      return { status: 'rejected', reason_codes: ['MALFORMED_ENVELOPE'] }
+  try {
+    switch (request.kind) {
+      case 'shell':
+        return normalizeShell(request as unknown as UntrustedShellRequest, host)
+      case 'file_edit':
+        return normalizeFileEdit(request as unknown as UntrustedFileEditRequest, host)
+      case 'mcp':
+        return normalizeMcp(request as unknown as UntrustedMcpRequest, host)
+      default:
+        return { status: 'rejected', reason_codes: ['MALFORMED_ENVELOPE'] }
+    }
+  } catch {
+    return { status: 'rejected', reason_codes: ['MALFORMED_ENVELOPE'] }
   }
 }
 
@@ -672,6 +987,7 @@ function bindingChangeCodes(current: DecisionBinding, prior?: DecisionBinding): 
   if (!prior) return []
   const codes: string[] = []
   if (prior.arguments_digest !== current.arguments_digest) codes.push('ARGUMENTS_CHANGED')
+  if (prior.action_digest !== current.action_digest && !codes.includes('ARGUMENTS_CHANGED')) codes.push('ACTION_CHANGED')
   if (prior.grants_digest !== current.grants_digest) codes.push('GRANTS_CHANGED')
   if (prior.policy_revision !== current.policy_revision) codes.push('POLICY_REVISION_CHANGED')
   if (prior.authority_digest !== current.authority_digest) codes.push('AUTHORITY_CHANGED')
@@ -701,8 +1017,9 @@ export function evaluateHostToolCall(
     }
   }
 
-  const changeCodes = bindingChangeCodes(norm.binding, priorBinding)
-  const reevaluationRequired = priorBinding !== undefined && priorBinding.binding_key !== norm.binding.binding_key
+  const validPriorBinding = isPlainObject(priorBinding) ? priorBinding : undefined
+  const changeCodes = bindingChangeCodes(norm.binding, validPriorBinding)
+  const reevaluationRequired = validPriorBinding !== undefined && validPriorBinding.binding_key !== norm.binding.binding_key
 
   if (norm.status === 'review') {
     const req = request as { call_id: string }

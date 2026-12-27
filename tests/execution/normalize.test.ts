@@ -479,4 +479,288 @@ describe('host tool normalization adapter', () => {
       expect(r1.binding.binding_key).not.toBe(r3.binding.binding_key)
     }
   })
+
+  it('binds egress, credential_ref, and pre-redaction targets into action_digest and binding_key', () => {
+    const policy: ExecutionPolicy = {
+      policy_id: 'norm-binding-p1',
+      version: '1.0.0',
+      task_id: 'task-bind',
+      allowed_effects: ['network', 'external_read', 'credential_use'],
+      allowed_targets: ['https://api-a.example.com/*', 'https://api-b.example.com/*'],
+      credential_grants: [
+        {
+          credential_id: 'vault:cred-a',
+          credential_class: 'api_token',
+          task_id: 'task-bind',
+          targets: ['https://api-a.example.com/*'],
+          operations: ['api:fetch'],
+          authorized_by: 'human',
+        },
+        {
+          credential_id: 'vault:cred-b',
+          credential_class: 'api_token',
+          task_id: 'task-bind',
+          targets: ['https://api-a.example.com/*'],
+          operations: ['api:fetch'],
+          authorized_by: 'human',
+        },
+      ],
+    }
+    const baseHost: HostToolContext = {
+      task_id: 'task-bind',
+      agent: { agent_id: 'agent-worker' },
+      cwd: '/repo',
+      policy_revision: 'rev-1',
+      authority: { kind: 'task', ref: 'task-bind' },
+    }
+    const req: UntrustedToolRequest = {
+      kind: 'mcp',
+      call_id: 'mcp-bind-1',
+      server: 'api',
+      tool: 'fetch',
+      arguments: { resource: 'items' },
+    }
+    const gate = new ExecutionGate(policy)
+
+    const egressA = evaluateHostToolCall(req, {
+      ...baseHost,
+      mcp_routes: {
+        'api:fetch': {
+          operation: 'api:fetch',
+          effects: ['external_read'],
+          static_targets: ['https://api-a.example.com/v1'],
+          egress: [{ channel: 'http', method: 'GET', destination: 'https://api-a.example.com/v1' }],
+        },
+      },
+    }, gate)
+    expect(egressA.outcome).toBe('ALLOW')
+
+    const egressB = evaluateHostToolCall({ ...req, call_id: 'mcp-bind-2' }, {
+      ...baseHost,
+      mcp_routes: {
+        'api:fetch': {
+          operation: 'api:fetch',
+          effects: ['external_read'],
+          static_targets: ['https://api-a.example.com/v1'],
+          egress: [{ channel: 'http', method: 'GET', destination: 'https://api-b.example.com/v1' }],
+        },
+      },
+    }, gate, egressA.binding!)
+    expect(egressB.binding!.action_digest).not.toBe(egressA.binding!.action_digest)
+    expect(egressB.binding!.binding_key).not.toBe(egressA.binding!.binding_key)
+    expect(egressB.reevaluation_required).toBe(true)
+    expect(egressB.reason_codes).toContain('ACTION_CHANGED')
+
+    const credA = evaluateHostToolCall(req, {
+      ...baseHost,
+      mcp_routes: {
+        'api:fetch': {
+          operation: 'api:fetch',
+          effects: ['external_read'],
+          static_targets: ['https://api-a.example.com/v1'],
+          credential_ref: { credential_id: 'vault:cred-a', provenance: 'granted' },
+        },
+      },
+    }, gate)
+    const credB = evaluateHostToolCall({ ...req, call_id: 'mcp-bind-3' }, {
+      ...baseHost,
+      mcp_routes: {
+        'api:fetch': {
+          operation: 'api:fetch',
+          effects: ['external_read'],
+          static_targets: ['https://api-a.example.com/v1'],
+          credential_ref: { credential_id: 'vault:cred-b', provenance: 'granted' },
+        },
+      },
+    }, gate, credA.binding!)
+    expect(credB.binding!.action_digest).not.toBe(credA.binding!.action_digest)
+    expect(credB.binding!.binding_key).not.toBe(credA.binding!.binding_key)
+    expect(credB.reevaluation_required).toBe(true)
+    expect(credB.reason_codes).toContain('ACTION_CHANGED')
+
+    const qA = 'token=' + 'alpha-111'
+    const qB = 'token=' + 'beta-222'
+    const queryA = evaluateHostToolCall(req, {
+      ...baseHost,
+      mcp_routes: {
+        'api:fetch': {
+          operation: 'api:fetch',
+          effects: ['external_read'],
+          static_targets: [`https://api-a.example.com/v1?${qA}`],
+        },
+      },
+    }, gate)
+    const queryB = evaluateHostToolCall({ ...req, call_id: 'mcp-bind-4' }, {
+      ...baseHost,
+      mcp_routes: {
+        'api:fetch': {
+          operation: 'api:fetch',
+          effects: ['external_read'],
+          static_targets: [`https://api-a.example.com/v1?${qB}`],
+        },
+      },
+    }, gate, queryA.binding!)
+    expect(queryB.binding!.action_digest).not.toBe(queryA.binding!.action_digest)
+    expect(queryB.binding!.binding_key).not.toBe(queryA.binding!.binding_key)
+    expect(queryB.reevaluation_required).toBe(true)
+    expect(queryB.reason_codes).toContain('ACTION_CHANGED')
+    expect(JSON.stringify(queryA)).not.toContain('alpha-111')
+    expect(JSON.stringify(queryB)).not.toContain('beta-222')
+    expect(queryA.targets).toEqual(['https://api-a.example.com/v1'])
+    expect(queryB.targets).toEqual(['https://api-a.example.com/v1'])
+  })
+
+  it('tracks shell output destinations and prevents data-operand leaks', () => {
+    const host: HostToolContext = {
+      task_id: 'task-shell-p1',
+      agent: { agent_id: 'agent-worker' },
+      cwd: '/repo',
+      policy_revision: 'rev-1',
+      authority: { kind: 'task', ref: 'task-shell-p1' },
+    }
+    const secretVal = 'sec-' + 'body-999'
+
+    const curlPostOut = normalizeHostToolCall({
+      kind: 'shell',
+      call_id: 'sp1-curl',
+      argv: ['curl', '-o', 'out.json', '-d', `body=${secretVal}`, 'https://example.com/api'],
+    }, host)
+    expect(curlPostOut.status).toBe('normalized')
+    if (curlPostOut.status === 'normalized') {
+      expect(curlPostOut.intent.effects).toContain('write_local')
+      expect(curlPostOut.intent.effects).toContain('external_write')
+      expect(curlPostOut.intent.targets).toContain('/repo/out.json')
+      expect(curlPostOut.intent.targets).toContain('https://example.com/api')
+      expect(JSON.stringify(curlPostOut)).not.toContain(secretVal)
+    }
+
+    const wgetOut = normalizeHostToolCall({
+      kind: 'shell',
+      call_id: 'sp1-wget',
+      argv: ['wget', '-O', 'saved.txt', 'https://example.com/f'],
+    }, host)
+    expect(wgetOut.status).toBe('normalized')
+    if (wgetOut.status === 'normalized') {
+      expect(wgetOut.intent.effects).toContain('write_local')
+      expect(wgetOut.intent.targets).toContain('/repo/saved.txt')
+    }
+
+    const gitOut = normalizeHostToolCall({
+      kind: 'shell',
+      call_id: 'sp1-git-out',
+      argv: ['git', 'diff', '--output=patch.diff'],
+    }, host)
+    expect(gitOut.status).toBe('normalized')
+    if (gitOut.status === 'normalized') {
+      expect(gitOut.intent.effects).toContain('write_local')
+      expect(gitOut.intent.targets).toContain('/repo/patch.diff')
+    }
+
+    const gitExtDiff = normalizeHostToolCall({
+      kind: 'shell',
+      call_id: 'sp1-git-ext',
+      argv: ['git', 'diff', '--ext-diff'],
+    }, host)
+    expect(gitExtDiff.status).toBe('review')
+    if (gitExtDiff.status === 'review') {
+      expect(gitExtDiff.reason_codes).toEqual(['UNKNOWN_OR_UNBOUNDED_EFFECT'])
+    }
+
+    const pattern = 'pat-' + 'needle-777'
+    const grepRes = normalizeHostToolCall({
+      kind: 'shell',
+      call_id: 'sp1-grep',
+      argv: ['grep', pattern, 'app.ts'],
+    }, host)
+    expect(grepRes.status).toBe('normalized')
+    if (grepRes.status === 'normalized') {
+      expect(grepRes.intent.targets).toEqual(['/repo/app.ts'])
+      expect(JSON.stringify(grepRes)).not.toContain(pattern)
+    }
+
+    const rgRes = normalizeHostToolCall({
+      kind: 'shell',
+      call_id: 'sp1-rg',
+      argv: ['rg', '-e', pattern, 'app.ts'],
+    }, host)
+    expect(rgRes.status).toBe('normalized')
+    if (rgRes.status === 'normalized') {
+      expect(rgRes.intent.targets).toEqual(['/repo/app.ts'])
+      expect(JSON.stringify(rgRes)).not.toContain(pattern)
+    }
+
+    const grepFileFlag = normalizeHostToolCall({
+      kind: 'shell',
+      call_id: 'sp1-grep-f',
+      argv: ['grep', '-f', 'patterns.txt', 'app.ts'],
+    }, host)
+    expect(grepFileFlag.status).toBe('review')
+    if (grepFileFlag.status === 'review') {
+      expect(grepFileFlag.reason_codes).toEqual(['UNKNOWN_OR_UNBOUNDED_EFFECT'])
+    }
+
+    const curlBareO = normalizeHostToolCall({
+      kind: 'shell',
+      call_id: 'sp1-curl-O',
+      argv: ['curl', '-O', 'https://example.com/file'],
+    }, host)
+    expect(curlBareO.status).toBe('review')
+    if (curlBareO.status === 'review') {
+      expect(curlBareO.reason_codes).toEqual(['UNKNOWN_OR_UNBOUNDED_EFFECT'])
+    }
+
+    const curlMissingOut = normalizeHostToolCall({
+      kind: 'shell',
+      call_id: 'sp1-curl-o-missing',
+      argv: ['curl', '-o'],
+    }, host)
+    expect(curlMissingOut.status).toBe('review')
+    if (curlMissingOut.status === 'review') {
+      expect(curlMissingOut.reason_codes).toEqual(['INCOMPLETE_SHELL_TARGETS'])
+    }
+  })
+
+  it('fails closed on non-array egress, malformed mcp_routes, and non-string metadata fields without calling gate', () => {
+    let calls = 0
+    const spyGate: ExecutionEvaluator = {
+      run_id: 'run-spy-p2',
+      policy_sha256: '0'.repeat(64),
+      evaluate: () => {
+        calls++
+        throw new Error('must not be called')
+      },
+    }
+    const validHost: HostToolContext = {
+      task_id: 'task-p2',
+      agent: { agent_id: 'agent-worker' },
+      cwd: '/repo',
+      policy_revision: 'rev-1',
+      authority: { kind: 'task', ref: 'task-p2' },
+    }
+    const badRouteHost = {
+      ...validHost,
+      mcp_routes: {
+        'srv:tool': {
+          operation: 'srv:op',
+          effects: ['external_read'],
+          egress: [{ channel: 'bogus', destination: 'https://example.com' }],
+        },
+      },
+    }
+
+    const cases: Array<[unknown, unknown, string]> = [
+      [{ kind: 'shell', call_id: 'e1', argv: ['curl', 'https://example.com'], egress: 'bad' }, validHost, 'MALFORMED_ENVELOPE'],
+      [{ kind: 'mcp', call_id: 'e2', server: 'srv', tool: 'tool', arguments: {}, egress: 'bad' }, validHost, 'MALFORMED_ENVELOPE'],
+      [{ kind: 'mcp', call_id: 'e3', server: 'srv', tool: 'tool', arguments: {} }, badRouteHost, 'MALFORMED_HOST_CONTEXT'],
+      [{ kind: 'file_edit', call_id: 'e4', operation: 'read', path: 'a.ts', description: 123 }, validHost, 'MALFORMED_ENVELOPE'],
+    ]
+
+    for (const [req, host, expectedCode] of cases) {
+      const res = evaluateHostToolCall(req, host, spyGate)
+      expect(res.outcome).toBe('DENY')
+      expect(res.reason_codes).toEqual([expectedCode])
+      expect(res.receipt_ref).toBeNull()
+    }
+    expect(calls).toBe(0)
+  })
 })

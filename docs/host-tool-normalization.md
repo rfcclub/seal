@@ -26,7 +26,10 @@ Exported from `src/execution/index.ts`:
 - Accepts non-empty `argv` or non-empty `command`.
 - Commands containing shell composition operators (`|`, `&&`, `||`, `;`, `$(`, backticks, `<`, `>`, `\r`, `\n`) route to `REVIEW` with `AMBIGUOUS_SHELL_COMPOSITION`.
 - Conservative classification:
-  - Read-only (`cat`, `ls`, `head`, `tail`, `grep`, `rg`, `wc`, `stat`, `pwd`, and `git status|diff|log|show`): `read_local`. Output flags (`--output`, `--ext-diff`, and `-o` on `curl`/`wget`) add `write_local`.
+  - Read-only (`cat`, `ls`, `head`, `tail`, `grep`, `rg`, `wc`, `stat`, `pwd`, and `git status|diff|log|show`): `read_local`.
+  - Output destination flags (`git --output`, `curl -o`/`--output`, `wget -O`/`--output-document`) add both the resolved destination path to `targets` and `write_local` to `effects`. Missing destination operands route to `REVIEW` with `INCOMPLETE_SHELL_TARGETS`.
+  - Data operands are excluded from `targets`: `grep`/`rg` drop the search pattern operand (positional or `-e`/`--regexp`), and `curl` skips value operands for `-X`/`--request`, `-H`/`--header`, `-d`/`--data*`, and `-u`/`--user` (`-d`/`--data*` and mutating `-X` methods add `external_write`).
+  - Unmodeled or exec-capable flags (e.g. `grep -f`/`--file`/`--pre`, `git --ext-diff`/`--exec-path`/`-c`/`--exec`/`--upload-pack`/`--receive-pack`, bare `curl -O`/`-D`/`-c`/`-K`/`-F`/`-T`, `wget -i`/`--config`/`--output-file`/`--save-cookies`) route to `REVIEW` with `UNKNOWN_OR_UNBOUNDED_EFFECT`.
   - Write-local (`cp`, `mv`, `touch`, `mkdir`, `tee`, `rm`, and `git add|commit`): `write_local`.
   - Network (`curl`, `wget`, `ssh`, `scp`, `rsync`, `nc`, and `git fetch|clone`): `network`, `code_execution`; `git push` and mutating `curl` flags add `external_write`.
   - Providing `credential_ref` adds `credential_use` so `ExecutionGate` checks `policy.credential_grants`.
@@ -49,11 +52,12 @@ Exported from `src/execution/index.ts`:
 
 ## Decision Binding and Reevaluation
 
-Every normalized or review result carries a `DecisionBinding` containing SHA-256 digests (`binding_key`, `action_digest`, `arguments_digest`, `policy_revision`, `grants_digest`, `authority_digest`). `binding_key` binds `action_digest`, `task_id`, `agent_id`, `policy_revision`, `grants_digest`, `authority_digest`, and `cwd`.
+Every normalized or review result carries a `DecisionBinding` containing SHA-256 digests (`binding_key`, `action_digest`, `arguments_digest`, `policy_revision`, `grants_digest`, `authority_digest`). `action_digest` binds `kind`, `tool`, `operation`, `effects`, full pre-redaction `targets`, `egress`, `credential`, and `arguments_digest`. `binding_key` binds `action_digest`, `task_id`, `agent`, `policy_revision`, `grants_digest`, `authority_digest`, and `cwd`. Raw `targets`, `egress`, and `credential` values are never exposed inside `DecisionBinding`.
 
 When callers pass `priorBinding` to `evaluateHostToolCall`:
 
 - `arguments_digest` mismatch adds `ARGUMENTS_CHANGED`.
+- `action_digest` mismatch (without `ARGUMENTS_CHANGED`) adds `ACTION_CHANGED`.
 - `grants_digest` mismatch adds `GRANTS_CHANGED`.
 - `policy_revision` mismatch adds `POLICY_REVISION_CHANGED`.
 - `authority_digest` mismatch adds `AUTHORITY_CHANGED`.
