@@ -149,8 +149,6 @@ const SHELL_READ_COMMANDS = new Set(['cat', 'ls', 'head', 'tail', 'grep', 'rg', 
 const SHELL_WRITE_COMMANDS = new Set(['cp', 'mv', 'touch', 'mkdir', 'tee', 'rm'])
 const SHELL_NETWORK_COMMANDS = new Set(['curl', 'wget', 'ssh', 'scp', 'rsync', 'nc'])
 const GIT_READ_SUBCOMMANDS = new Set(['status', 'diff', 'log', 'show'])
-const GIT_WRITE_SUBCOMMANDS = new Set(['add', 'commit'])
-const GIT_NETWORK_SUBCOMMANDS = new Set(['fetch', 'clone'])
 const GIT_REJECTED_FLAGS = new Set(['--ext-diff', '--exec-path', '-c', '--exec', '--upload-pack', '--receive-pack'])
 const GIT_SAFE_BOOL_FLAGS = new Set([
   '--stat', '--name-only', '--name-status', '--oneline', '--cached', '--staged',
@@ -738,22 +736,37 @@ function normalizeShell(req: UntrustedShellRequest, host: HostToolContext): Norm
 
   if (cmdName === 'git') {
     sub = tokens[1]
+    const gitReview = (op: string, base: EffectClass[]): NormalizationResult => {
+      const effects = unionEffects(base, req.claimed_effects)
+      if (req.credential_ref && !effects.includes('credential_use')) {
+        effects.push('credential_use')
+      }
+      const sanitizedTargets = [host.cwd]
+      return {
+        status: 'review',
+        intent: null,
+        binding: buildBinding('shell', 'shell', op, effects, sanitizedTargets, req.egress ?? null, req.credential_ref ?? null, argumentsDigest, host),
+        reason_codes: ['UNKNOWN_OR_UNBOUNDED_EFFECT'],
+        effects,
+        sanitized_targets: sanitizedTargets,
+      }
+    }
     if (sub && GIT_READ_SUBCOMMANDS.has(sub)) {
       operation = `shell:git:${sub}`
       baseEffects = ['read_local']
       argStart = 2
-    } else if (sub && GIT_WRITE_SUBCOMMANDS.has(sub)) {
-      operation = `shell:git:${sub}`
-      baseEffects = ['write_local']
+    } else if (sub === 'clone') {
+      operation = 'shell:git:clone'
+      baseEffects = ['network', 'code_execution', 'write_local']
       argStart = 2
-    } else if (sub && GIT_NETWORK_SUBCOMMANDS.has(sub)) {
-      operation = `shell:git:${sub}`
-      baseEffects = ['network', 'code_execution']
-      argStart = 2
+    } else if (sub === 'fetch') {
+      return gitReview('shell:git:fetch', ['network', 'code_execution', 'write_local'])
     } else if (sub === 'push') {
-      operation = 'shell:git:push'
-      baseEffects = ['network', 'code_execution', 'external_write']
-      argStart = 2
+      return gitReview('shell:git:push', ['network', 'code_execution', 'external_write'])
+    } else if (sub === 'add') {
+      return gitReview('shell:git:add', ['write_local'])
+    } else if (sub === 'commit') {
+      return gitReview('shell:git:commit', ['write_local', 'code_execution'])
     }
   } else if (SHELL_READ_COMMANDS.has(cmdName)) {
     operation = `shell:${cmdName}`
@@ -800,6 +813,20 @@ function normalizeShell(req: UntrustedShellRequest, host: HostToolContext): Norm
   const effects = unionEffects(baseEffects, req.claimed_effects)
   if (req.credential_ref && !effects.includes('credential_use')) {
     effects.push('credential_use')
+  }
+  if (
+    (cmdName === 'git' && sub === 'clone' && (parsed.targets.length !== 2 || parsed.extraEffects.length > 0))
+    || ((cmdName === 'cp' || cmdName === 'mv') && parsed.targets.length < 2)
+  ) {
+    const sanitizedTargets = [host.cwd]
+    return {
+      status: 'review',
+      intent: null,
+      binding: buildBinding('shell', 'shell', operation, effects, sanitizedTargets, req.egress ?? null, req.credential_ref ?? null, argumentsDigest, host),
+      reason_codes: ['INCOMPLETE_SHELL_TARGETS'],
+      effects,
+      sanitized_targets: sanitizedTargets,
+    }
   }
   const resolvedTargets = parsed.targets.length > 0
     ? parsed.targets.map(t => resolveTarget(t, host))

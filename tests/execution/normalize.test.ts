@@ -885,4 +885,106 @@ describe('host tool normalization adapter', () => {
       }
     }
   })
+
+  it('tightens git clone/fetch/push/add/commit and cp/mv destination arity while keeping git reads ALLOW', () => {
+    const host: HostToolContext = {
+      task_id: 'task-shell-r3',
+      agent: { agent_id: 'agent-worker' },
+      cwd: '/repo',
+      policy_revision: 'rev-1',
+      authority: { kind: 'task', ref: 'task-shell-r3' },
+    }
+
+    const cloneImplicit = normalizeHostToolCall({
+      kind: 'shell',
+      call_id: 'r3-clone-implicit',
+      argv: ['git', 'clone', 'https://example.com/repo.git'],
+    }, host)
+    expect(cloneImplicit.status).toBe('review')
+    if (cloneImplicit.status === 'review') {
+      expect(cloneImplicit.reason_codes).toEqual(['INCOMPLETE_SHELL_TARGETS'])
+      expect(cloneImplicit.effects).toEqual(['network', 'code_execution', 'write_local'])
+    }
+
+    const cloneExplicit = normalizeHostToolCall({
+      kind: 'shell',
+      call_id: 'r3-clone-explicit',
+      argv: ['git', 'clone', 'https://example.com/repo.git', 'checkout-dir'],
+    }, host)
+    expect(cloneExplicit.status).toBe('normalized')
+    if (cloneExplicit.status === 'normalized') {
+      expect(cloneExplicit.intent.effects).toEqual(['network', 'code_execution', 'write_local'])
+      expect(cloneExplicit.intent.targets).toEqual(['https://example.com/repo.git', '/repo/checkout-dir'])
+    }
+
+    for (const [i, argv] of [
+      ['git', 'clone'],
+      ['git', 'clone', 'https://example.com/repo.git', 'a', 'b'],
+      ['git', 'clone', '--output=out.txt', 'https://example.com/repo.git'],
+    ].entries()) {
+      const res = normalizeHostToolCall({
+        kind: 'shell',
+        call_id: `r3-clone-bad-${i}`,
+        argv,
+      }, host)
+      expect(res.status).toBe('review')
+      if (res.status === 'review') {
+        expect(res.reason_codes).toEqual(['INCOMPLETE_SHELL_TARGETS'])
+        expect(res.effects).toEqual(['network', 'code_execution', 'write_local'])
+      }
+    }
+
+    const gitReviewCases: Array<{ id: string; argv: string[]; effects: string[] }> = [
+      { id: 'r3-git-fetch', argv: ['git', 'fetch'], effects: ['network', 'code_execution', 'write_local'] },
+      { id: 'r3-git-push', argv: ['git', 'push'], effects: ['network', 'code_execution', 'external_write'] },
+      { id: 'r3-git-add', argv: ['git', 'add', '.'], effects: ['write_local'] },
+      { id: 'r3-git-commit', argv: ['git', 'commit', '-m', 'msg'], effects: ['write_local', 'code_execution'] },
+    ]
+    for (const c of gitReviewCases) {
+      const res = normalizeHostToolCall({ kind: 'shell', call_id: c.id, argv: c.argv }, host)
+      expect(res.status).toBe('review')
+      if (res.status === 'review') {
+        expect(res.reason_codes).toEqual(['UNKNOWN_OR_UNBOUNDED_EFFECT'])
+        expect(res.effects).toEqual(c.effects)
+      }
+    }
+
+    const readPolicy: ExecutionPolicy = {
+      policy_id: 'norm-r3-read',
+      version: '1.0.0',
+      task_id: 'task-shell-r3',
+      allowed_effects: ['read_local'],
+      allowed_targets: ['/repo', '/repo/*'],
+    }
+    const gate = new ExecutionGate(readPolicy)
+
+    const statusRes = evaluateHostToolCall({
+      kind: 'shell',
+      call_id: 'r3-git-status',
+      argv: ['git', 'status'],
+    }, host, gate)
+    expect(statusRes.outcome).toBe('ALLOW')
+    expect(statusRes.effects).toEqual(['read_local'])
+
+    const diffRes = evaluateHostToolCall({
+      kind: 'shell',
+      call_id: 'r3-git-diff',
+      argv: ['git', 'diff', 'src/a.ts'],
+    }, host, gate)
+    expect(diffRes.outcome).toBe('ALLOW')
+    expect(diffRes.effects).toEqual(['read_local'])
+    expect(diffRes.targets).toEqual(['/repo/src/a.ts'])
+
+    for (const cmd of ['cp', 'mv']) {
+      const res = normalizeHostToolCall({
+        kind: 'shell',
+        call_id: `r3-${cmd}-one`,
+        argv: [cmd, 'only-one.txt'],
+      }, host)
+      expect(res.status).toBe('review')
+      if (res.status === 'review') {
+        expect(res.reason_codes).toEqual(['INCOMPLETE_SHELL_TARGETS'])
+      }
+    }
+  })
 })
