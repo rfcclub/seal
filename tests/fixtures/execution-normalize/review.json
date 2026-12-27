@@ -1,0 +1,33 @@
+{
+  "name": "review",
+  "description": "Unmapped MCP tool cannot be assigned trusted effects and routes to REVIEW.",
+  "policy": {
+    "policy_id": "norm-fixture-review",
+    "version": "1.0.0",
+    "task_id": "task-norm-2",
+    "allowed_effects": ["read_local"],
+    "allowed_targets": ["/repo/*"]
+  },
+  "host": {
+    "task_id": "task-norm-2",
+    "agent": { "agent_id": "agent-worker" },
+    "cwd": "/repo",
+    "policy_revision": "rev-1",
+    "authority": { "kind": "task", "ref": "task-norm-2" },
+    "mcp_routes": {}
+  },
+  "request": {
+    "kind": "mcp",
+    "call_id": "call-review-1",
+    "server": "unknown-srv",
+    "tool": "custom_op",
+    "arguments": { "target": "vault:test-ref" }
+  },
+  "expected": {
+    "outcome": "REVIEW",
+    "reason_codes": ["UNMAPPED_MCP_TOOL"],
+    "effects": [],
+    "targets": [],
+    "reevaluation_required": false
+  }
+}

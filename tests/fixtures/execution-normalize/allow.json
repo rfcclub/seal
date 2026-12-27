@@ -1,0 +1,43 @@
+{
+  "name": "allow",
+  "description": "Read-only file_edit inside the policy scope produces ALLOW and matches direct ExecutionGate evaluation.",
+  "policy": {
+    "policy_id": "norm-fixture-allow",
+    "version": "1.0.0",
+    "task_id": "task-norm-1",
+    "allowed_effects": ["read_local"],
+    "allowed_targets": ["/repo/src/*"]
+  },
+  "host": {
+    "task_id": "task-norm-1",
+    "agent": { "agent_id": "agent-worker" },
+    "cwd": "/repo",
+    "policy_revision": "rev-1",
+    "authority": { "kind": "task", "ref": "task-norm-1" },
+    "grants": { "allowed_effects": ["read_local"] }
+  },
+  "request": {
+    "kind": "file_edit",
+    "call_id": "call-allow-1",
+    "operation": "read",
+    "path": "src/index.ts",
+    "content_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+  },
+  "direct_intent": {
+    "action_id": "direct-allow-1",
+    "task_id": "task-norm-1",
+    "agent": { "agent_id": "agent-worker" },
+    "tool": { "name": "file_edit" },
+    "operation": "read",
+    "targets": ["/repo/src/index.ts"],
+    "effects": ["read_local"],
+    "authority": { "kind": "task", "ref": "task-norm-1" }
+  },
+  "expected": {
+    "outcome": "ALLOW",
+    "reason_codes": [],
+    "effects": ["read_local"],
+    "targets": ["/repo/src/index.ts"],
+    "reevaluation_required": false
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "name": "changed-arguments",
+  "description": "Reusing a prior binding with changed arguments sets reevaluation_required and ARGUMENTS_CHANGED.",
+  "policy": {
+    "policy_id": "norm-fixture-changed",
+    "version": "1.0.0",
+    "task_id": "task-norm-5",
+    "allowed_effects": ["write_local"],
+    "allowed_targets": ["/repo/src/*"]
+  },
+  "host": {
+    "task_id": "task-norm-5",
+    "agent": { "agent_id": "agent-worker" },
+    "cwd": "/repo",
+    "policy_revision": "rev-1",
+    "authority": { "kind": "task", "ref": "task-norm-5" }
+  },
+  "first_request": {
+    "kind": "file_edit",
+    "call_id": "call-changed-1",
+    "operation": "write",
+    "path": "src/app.ts",
+    "content_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "second_request": {
+    "kind": "file_edit",
+    "call_id": "call-changed-2",
+    "operation": "write",
+    "path": "src/app.ts",
+    "content_digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+  },
+  "expected": {
+    "outcome": "ALLOW",
+    "reason_codes": ["ARGUMENTS_CHANGED"],
+    "reevaluation_required": true
+  }
+}
