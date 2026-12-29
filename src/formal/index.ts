@@ -17,7 +17,7 @@ export type {
   AdapterContext, AdapterOutput, Discovery, Containment, RunVerifierOptions,
 } from './adapter.js'
 export { gdpWiredAdapter, GDP_WIRED_CAPABILITY } from './adapters/gdp-wired.js'
-export type { GdpWiredOptions } from './adapters/gdp-wired.js'
+export type { GdpWiredOptions, KotlinReplayConfig } from './adapters/gdp-wired.js'
 export { VERIFIER_CAPABILITIES, capabilityOf } from './capabilities.js'
 export { evaluateFormalReview, extractGdpLaws, isFormalFinding } from './auto.js'
 export type { FormalReviewMode, FormalReviewOptions, FormalReviewSummary, FormalReviewOutcome } from './auto.js'
