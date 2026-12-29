@@ -1,4 +1,4 @@
-import { join, relative, resolve, isAbsolute, extname } from 'node:path'
+import { join, relative, resolve, isAbsolute, extname, dirname } from 'node:path'
 import { sha256Json } from '../../execution/receipt.js'
 import type { FormalPropertyResult } from '../evidence.js'
 import { sha256Bytes, type AdapterContext, type AdapterOutput, type ToolRun, type VerifierAdapter, type VerifierCapability, type VerifierIO } from '../adapter.js'
@@ -311,8 +311,10 @@ async function replayKotlin(
   const { harnessPath, harnessSha256, compiler, compilerSha256, java, javaSha256, mainClass, forbiddenObservation } = config
   const outside = (path: string) => {
     if (!isAbsolute(path)) return false
-    const rel = relative(job.cwd!, path)
-    return rel.startsWith('../') || rel === '..'
+    return [job.cwd!, dirname(source)].every(root => {
+      const rel = relative(root, path)
+      return rel.startsWith('../') || rel === '..'
+    })
   }
   if (![harnessPath, compiler, java].every(outside) || extname(harnessPath) !== '.kt' ||
       !/^[A-Za-z_][A-Za-z0-9_.]*$/.test(mainClass) ||
@@ -324,6 +326,13 @@ async function replayKotlin(
         sha256Bytes(io.readFile(compiler)) !== compilerSha256 ||
         sha256Bytes(io.readFile(java)) !== javaSha256) return undefined
     const jar = join(ctx.workdir, `kotlin-replay-${runs.filter(r => r.command === compiler).length}.jar`)
+    // A successful compiler exit must not let a stale artifact from another run count.
+    try {
+      io.readFile(jar)
+      return undefined
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') return undefined
+    }
     const exec = async (command: string, args: string[]) => {
       const run = await io.exec(command, args, { cwd: ctx.workdir, timeout_ms: ctx.remaining(), max_output_bytes: ctx.max_output_bytes })
       runs.push(run)

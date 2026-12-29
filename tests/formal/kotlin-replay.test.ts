@@ -25,6 +25,7 @@ const config = {
 async function scenario(over: {
   config?: Partial<typeof config>; uncontained?: boolean; output?: string; compileFails?: boolean;
   timeout?: boolean; omitConfig?: boolean; fakeReplayed?: boolean; changed?: boolean;
+  staleJar?: boolean; cwd?: string;
 } = {}) {
   const calls: string[] = []
   const io: VerifierIO = {
@@ -32,8 +33,9 @@ async function scenario(over: {
     now: () => 0, workdir: () => '/work/replay',
     readFile: p => {
       if (over.changed && p === source && calls.includes(config.java)) return bytes('changed')
-      const value = files.get(p)
-      if (!value) throw Error('missing')
+      if (over.staleJar && p === '/work/replay/kotlin-replay-0.jar') return bytes('stale jar')
+      const value = p === '/project/Replay.kt' ? files.get(harness) : files.get(p)
+      if (!value) throw Object.assign(Error('missing'), { code: 'ENOENT' })
       return value
     },
     snapshotFile: () => ({ path: '/host/replay.jar', sha256: digest('/host/replay.jar') }),
@@ -49,7 +51,7 @@ async function scenario(over: {
         }] }] })
       } else if (command === config.compiler) {
         expect(args).toContain(source)
-        expect(args).toContain(harness)
+        expect(args).toContain(over.config?.harnessPath ?? harness)
         exit_code = over.compileFails ? 1 : 0
       } else if (command === config.java) {
         expect(args).toEqual(['-cp', '/host/replay.jar', 'ReplayKt'])
@@ -59,7 +61,7 @@ async function scenario(over: {
     },
   }
   const options: GdpWiredOptions = { version: '0.73.0', kotlinReplay: over.omitConfig ? [] : [{ ...config, ...over.config }] }
-  const result = await runVerifier(gdpWiredAdapter(options), job, io, { allow_uncontained: true })
+  const result = await runVerifier(gdpWiredAdapter(options), { ...job, cwd: over.cwd ?? job.cwd }, io, { allow_uncontained: true })
   if (result.status !== 'ran') throw Error(JSON.stringify(result))
   return { result: result.evidence.results[0], calls, artifacts: result.evidence.reproducibility.artifacts }
 }
@@ -83,6 +85,18 @@ describe('operator-pinned Kotlin replay', () => {
       expect(result.status).toBe('UNKNOWN')
       expect(calls).not.toContain(config.compiler)
     }
+  })
+  it('refuses a pre-existing replay jar before compiling', async () => {
+    const { result, calls } = await scenario({ staleJar: true })
+    expect(result.status).toBe('UNKNOWN')
+    expect(calls).not.toContain(config.compiler)
+    expect(calls).not.toContain(config.java)
+  })
+  it('refuses a harness beside the target even when the working directory is elsewhere', async () => {
+    const { result, calls } = await scenario({ cwd: '/unrelated', config: { harnessPath: '/project/Replay.kt' } })
+    expect(result.status).toBe('UNKNOWN')
+    expect(calls).not.toContain(config.compiler)
+    expect(calls).not.toContain(config.java)
   })
   it('does not accept an upstream replay claim as a substitute for configured Kotlin replay', async () => {
     expect((await scenario({ omitConfig: true, fakeReplayed: true })).result.status).toBe('UNKNOWN')
