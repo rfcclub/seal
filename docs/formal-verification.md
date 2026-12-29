@@ -170,3 +170,13 @@ The gdp-wired CLI prints no version, so the adapter needs one pinned in its opti
 - `evaluateFormalEvidence` checks that the evidence is consistent with the policy and that a trusted verifier confirms the checker. It does not run the prover or the checker, and it cannot tell whether a prover's own soundness assumptions hold for your code.
 - Checker and replay attestations are only as good as the step that wrote them. Write them from a checker and a replay that CI runs itself, not from the prover's output.
 - The hashes are only as good as whoever computed them. Compute `source_sha256` and `model_sha256` in trusted CI, not from the evidence.
+
+### Operator-pinned Kotlin counterexample replay
+
+A host using the adapter API can supply `GdpWiredOptions.kotlinReplay` (also available through `FormalReviewOptions.gdpWired`).
+Each entry pins the target file SHA-256, exact property ID and SHA-256 of the JSON witness array, an external Kotlin harness and its SHA-256, absolute compiler and JVM paths and their SHA-256 digests, the harness main class, and the exact forbidden observation.
+The harness must encode the typed witness and print the observed value after calling the target. Witness strings are never turned into source.
+The host must supply an isolated-filesystem, no-network VerifierIO with immutable operator toolchain, source and harness inputs and a protected compiled-artifact snapshot. The host is responsible for pinning the full toolchain installation and trusted harness semantics; hashes of launchers alone do not establish that.
+The reviewed repository must not supply the configuration or harness. The default CLI executor cannot perform this replay, even with allow_uncontained enabled.
+Both compilation and execution must finish successfully within the job bound, and the observation must match. The artifact digest binds the configuration, witness, compiled snapshot digest and observation. A missing pin, failed process, or nonmatching observation remains UNKNOWN.
+This is a deliberately bounded replay facility for operator-reviewed Kotlin inputs and harnesses. A malicious target able to forge the harness observation is outside its trust model; arbitrary unreviewed target code cannot be treated as a trusted observation source.

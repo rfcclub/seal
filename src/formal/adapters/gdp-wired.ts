@@ -1,4 +1,4 @@
-import { join, relative, resolve, isAbsolute } from 'node:path'
+import { join, relative, resolve, isAbsolute, extname } from 'node:path'
 import { sha256Json } from '../../execution/receipt.js'
 import type { FormalPropertyResult } from '../evidence.js'
 import { sha256Bytes, type AdapterContext, type AdapterOutput, type ToolRun, type VerifierAdapter, type VerifierCapability, type VerifierIO } from '../adapter.js'
@@ -19,6 +19,23 @@ export interface GdpWiredOptions {
   /** Command that runs the kernel-only certificate checker `gdp-wired-check`. */
   checkBin?: string
   checkBinArgs?: string[]
+  /** Supplied by the trusted host, never discovered in a reviewed repository. */
+  kotlinReplay?: KotlinReplayConfig[]
+}
+
+/** A trusted harness encodes the exact typed witness and prints its observed result. */
+export interface KotlinReplayConfig {
+  targetSha256: string
+  propertyId: string
+  witnessSha256: string
+  harnessPath: string
+  harnessSha256: string
+  compiler: string
+  compilerSha256: string
+  java: string
+  javaSha256: string
+  mainClass: string
+  forbiddenObservation: string
 }
 
 export const GDP_WIRED_CAPABILITY: VerifierCapability = {
@@ -179,7 +196,7 @@ export function gdpWiredAdapter(options: GdpWiredOptions): VerifierAdapter {
 
       const results: FormalPropertyResult[] = []
       for (const property_id of job.properties) {
-        const laws = rules.flatMap(r => r.laws.filter(l => l.name === property_id))
+        const laws = rules.flatMap(r => r.laws.filter(l => l.name === property_id).map(law => ({ law, file: r.file })))
         if (laws.length === 0) {
           results.push({ property_id, status: 'UNKNOWN', detail: 'the code states no law with this name; the contract and the code do not match' })
           continue
@@ -188,15 +205,15 @@ export function gdpWiredAdapter(options: GdpWiredOptions): VerifierAdapter {
           results.push({ property_id, status: 'UNKNOWN', detail: `${laws.length} laws share this name, so the result cannot be attributed` })
           continue
         }
-        const law = laws[0]
+        const { law, file } = laws[0]
         for (const a of law.assumes ?? []) assumptions.push(`${property_id}: ${a}`)
-        results.push(await judgeLaw(property_id, law, ctx, runs, artifacts))
+        results.push(await judgeLaw(property_id, law, file, ctx, runs, artifacts))
       }
       return { invocation, runs, results, assumptions, artifacts }
     },
   }
 
-  async function judgeLaw(property_id: string, law: LawOut, ctx: AdapterContext, runs: ToolRun[], artifacts: Array<{ ref: string; sha256: string }>): Promise<FormalPropertyResult> {
+  async function judgeLaw(property_id: string, law: LawOut, file: string, ctx: AdapterContext, runs: ToolRun[], artifacts: Array<{ ref: string; sha256: string }>): Promise<FormalPropertyResult> {
     switch (law.verdict) {
       case 'proven': {
         if (typeof law.cert !== 'string' || law.cert === '') {
@@ -245,7 +262,14 @@ export function gdpWiredAdapter(options: GdpWiredOptions): VerifierAdapter {
         }
       }
       case 'broken': {
-        if (!Array.isArray(law.run) || law.run.length === 0) return { property_id, status: 'UNKNOWN', detail: 'gdp-wired reports it broken but gave no run' }
+        if (!Array.isArray(law.run) || law.run.length === 0 || law.run.some(step => typeof step !== 'string')) return { property_id, status: 'UNKNOWN', detail: 'gdp-wired reports it broken but gave no run' }
+        if (ctx.job.target.language === 'kotlin') {
+          const replay = await replayKotlin(file, property_id, law.run, ctx, runs, options.kotlinReplay ?? [])
+          if (!replay) return { property_id, status: 'UNKNOWN', detail: 'the Kotlin witness was not confirmed by the configured contained replay' }
+          const ref = `gdp-wired:counterexample:${property_id}`
+          artifacts.push({ ref, sha256: replay })
+          return { property_id, status: 'COUNTEREXAMPLE_CONFIRMED', counterexample: { artifact_ref: ref, sha256: replay, replayed: true }, detail: 'the operator-pinned Kotlin replay reproduced the forbidden observation' }
+        }
         const sha256 = sha256Json(law.run)
         if (typeof law.replayed !== 'string' || law.replayed === '') {
           return { property_id, status: 'UNKNOWN', detail: `a run breaks the rule but was not replayed on the code: ${law.run.join(' / ')}` }
@@ -264,5 +288,56 @@ export function gdpWiredAdapter(options: GdpWiredOptions): VerifierAdapter {
         return { property_id, status: 'UNKNOWN', detail: law.why ?? 'gdp-wired could neither prove nor break it' }
       }
     }
+  }
+}
+
+/** The host must protect the configured compiler, runtime and harness from the reviewed code,
+ * and expose the target and harness as immutable inputs while compiling and executing.
+ * The harness is trusted to evaluate the pinned typed witness and print its observation.
+ */
+async function replayKotlin(
+  file: string, propertyId: string, witness: string[], ctx: AdapterContext, runs: ToolRun[],
+  configs: KotlinReplayConfig[],
+): Promise<string | undefined> {
+  const { io, job } = ctx
+  if (io.containment?.filesystem !== 'isolated' || io.containment.network !== 'none' || !job.cwd) return undefined
+  const source = resolve(job.cwd, file)
+  const target = job.target.files.find(f => resolve(job.cwd!, f.path) === source)
+  const witnessSha256 = sha256Json(witness)
+  if (!target || extname(source) !== '.kt') return undefined
+  const matching = configs.filter(c => c.targetSha256 === target.sha256 && c.propertyId === propertyId && c.witnessSha256 === witnessSha256)
+  if (matching.length !== 1) return undefined
+  const config = matching[0]
+  const { harnessPath, harnessSha256, compiler, compilerSha256, java, javaSha256, mainClass, forbiddenObservation } = config
+  const outside = (path: string) => {
+    if (!isAbsolute(path)) return false
+    const rel = relative(job.cwd!, path)
+    return rel.startsWith('../') || rel === '..'
+  }
+  if (![harnessPath, compiler, java].every(outside) || extname(harnessPath) !== '.kt' ||
+      !/^[A-Za-z_][A-Za-z0-9_.]*$/.test(mainClass) ||
+      typeof forbiddenObservation !== 'string' || !forbiddenObservation.trim() ||
+      /^(true|false|ok|success|0|1)$/i.test(forbiddenObservation.trim())) return undefined
+  try {
+    if (sha256Bytes(io.readFile(harnessPath)) !== harnessSha256 ||
+        sha256Bytes(io.readFile(source)) !== target.sha256 ||
+        sha256Bytes(io.readFile(compiler)) !== compilerSha256 ||
+        sha256Bytes(io.readFile(java)) !== javaSha256) return undefined
+    const jar = join(ctx.workdir, `kotlin-replay-${runs.filter(r => r.command === compiler).length}.jar`)
+    const exec = async (command: string, args: string[]) => {
+      const run = await io.exec(command, args, { cwd: ctx.workdir, timeout_ms: ctx.remaining(), max_output_bytes: ctx.max_output_bytes })
+      runs.push(run)
+      return run
+    }
+    const compiled = await exec(compiler, [source, harnessPath, '-include-runtime', '-d', jar])
+    if (compiled.error || compiled.timed_out || compiled.exit_code !== 0 || ctx.remaining() <= 0) return undefined
+    const snap = io.snapshotFile(jar, ctx.workdir)
+    const replay = await exec(java, ['-cp', snap.path, mainClass])
+    if (replay.error || replay.timed_out || replay.exit_code !== 0 || replay.stdout.trim() !== forbiddenObservation) return undefined
+    if (sha256Bytes(io.readFile(harnessPath)) !== harnessSha256 ||
+        sha256Bytes(io.readFile(snap.path)) !== snap.sha256) return undefined
+    return sha256Json({ config, witness, compiledSha256: snap.sha256, observation: replay.stdout.trim() })
+  } catch {
+    return undefined
   }
 }
