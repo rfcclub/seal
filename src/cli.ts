@@ -72,6 +72,7 @@ ${BOLD}OPTIONS${RESET}
   --json                       Raw JSON output (no formatting)
   --artifact-type <type>       Override: llm_response, code_diff, test_plan, design, migration, plan_review
   --formal <off|auto|required> Hybrid gdp-wired formal verification on annotated stateful files (auto for code/review)
+  --negative-control-policy <file>  Operator policy outside the reviewed repository
   --formal-bin <path>          Override path to gdp-wired binary
   --formal-check-bin <path>    Override path to gdp-wired-check binary
   --formal-version <ver>       Pinned gdp-wired version string (default 0.73.0)
@@ -404,6 +405,7 @@ async function run(args: string[]) {
     formal: {
       ...(formalMode ? { mode: formalMode } : {}),
       cwd: process.cwd(),
+      ...(parsed['negative-control-policy'] ? { negativeControlPolicy: String(parsed['negative-control-policy']) } : {}),
       files: existsSync(resolve(filePath)) ? [resolve(filePath)] : [],
       ...(parsed['formal-bin'] || parsed['formal-check-bin'] || parsed['formal-version']
         ? {

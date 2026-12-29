@@ -11,7 +11,7 @@ import { parseArgs } from '../../src/cli.js'
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex')
 
-function fakeIO073(mode: 'proven' | 'broken' | 'unavailable', checkerExitCode = 0): VerifierIO {
+function fakeIO073(mode: 'proven' | 'broken' | 'unavailable' | 'unreplayed', checkerExitCode = 0): VerifierIO {
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'seal-073-')))
   const certs = new Map<string, Uint8Array>()
   const certFile = join(work, 'certificates', 'Counter.cap-holds.json')
@@ -45,7 +45,7 @@ function fakeIO073(mode: 'proven' | 'broken' | 'unavailable', checkerExitCode = 
             laws: [
               mode === 'proven'
                 ? { name: 'cap holds', expr: 'used <= cap', kind: 'law', verdict: 'proven', cert: certFile, ms: 12 }
-                : { name: 'cap holds', expr: 'used <= cap', kind: 'law', verdict: 'broken', run: ['cap=1', 'add(2)'], replayed: 'used=2 > cap=1', ms: 8 },
+                : { name: 'cap holds', expr: 'used <= cap', kind: 'law', verdict: 'broken', run: ['cap=1', 'add(2)'], ...(mode === 'broken' ? { replayed: 'used=2 > cap=1' } : {}), ms: 8 },
             ],
             assumptions: {
               reachability: { mode: 'from-start', inferredAssumes: ['cap >= 0'] },
@@ -364,5 +364,66 @@ describe('gdp-wired@0.73.0 adapter and Seal.review formal integration', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('formal diff scope and operator negative controls (#107)', () => {
+  const input = (diff: string) => ({ artifact_type: 'code_diff' as const, spec: null, output: diff || 'Review source.', risk_hint: null, evidence: { diff, test_log: '', build_log: '', references: [] } })
+  const diff = (path: string, hunk: string) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n${hunk}\n`
+
+  it('ignores distant unchanged keywords but checks context, removal, full source and malformed input', async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'seal-scope-')))
+    try {
+      const file = 'service.ts'
+      const body = ['const cap = 1', 'function guard() {', '  return used > 0', '}', '', '', '', '', 'const name = "new"'].join('\n') + '\n'
+      writeFileSync(join(dir, file), body)
+      const review = (patch: string) => evaluateFormalReview(input(patch), { formal: { mode: 'required', cwd: dir, files: [file], io: fakeIO073('proven') } })
+      const unrelated = await review(diff(file, '@@ -9 +9 @@\n-const name = "old"\n+const name = "new"'))
+      expect(unrelated.issues.some(i => i.rule_id === 'FM-005')).toBe(false)
+      const context = await review(diff(file, '@@ -1,3 +1,3 @@\n const cap = 1\n function guard() {\n-  return used >= 0\n+  return used > 0'))
+      expect(context.issues.some(i => i.rule_id === 'FM-005')).toBe(true)
+      expect((await review(diff(file, '@@ -3 +3 @@\n-  return used >= 0\n+  return used > 0'))).issues.some(i => i.rule_id === 'FM-005')).toBe(true)
+      const removal = await review(diff(file, '@@ -8,2 +8 @@\n-const budget = 1\n '))
+      expect(removal.issues.some(i => i.rule_id === 'FM-005')).toBe(true)
+      expect((await review('')).issues.some(i => i.rule_id === 'FM-005')).toBe(true)
+      expect((await review(diff(file, '@@ -9,8 +9,8 @@\n-const name = "old"\n+const name = "new"'))).issues.some(i => i.rule_id === 'FM-005')).toBe(true)
+      expect((await review(diff(file, '@@ -9 +9 @@\n-const name = "old"\n+const name = "forged"'))).issues.some(i => i.rule_id === 'FM-005')).toBe(true)
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+
+  it('requires a separately confirmed control and rejects policy inside the reviewed tree', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'seal-controls-')))
+    const dir = join(root, 'repo')
+    mkdirSync(join(dir, 'fixtures'), { recursive: true })
+    const path = 'fixtures/broken.ts'
+    const source = '// gdp: law cap holds: used <= cap\nexport const cap = 1\n'
+    writeFileSync(join(dir, path), source)
+    const policy = join(root, 'policy.json')
+    const declaration = JSON.stringify({ negative_controls: [{ path, law: 'cap holds' }] })
+    writeFileSync(policy, declaration)
+    writeFileSync(join(dir, 'policy.json'), declaration)
+    const patch = diff(path, '@@ -1,2 +1,2 @@\n // gdp: law cap holds: used <= cap\n-export const cap = 2\n+export const cap = 1')
+    const review = (mode: 'proven' | 'broken' | 'unavailable' | 'unreplayed', negativeControlPolicy?: string) => evaluateFormalReview(input(patch), { formal: { mode: 'required', cwd: dir, io: fakeIO073(mode), negativeControlPolicy } })
+    try {
+      const control = await review('broken', policy)
+      expect(control.issues).toEqual([])
+      expect(control.report.negative_controls).toEqual([expect.objectContaining({ path, law: 'cap holds', status: 'CONFIRMED' })])
+      expect((await review('proven', policy)).report.status).toBe('FAILED')
+      expect((await review('unavailable', policy)).report.status).toBe('FAILED')
+      expect((await review('unreplayed', policy)).report.status).toBe('FAILED')
+      expect((await review('broken', join(dir, 'policy.json'))).report.status).toBe('FAILED')
+      expect((await review('broken')).issues.some(i => i.rule_id === 'FM-002')).toBe(true)
+      writeFileSync(join(dir, 'service.ts'), 'export const budget = 1\n')
+      const mixedPatch = patch + diff('service.ts', '@@ -1 +1 @@\n-export const budget = 2\n+export const budget = 1')
+      const mixed = await evaluateFormalReview(input(mixedPatch), { formal: { mode: 'required', cwd: dir, io: fakeIO073('broken'), negativeControlPolicy: policy } })
+      expect(mixed.issues.some(i => i.rule_id === 'FM-005')).toBe(true)
+      expect(mixed.report.negative_controls?.[0]?.status).toBe('CONFIRMED')
+      const policyPatch = patch + diff('../policy.json', `@@ -1 +1 @@\n-{}\n+${declaration}`)
+      const changedPolicy = await evaluateFormalReview(input(policyPatch), { formal: { mode: 'required', cwd: dir, io: fakeIO073('broken'), negativeControlPolicy: policy } })
+      expect(changedPolicy.issues.some(i => i.rule_id === 'FM-007')).toBe(true)
+      expect(changedPolicy.report.negative_controls).toBeUndefined()
+      writeFileSync(policy, JSON.stringify({ negative_controls: [{ path, law: 'absent' }] }))
+      expect((await review('broken', policy)).report.status).toBe('FAILED')
+    } finally { rmSync(root, { recursive: true, force: true }) }
   })
 })

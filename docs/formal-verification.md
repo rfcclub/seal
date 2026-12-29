@@ -170,3 +170,15 @@ The gdp-wired CLI prints no version, so the adapter needs one pinned in its opti
 - `evaluateFormalEvidence` checks that the evidence is consistent with the policy and that a trusted verifier confirms the checker. It does not run the prover or the checker, and it cannot tell whether a prover's own soundness assumptions hold for your code.
 - Checker and replay attestations are only as good as the step that wrote them. Write them from a checker and a replay that CI runs itself, not from the prover's output.
 - The hashes are only as good as whoever computed them. Compute `source_sha256` and `model_sha256` in trusted CI, not from the evidence.
+
+### Automatic review scope and negative controls
+
+For a unified diff, missing-law detection (FM-005) examines added, removed and context lines in the affected hunks, including three lines of surrounding source context for additions. It falls back to the full readable file when hunk counts or new-side source do not match. All production law annotations in candidate source files still run against the full source. A keyword outside the reviewed hunks is reported as an advisory when no laws are present. **Known limitation:** stateful behavior may depend on unchanged code farther from the hunk than the surrounding context. A stateful keyword in that distant code alone produces an advisory rather than FM-005; a change that affects such a rule indirectly may therefore escape missing-law detection. Reviewers should examine those advisories and trace the affected behavior.
+
+An operator can explicitly require a negative control with `seal code change.diff --formal required --negative-control-policy /path/outside/repository/controls.json`. The file must be supplied by the operator, outside the reviewed root and absent from the reviewed diff. The equivalent library option is `formal.negativeControlPolicy`. Do not populate this option from the artifact under review. Example policy:
+
+```json
+{"negative_controls":[{"path":"fixtures/broken-counter.ts","law":"cap holds"}]}
+```
+
+Each entry names a regular fixture inside a fixture directory and exactly one declared law. Seal executes the control in a separate verifier job. Only a confirmed replayed counterexample satisfies the control. Missing, proved, unreplayed, invalid and unavailable results block the gate. Control outcomes are listed separately in `formal_verification.negative_controls`; production proofs and refutations retain their ordinary meaning. An undeclared fixture continues to follow the existing production/test path selection rules.

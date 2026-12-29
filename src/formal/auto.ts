@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
-import { extname, isAbsolute, join, relative, resolve } from 'node:path'
-import { parseUnifiedDiff, startsLikeDiff } from '../detectors/diff-lines.js'
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { parseUnifiedDiff, splitDiffRows, startsLikeDiff } from '../detectors/diff-lines.js'
 import { isTestPath, skipForAllRules } from '../detectors/file-kinds.js'
 import { sha256Json } from '../execution/receipt.js'
 import { makeIssue, type SealInput, type SealIssue } from '../types.js'
@@ -24,6 +24,8 @@ export interface FormalReviewOptions {
   cwd?: string
   /** Explicit files to inspect instead of deriving from diff headers / scope_files. */
   files?: string[]
+  /** Explicit operator policy file, outside the reviewed root. */
+  negativeControlPolicy?: string
   /** Adapter options for gdp-wired (`bin`, `checkBin`, `version`, etc.). */
   gdpWired?: Partial<GdpWiredOptions>
   /** Require gdp: law annotations on stateful changes when mode === 'required' (default true). */
@@ -49,6 +51,7 @@ export interface FormalReviewSummary {
   advisory_notes: string[]
   evidence?: FormalVerificationEvidence[]
   formal_reports?: FormalReport[]
+  negative_controls?: Array<{ path: string; law: string; status: string }>
 }
 
 export interface FormalReviewOutcome {
@@ -150,6 +153,75 @@ function candidateFilesFromInput(input: SealInput, explicitFiles?: string[]): Ar
   return out
 }
 
+/** Limit missing-law detection only when the hunk is complete and matches the reviewed source. */
+function scopedStatefulText(diff: string, path: string, source: string): string {
+  const parsed = splitDiffRows(diff)
+  if (!parsed.unified) return source
+  const rows = parsed.rows
+  const matching = rows.filter(row => row.file === path && ['added', 'removed', 'context'].includes(row.kind))
+  if (rows.some(row => ['added', 'removed', 'context'].includes(row.kind) && !row.file)) return source
+  if (!matching.length) return source
+  const sourceLines = source.split(/\r?\n/)
+  if (!matching.some(row => row.kind === 'added' || row.kind === 'removed')) return source
+  // A missing final line or forged new-side text must not narrow the check.
+  if (matching.some(row => row.kind !== 'removed' && sourceLines[row.line! - 1] !== row.text)) return source
+  const deletionContext: string[] = []
+  for (const row of rows) {
+    if (row.kind !== 'header' || !row.text.startsWith('@@ ')) continue
+    const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(row.text)
+    if (!header) return source
+    const lines = []
+    for (const r of rows.slice(row.row + 1)) {
+      if (!['added', 'removed', 'context'].includes(r.kind)) {
+        if (r.kind === 'header' && r.text.startsWith('\\')) continue
+        break
+      }
+      lines.push(r)
+    }
+    if (lines.some(r => r.file === path) && Number(header[2] ?? 1) === 0 && Number(header[1]) === 0) return source
+    if (lines.some(r => r.file === path && r.kind === 'removed')) {
+      const start = Number(header[3])
+      deletionContext.push(...sourceLines.slice(Math.max(0, start - 4), start + 3))
+    }
+    if (lines.filter(r => r.kind !== 'added').length !== Number(header[2] ?? 1) ||
+        lines.filter(r => r.kind !== 'removed').length !== Number(header[4] ?? 1)) return source
+  }
+  // Also inspect the standard three lines of new-side context, even when a producer
+  // supplies a zero-context diff. Removed lines already carry the old-side text.
+  const context = matching.filter(row => row.kind === 'added').flatMap(row =>
+    sourceLines.slice(Math.max(0, row.line! - 4), row.line! + 3))
+  return [...matching.map(row => row.text), ...context, ...deletionContext].join('\n')
+}
+
+function readNegativeControls(policy: string | undefined, cwd: string, diff: string): Map<string, string> {
+  if (!policy) return new Map()
+  const root = realpathSync(cwd)
+  const path = resolveRegularFile(policy, root)
+  if (!path || (!relative(root, path).startsWith(`..${sep}`) && !isAbsolute(relative(root, path)))) {
+    throw new Error('Negative-control policy must be an operator-supplied regular file outside the reviewed root')
+  }
+  if (lstatSync(path).nlink !== 1) throw new Error('Negative-control policy must not be hard-linked')
+  if (parseUnifiedDiff(diff).lines.some(line => line.file && (resolve(root, line.file) === path || resolveRegularFile(line.file, root) === path))) {
+    throw new Error('Negative-control policy is part of the reviewed change')
+  }
+  const raw: unknown = JSON.parse(readFileSync(path, 'utf8'))
+  if (!raw || typeof raw !== 'object' || !('negative_controls' in raw) || !Array.isArray(raw.negative_controls)) {
+    throw new Error('Expected negative_controls array in operator policy')
+  }
+  const controls = new Map<string, string>()
+  if (raw.negative_controls.length === 0) throw new Error('Negative-control policy must declare at least one control')
+  for (const entry of raw.negative_controls) {
+    if (!entry || typeof entry.path !== 'string' || typeof entry.law !== 'string' || !entry.law.trim() ||
+        isAbsolute(entry.path) || entry.path.split('/').some((p: string) => p === '..' || p === '.' || !p) ||
+        !/(?:^|\/)(?:fixtures|test-fixtures|__fixtures__)\//.test(entry.path) || controls.has(entry.path) ||
+        !EXT_TO_LANG[extname(entry.path).toLowerCase()]) throw new Error('Invalid or duplicate negative-control declaration')
+    const target = resolveInsideRoot(root, entry.path)
+    if (!target || relative(root, target) !== entry.path) throw new Error('Negative-control path must name a regular fixture inside the reviewed root')
+    controls.set(entry.path, entry.law)
+  }
+  return controls
+}
+
 export async function evaluateFormalReview(
   input: SealInput,
   options: { formal?: FormalReviewOptions; reviewedRevision?: string } = {},
@@ -177,12 +249,32 @@ export async function evaluateFormalReview(
   }
 
   const cwd = cfg?.cwd ?? process.cwd()
-  const candidates = candidateFilesFromInput(input, cfg?.files)
+  const diffText = input.evidence.diff && startsLikeDiff(input.evidence.diff) ? input.evidence.diff : startsLikeDiff(input.output) ? input.output : ''
+  const candidates = candidateFilesFromInput(input, diffText ? undefined : cfg?.files)
+  // Explicit source files may add obligations, but cannot hide files supplied by a diff.
+  if (diffText) {
+    for (const candidate of candidateFilesFromInput(input, cfg?.files)) {
+      if (!candidates.some(c => resolve(cwd, c.path) === resolve(cwd, candidate.path))) candidates.push(candidate)
+    }
+  }
+  let controls: Map<string, string>
+  try { controls = readNegativeControls(cfg?.negativeControlPolicy, cwd, diffText) } catch (error) {
+    const issue = makeIssue({ type: 'MISSING_EVIDENCE', severity: 'CRITICAL', layer: 'L4', source: 'core', rule_id: 'FM-007', required_verdict: 'BLOCK', evidence: String(error), required_fix: 'Supply a valid external negative-control policy' })
+    return { issues: [issue], advisory_notes: [], report: baseReport({ status: 'FAILED', unverified: 1 }) }
+  }
+  for (const path of controls.keys()) if (!candidates.some(c => resolve(cwd, c.path) === resolve(cwd, path))) candidates.push({ path, trusted: false })
+  const negativeControls: NonNullable<FormalReviewSummary['negative_controls']> = []
+  const controlGroups: Array<{ language: string; group: Array<{ relPath: string; absPath: string; sha256: string; laws: string[] }> }> = []
   const readableByLang = new Map<string, Array<{ relPath: string; absPath: string; sha256: string; laws: string[] }>>()
   const allReadablePaths: string[] = []
   const unreadableFiles: string[] = []
   const unannotatedStatefulFiles: string[] = []
-  let hasStatefulSource = STATEFUL_RULE_PATTERN.test(input.evidence.diff || input.output)
+  const untouchedStatefulFiles: string[] = []
+  const parsedDiff = splitDiffRows(diffText)
+  const hasUnattributedStatefulSource = parsedDiff.unified
+    ? parsedDiff.rows.some(row => !row.file && ['added', 'removed', 'context'].includes(row.kind) && STATEFUL_RULE_PATTERN.test(row.text))
+    : STATEFUL_RULE_PATTERN.test(input.evidence.diff || input.output)
+  let hasStatefulSource = hasUnattributedStatefulSource
 
   for (const { path: relPath, trusted } of candidates) {
     const absPath = trusted ? resolveRegularFile(relPath, cwd) : resolveInsideRoot(cwd, relPath)
@@ -194,12 +286,18 @@ export async function evaluateFormalReview(
     }
     const bytes = readFileSync(absPath)
     const content = bytes.toString('utf-8')
-    const fileHasStateful = STATEFUL_RULE_PATTERN.test(content)
-    if (fileHasStateful) hasStatefulSource = true
+    const fileHasStateful = STATEFUL_RULE_PATTERN.test(diffText ? scopedStatefulText(diffText, relative(realpathSync(cwd), absPath), content) : content)
+    if (fileHasStateful && !controls.has(relative(realpathSync(cwd), absPath))) hasStatefulSource = true
     const laws = extractGdpLaws(content)
     allReadablePaths.push(relPath)
+    const control = controls.get(relative(realpathSync(cwd), absPath))
+    if (control && laws.length === 1 && laws[0] === control) {
+      controlGroups.push({ language: lang, group: [{ relPath, absPath, sha256: sha256Bytes(bytes), laws }] })
+      continue
+    }
     if (laws.length === 0) {
       if (fileHasStateful) unannotatedStatefulFiles.push(relPath)
+      else if (STATEFUL_RULE_PATTERN.test(content)) untouchedStatefulFiles.push(relPath)
       continue
     }
     const list = readableByLang.get(lang) ?? []
@@ -207,10 +305,17 @@ export async function evaluateFormalReview(
     readableByLang.set(lang, list)
   }
 
-  const advisory_notes: string[] = []
+  const advisory_notes: string[] = untouchedStatefulFiles.map(path => `Stateful keywords outside reviewed hunks in ${path}; no formal proof ran there`)
   const issues: SealIssue[] = []
   let unverifiedCount = 0
 
+  for (const [path, law] of controls) {
+    if (!controlGroups.some(c => c.group.some(g => resolve(g.absPath) === resolve(cwd, path)))) {
+      unverifiedCount++
+      negativeControls.push({ path, law, status: 'MISSING' })
+      issues.push(makeIssue({ type: 'MISSING_EVIDENCE', severity: 'CRITICAL', layer: 'L4', source: 'core', rule_id: 'FM-007', required_verdict: 'BLOCK', evidence: `Negative control ${path} must declare exactly the expected law ${law}`, required_fix: 'Correct the operator policy or fixture' }))
+    }
+  }
   if (unreadableFiles.length > 0) {
     if (mode === 'required') {
       unverifiedCount += unreadableFiles.length
@@ -261,12 +366,13 @@ export async function evaluateFormalReview(
     }
   }
 
-  if (readableByLang.size === 0) {
+  if (readableByLang.size === 0 && controlGroups.length === 0) {
     return {
       issues,
       advisory_notes: [...advisory_notes],
       report: baseReport({
         status: issues.length > 0 ? 'FAILED' : 'NO_LAWS',
+        ...(negativeControls.length > 0 ? { negative_controls: negativeControls } : {}),
         files: allReadablePaths,
         ...(unreadableFiles.length > 0 || unannotatedStatefulFiles.length > 0
           ? { skipped_files: [...unreadableFiles, ...unannotatedStatefulFiles] }
@@ -292,7 +398,8 @@ export async function evaluateFormalReview(
   const checkedFiles: string[] = []
   const provenFiles: string[] = []
   const skippedFilesList: string[] = [...unreadableFiles, ...unannotatedStatefulFiles]
-  for (const [language, group] of readableByLang.entries()) {
+  const jobs = [...Array.from(readableByLang, ([language, group]) => ({ language, group, control: false })), ...controlGroups.map(job => ({ ...job, control: true }))]
+  for (const { language, group, control } of jobs) {
     const properties = [...new Set(group.flatMap(g => g.laws))]
     const files = group.map(g => ({ path: g.absPath, sha256: g.sha256 }))
     const targetSha = sha256Json(files.map(f => ({ path: relative(cwd, f.path), sha256: f.sha256 })))
@@ -317,7 +424,8 @@ export async function evaluateFormalReview(
       unavailableReason = runResult.reason
       unverifiedCount += properties.length
       skippedFilesList.push(...group.map(g => g.relPath))
-      if (mode === 'required') {
+      if (control) negativeControls.push({ path: group[0]!.relPath, law: properties[0]!, status: 'UNAVAILABLE' })
+      if (mode === 'required' || control) {
         issues.push(makeIssue({
           type: 'MISSING_EVIDENCE',
           severity: 'CRITICAL',
@@ -335,6 +443,7 @@ export async function evaluateFormalReview(
     }
 
     if (runResult.status === 'error') {
+      if (control) negativeControls.push({ path: group[0]!.relPath, law: properties[0]!, status: 'TOOL_ERROR' })
       unverifiedCount += properties.length
       skippedFilesList.push(...group.map(g => g.relPath))
       issues.push(makeIssue({
@@ -343,7 +452,7 @@ export async function evaluateFormalReview(
         layer: 'L4',
         source: 'core',
         rule_id: 'FM-004',
-        required_verdict: mode === 'required' ? 'BLOCK' : 'ESCALATE_TO_REVIEWER',
+        required_verdict: mode === 'required' || control ? 'BLOCK' : 'ESCALATE_TO_REVIEWER',
         evidence: `Formal verification job error: ${runResult.reason}`,
         required_fix: 'Fix the gdp-wired job configuration and rerun Seal',
       }))
@@ -393,6 +502,16 @@ export async function evaluateFormalReview(
       },
     )
     reports.push(report)
+    if (control) {
+      const property = report.properties.find(p => p.property_id === properties[0])
+      const confirmed = property?.outcome === 'refuted' && property.status === 'COUNTEREXAMPLE_CONFIRMED' && report.rejected_evidence.length === 0
+      negativeControls.push({ path: relative(realpathSync(cwd), group[0]!.absPath), law: properties[0]!, status: confirmed ? 'CONFIRMED' : property?.status ?? 'MISSING' })
+      if (!confirmed) {
+        unverifiedCount++
+        issues.push(makeIssue({ type: 'LOGIC_BUG', severity: 'CRITICAL', layer: 'L4', source: 'core', rule_id: 'FM-007', required_verdict: 'BLOCK', evidence: `Negative control ${properties[0]} was not refuted with a replayed counterexample`, required_fix: 'Inspect the checker and negative-control fixture' }))
+      }
+      continue
+    }
 
     for (const r of ev.results) {
       lawsChecked++
@@ -458,7 +577,7 @@ export async function evaluateFormalReview(
     issues.length > 0 ? 'FAILED' :
     unavailableReason && evidenceList.length === 0 ? 'UNAVAILABLE' :
     provenCount > 0 && unverifiedCount > 0 ? 'PARTIAL' :
-    provenCount > 0 ? 'PROVEN_CHECKED' : 'FAILED'
+    provenCount > 0 ? 'PROVEN_CHECKED' : negativeControls.length > 0 ? 'NO_LAWS' : 'FAILED'
 
   return {
     issues,
@@ -475,6 +594,7 @@ export async function evaluateFormalReview(
       advisory_notes,
       ...(evidenceList.length > 0 ? { evidence: evidenceList } : {}),
       ...(reports.length > 0 ? { formal_reports: reports } : {}),
+      ...(negativeControls.length > 0 ? { negative_controls: negativeControls } : {}),
     }),
   }
 }
